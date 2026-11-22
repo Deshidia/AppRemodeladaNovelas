@@ -644,15 +644,18 @@ Translator: Rainbow Turtle" />
                             tools:visibility="gone">
 
                             <!-- mismas dimensiones y separaciones que el buscador de la biblioteca de
-                                 la app original de QuickNovel (fragment_downloads.xml): 40dp de alto y
-                                 android:layout_margin="10dp" en los cuatro lados; así la distancia
-                                 buscador → chips es la misma que la distancia buscador → contenido
-                                 de la app original -->
+                                 la app original de QuickNovel (fragment_downloads.xml): 40dp de alto,
+                                 10dp de margen arriba/abajo/derecha; el margen izquierdo es 5dp para
+                                 alinear su borde con el texto de los capítulos (simple_chapter.xml
+                                 usa paddingStart="5dp"), como pidió el usuario -->
                             <androidx.appcompat.widget.SearchView
                                 android:id="@+id/chapter_search"
                                 android:layout_width="match_parent"
                                 android:layout_height="40dp"
-                                android:layout_margin="10dp"
+                                android:layout_marginStart="5dp"
+                                android:layout_marginTop="10dp"
+                                android:layout_marginEnd="10dp"
+                                android:layout_marginBottom="10dp"
                                 android:paddingStart="-10dp"
                                 android:background="@drawable/search_background"
                                 app:iconifiedByDefault="false"
@@ -674,11 +677,15 @@ Translator: Rainbow Turtle" />
                                     android:layout_height="wrap_content"
                                     android:scrollbars="none">
 
+                                    <!-- paddingStart de 5dp = margen izquierdo del texto de los
+                                         capítulos (simple_chapter.xml); así el chip Todos queda
+                                         alineado con "Vol. 1 (...)" -->
                                     <LinearLayout
                                         android:layout_width="wrap_content"
                                         android:layout_height="wrap_content"
                                         android:orientation="horizontal"
-                                        android:paddingHorizontal="10dp">
+                                        android:paddingStart="5dp"
+                                        android:paddingEnd="10dp">
 
                                         <com.google.android.material.chip.Chip
                                             android:id="@+id/chapter_filter_chip_all"
@@ -718,7 +725,8 @@ Translator: Rainbow Turtle" />
                                     android:id="@+id/chapter_count_text"
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
-                                    android:paddingHorizontal="10dp"
+                                    android:paddingStart="5dp"
+                                    android:paddingEnd="10dp"
                                     android:paddingTop="10dp"
                                     android:textColor="?attr/textColor"
                                     android:textSize="19.2sp"
