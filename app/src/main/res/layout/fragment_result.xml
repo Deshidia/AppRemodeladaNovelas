@@ -643,36 +643,20 @@ Translator: Rainbow Turtle" />
                             android:visibility="gone"
                             tools:visibility="gone">
 
-                            <!-- Cabecera de la lista de capítulos (app oficial): buscador
-                                 con botón de ordenar -->
-                            <LinearLayout
+                            <!-- mismas dimensiones que el buscador de la biblioteca (fragment_downloads.xml) -->
+                            <androidx.appcompat.widget.SearchView
+                                android:id="@+id/chapter_search"
                                 android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
+                                android:layout_height="40dp"
                                 android:layout_marginHorizontal="10dp"
                                 android:layout_marginVertical="10dp"
-                                android:gravity="center_vertical"
-                                android:orientation="horizontal">
-
-                                <androidx.appcompat.widget.SearchView
-                                    android:id="@+id/chapter_search"
-                                    android:layout_width="0dp"
-                                    android:layout_height="wrap_content"
-                                    android:layout_weight="1"
-                                    android:background="@drawable/search_background"
-                                    app:iconifiedByDefault="false"
-                                    app:queryBackground="@color/transparent"
-                                    app:queryHint="@string/search_chapters"
-                                    app:searchIcon="@drawable/search_icon" />
-
-                                <ImageButton
-                                    android:id="@+id/chapter_sort_button"
-                                    android:layout_width="48dp"
-                                    android:layout_height="48dp"
-                                    android:background="?android:attr/selectableItemBackgroundBorderless"
-                                    android:contentDescription="@string/mainpage_sort_by_button_text"
-                                    android:src="@drawable/ic_sort_24dp"
-                                    app:tint="?attr/textColor" />
-                            </LinearLayout>
+                                android:paddingStart="-10dp"
+                                android:background="@drawable/search_background"
+                                app:iconifiedByDefault="false"
+                                app:queryBackground="@color/transparent"
+                                app:queryHint="@string/search_chapters"
+                                app:searchIcon="@drawable/search_icon"
+                                tools:ignore="RtlSymmetry" />
 
                             <!-- Filtros rápidos de la lista de capítulos (app oficial):
                                  chips Todos / Descargado / Has leído -->

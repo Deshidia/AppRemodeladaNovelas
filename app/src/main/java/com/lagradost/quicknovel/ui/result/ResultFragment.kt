@@ -1145,33 +1145,6 @@ class ResultFragment : BaseFragment<FragmentResultBinding>(
             )
         }
 
-        // Botón de ordenar de la cabecera (app oficial): diálogo Ordenar por con Aplicar/Cancelar
-        binding.chapterSortButton.setOnClickListener { view ->
-            val act = view.context ?: return@setOnClickListener
-            val current = ChapterSortingMethodType.from(ResultViewModel.sortChapterBy)
-            val selectedIndex = chapterSortingMethods.indexOfFirst { pair ->
-                pair.id == current || pair.inverse == current
-            }
-            act.showDialog(
-                chapterSortingMethods.map { act.getString(it.name) },
-                selectedIndex,
-                act.getString(R.string.filter_dialog_sort_by),
-                showApply = true,
-                dismissCallback = {},
-                callback = { position ->
-                    val pair = chapterSortingMethods.getOrNull(position) ?: return@showDialog
-                    // app oficial: si ya está activo, se alterna entre ascendente e inverso
-                    val newSort = when {
-                        pair.id == pair.inverse -> pair.id
-                        pair.id == current -> pair.inverse
-                        else -> pair.id
-                    }
-                    ResultViewModel.sortChapterBy = newSort.id
-                    viewModel.reorderChapters()
-                }
-            )
-        }
-
         // ==== Selección múltiple de capítulos (app oficial) ====
         observe(viewModel.selectedChapters) { selection ->
             updateChapterSelectionUi(binding, selection)
