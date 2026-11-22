@@ -394,7 +394,8 @@
                                         android:gravity="center"
                                         android:text="@string/no_data"
                                         android:textColor="?attr/textColor"
-                                        android:textSize="17sp"
+                                        android:textSize="20.4sp"
+                                        android:textStyle="bold"
                                         tools:text="1230" />
 
                                     <TextView

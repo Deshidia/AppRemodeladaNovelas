@@ -1330,6 +1330,10 @@ class ResultFragment : BaseFragment<FragmentResultBinding>(
                 alpha = scrollFade
                 scaleX = 0.95f + scrollFade * 0.05f
                 scaleY = 0.95f + scrollFade * 0.05f
+                // con alpha 0 la vista seguia capturando los toques (p. ej. el chip "Todos"
+                // al pasar bajo el cartel abria la imagen de la portada); al desaparecer del
+                // todo hay que quitarla del arbol para que los chips reciban el toque
+                isVisible = scrollFade > 0f
             }
 
             val crossFade = maxOf(0f, 1 - scrollY / 140.toPx.toFloat())
