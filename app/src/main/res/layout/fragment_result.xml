@@ -706,7 +706,8 @@ Translator: Rainbow Turtle" />
                                     </LinearLayout>
                                 </HorizontalScrollView>
 
-                                <!-- Contador de capítulos (app oficial): "N" o "N/M" al filtrar -->
+                                <!-- Contador de capítulos (app oficial): "N" o "N/M" al filtrar.
+                                     20% más grande que 16sp y en negrita, como pidió el usuario -->
                                 <TextView
                                     android:id="@+id/chapter_count_text"
                                     android:layout_width="wrap_content"
@@ -714,7 +715,8 @@ Translator: Rainbow Turtle" />
                                     android:paddingHorizontal="10dp"
                                     android:paddingTop="4dp"
                                     android:textColor="?attr/textColor"
-                                    android:textSize="16sp"
+                                    android:textSize="19.2sp"
+                                    android:textStyle="bold"
                                     tools:text="6748 Capítulos" />
                             </LinearLayout>
 
