@@ -386,6 +386,11 @@ class ResultFragment : BaseFragment<FragmentResultBinding>(
     ) {
         val selecting = !selection.isEmpty
         binding.chapterSelectBar.isVisible = selecting
+        // app oficial (BottomBar): el BackHandler solo existe mientras hay selección. Aquí eso es
+        // habilitar/deshabilitar el callback en cada actualización y SIEMPRE antes del return:
+        // si se dejara después del return temprano, al cerrar la selección el callback quedaría
+        // activado para siempre y "atrás" no saldría de la ficha.
+        chapterSelectionBackCallback?.isEnabled = selecting
         (binding.chapterList.adapter as? ChapterAdapter)?.notifyDataSetChanged()
 
         if (!selecting) return
@@ -417,8 +422,6 @@ class ResultFragment : BaseFragment<FragmentResultBinding>(
 
         // app oficial: descargar solo si falta alguno por descargar
         binding.chapterSelectDownload.isVisible = viewModel.selectionHasNotDownloaded()
-
-        chapterSelectionBackCallback?.isEnabled = selecting
     }
 
     /**
