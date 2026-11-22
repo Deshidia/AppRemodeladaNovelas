@@ -643,13 +643,16 @@ Translator: Rainbow Turtle" />
                             android:visibility="gone"
                             tools:visibility="gone">
 
-                            <!-- mismas dimensiones que el buscador de la biblioteca (fragment_downloads.xml) -->
+                            <!-- mismas dimensiones y separaciones que el buscador de la biblioteca de
+                                 la app original de QuickNovel (fragment_downloads.xml): 40dp de alto y
+                                 android:layout_margin="10dp" en los cuatro lados; así la distancia
+                                 buscador → chips es la misma que la distancia buscador → contenido
+                                 de la app original -->
                             <androidx.appcompat.widget.SearchView
                                 android:id="@+id/chapter_search"
                                 android:layout_width="match_parent"
                                 android:layout_height="40dp"
-                                android:layout_marginHorizontal="10dp"
-                                android:layout_marginVertical="10dp"
+                                android:layout_margin="10dp"
                                 android:paddingStart="-10dp"
                                 android:background="@drawable/search_background"
                                 app:iconifiedByDefault="false"
@@ -706,13 +709,17 @@ Translator: Rainbow Turtle" />
                                 </HorizontalScrollView>
 
                                 <!-- Contador de capítulos (app oficial): "N" o "N/M" al filtrar.
-                                     20% más grande que 16sp y en negrita, como pidió el usuario -->
+                                     20% más grande que 16sp y en negrita, como pidió el usuario.
+                                     Separación chips → contador = 10dp, la distancia que la app
+                                     original de QuickNovel usa entre bloques apilados (igual que
+                                     buscador → contenido); la lista conserva su paddingTop de 5dp
+                                     original, que es la distancia hasta la primera fila -->
                                 <TextView
                                     android:id="@+id/chapter_count_text"
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
                                     android:paddingHorizontal="10dp"
-                                    android:paddingTop="4dp"
+                                    android:paddingTop="10dp"
                                     android:textColor="?attr/textColor"
                                     android:textSize="19.2sp"
                                     android:textStyle="bold"
