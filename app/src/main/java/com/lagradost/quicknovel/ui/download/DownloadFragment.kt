@@ -1,6 +1,7 @@
 package com.lagradost.quicknovel.ui.download
 
 import android.annotation.SuppressLint
+import android.os.Bundle
 import android.view.View
 import android.widget.ImageView
 import androidx.appcompat.widget.SearchView
@@ -40,6 +41,12 @@ import kotlinx.coroutines.launch
 class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
     BindingCreator.Inflate(FragmentDownloadsBinding::inflate)
 ) {
+    companion object {
+        /** Texto "Proveedor: X" prellenado en el buscador de la biblioteca al llegar desde la
+         * pulsación larga sobre el proveedor de la ficha (filtra las novelas de ese proveedor). */
+        const val ARG_PROVIDER_QUERY = "providerQuery"
+    }
+
     private val viewModel: DownloadViewModel by viewModels()
 
     data class DownloadData(
@@ -184,6 +191,19 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
                 return true
             }
         })
+
+        // Llegada desde la pulsación larga sobre el proveedor en la ficha: el buscador queda
+        // relleno con "Proveedor: X" y la biblioteca muestra sólo las novelas de ese proveedor.
+        // Borrar el texto del buscador dispara onQueryTextChange y restaura el estado normal.
+        arguments?.getString(ARG_PROVIDER_QUERY)?.takeIf { it.isNotBlank() }?.let { query ->
+            // aplica el filtro explícitamente: si la restauración del estado de la vista ya
+            // dejara el mismo texto en el SearchView, setQuery no dispararía el listener
+            viewModel.search(query)
+            binding.downloadSearch.setQuery(query, false)
+            // consumido: la recreación (rotación, muerte del proceso) no debe reactivar el
+            // filtro si el usuario ya lo borró del buscador
+            arguments?.remove(ARG_PROVIDER_QUERY)
+        }
 
 
         val adapter = ViewpagerAdapter(viewModel, this) { isScrollingDown ->

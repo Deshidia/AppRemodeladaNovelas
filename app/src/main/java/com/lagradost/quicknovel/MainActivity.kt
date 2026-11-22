@@ -173,12 +173,16 @@ class MainActivity : AppCompatActivity() {
             (activity as? AppCompatActivity)?.loadResult(url, apiName, startAction, migrationSource)
         }
 
-        fun Activity?.navigate(@IdRes navigation: Int, arguments: Bundle? = null) {
+        fun Activity?.navigate(
+            @IdRes navigation: Int,
+            arguments: Bundle? = null,
+            navOptions: NavOptions? = null
+        ) {
             try {
                 if (this is FragmentActivity) {
                     val navHostFragment =
                         supportFragmentManager.findFragmentById(R.id.nav_host_fragment) as? NavHostFragment?
-                    navHostFragment?.navController?.navigate(navigation, arguments)
+                    navHostFragment?.navController?.navigate(navigation, arguments, navOptions)
                 }
             } catch (t: Throwable) {
                 logError(t)
@@ -543,11 +547,13 @@ class MainActivity : AppCompatActivity() {
 
         binding?.apply {
             navView.isVisible = isNavVisible
-            // Desde la ficha se puede abrir la búsqueda sin pasar por la barra: se marca aquí.
-            // Se usa isChecked (no selectedItemId) para no disparar el listener de la barra,
-            // que volvería a navegar y recrearía la búsqueda sin sus argumentos.
+            // Desde la ficha se puede abrir la búsqueda o la biblioteca sin pasar por la barra:
+            // se marcan aquí. Se usa isChecked (no selectedItemId) para no disparar el listener
+            // de la barra, que volvería a navegar y recrearía el destino sin sus argumentos.
             if (destination.id == R.id.navigation_search) {
                 navView.menu.findItem(R.id.navigation_search)?.isChecked = true
+            } else if (destination.id == R.id.navigation_download) {
+                navView.menu.findItem(R.id.navigation_download)?.isChecked = true
             }
         }
     }

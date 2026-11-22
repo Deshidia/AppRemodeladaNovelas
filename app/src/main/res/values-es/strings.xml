@@ -13,6 +13,11 @@
     <string name="tags">Etiquetas</string>
     <string name="views">Vistas</string>
     <string name="no_author">Autor desconocido</string>
+    <!-- Filtro de la biblioteca por proveedor ("Proveedor: X"): lo rellena la pulsación larga
+         sobre el proveedor mostrado en la ficha de la novela, y se quita borrando el texto
+         de "Buscar mis novelas…" -->
+    <string name="provider_filter_prefix">Proveedor:</string>
+    <string name="provider_filter_query" formatted="true">Proveedor: %s</string>
     <string name="no_data">Sin información</string>
     <string name="info">Información</string>
     <string name="home_more_info">Más información</string>

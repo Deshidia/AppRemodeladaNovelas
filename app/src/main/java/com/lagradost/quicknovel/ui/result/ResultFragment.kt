@@ -28,6 +28,7 @@ import com.lagradost.quicknovel.CommonActivity
 import com.lagradost.quicknovel.CommonActivity.showToast
 import com.lagradost.quicknovel.DownloadState
 import com.lagradost.quicknovel.LoadResponse
+import com.lagradost.quicknovel.MainActivity
 import com.lagradost.quicknovel.MainActivity.Companion.navigate
 import com.lagradost.quicknovel.R
 import com.lagradost.quicknovel.StreamResponse
@@ -42,6 +43,7 @@ import com.lagradost.quicknovel.mvvm.observeNullable
 import com.lagradost.quicknovel.ui.BaseFragment
 import com.lagradost.quicknovel.ui.LibraryCategoriesDialog
 import com.lagradost.quicknovel.ui.LibraryListManager
+import com.lagradost.quicknovel.ui.download.DownloadFragment
 import com.lagradost.quicknovel.ui.mainpage.MainAdapter
 import com.lagradost.quicknovel.ui.mainpage.MainPageFragment
 import com.lagradost.quicknovel.ui.setRecycledViewPool
@@ -146,6 +148,24 @@ class ResultFragment : BaseFragment<FragmentResultBinding>(
             res.untranslatedName,
             viewModel.currentMigrationSource()
         )
+    }
+
+    /**
+     * Sale de la ficha y abre la Biblioteca con el buscador de "Buscar mis novelas…" relleno
+     * con "Proveedor: [nombre]", que deja sólo las novelas guardadas de ese proveedor.
+     * Borrar ese texto del buscador devuelve la biblioteca a su estado normal.
+     *
+     * [MainActivity.navOptions] además vacía la pila hasta la pantalla inicial, así que la
+     * ficha queda cerrada: atrás desde la biblioteca no vuelve a ella.
+     */
+    private fun openLibraryFilteredByProvider(providerName: String) {
+        val args = Bundle().apply {
+            putString(
+                DownloadFragment.ARG_PROVIDER_QUERY,
+                getString(R.string.provider_filter_query, providerName)
+            )
+        }
+        activity?.navigate(R.id.navigation_download, args, MainActivity.navOptions)
     }
 
     /** Índice de la sustitución que se está editando (null = se está creando una nueva). */
@@ -537,7 +557,20 @@ class ResultFragment : BaseFragment<FragmentResultBinding>(
                         true
                     }
 
-                    resultAuthor.text = res.author ?: getString(R.string.no_author)
+                    // En vez del autor se muestra el proveedor (la fuente de la novela): es
+                    // también el filtro que la pulsación larga aplica en la biblioteca. Sin
+                    // proveedor (p. ej. importaciones) se queda "Autor desconocido".
+                    val providerName = repo?.name
+                    resultAuthor.text = providerName ?: getString(R.string.no_author)
+                    // Mantener pulsado el proveedor sale de la ficha y abre la biblioteca
+                    // mostrando sólo sus novelas (filtro "Proveedor: X" en el buscador).
+                    // Si no hay proveedor no hay nada que filtrar: sin comportamiento.
+                    resultAuthor.setOnLongClickListener { view ->
+                        val provider = providerName ?: return@setOnLongClickListener false
+                        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        openLibraryFilteredByProvider(provider)
+                        true
+                    }
 
                     resultRatingVotedCount.text = getString(R.string.no_data)
                     res.rating?.let { rating ->

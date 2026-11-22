@@ -157,6 +157,32 @@ class DownloadViewModel : ViewModel() {
         resortAllData()
     }
 
+    /**
+     * Si la búsqueda es "Proveedor: X" (rellenada al mantener pulsado el proveedor en la ficha,
+     * o escrita a mano), devuelve "x": la biblioteca filtra por el proveedor de cada novela en
+     * vez de por el título. Null si es una búsqueda normal. Con el prefijo a secas ("Proveedor:")
+     * devuelve "": coincide con todas, igual que una búsqueda vacía.
+     */
+    private fun providerFilterOrNull(): String? {
+        if (activeQuery.isBlank()) return null
+        val prefix = context?.getString(R.string.provider_filter_prefix)?.lowercase() ?: return null
+        if (!activeQuery.startsWith(prefix)) return null
+        return activeQuery.substring(prefix.length).trim()
+    }
+
+    private fun matchesQuery(name: String, apiName: String): Boolean {
+        if (activeQuery.isBlank()) return true
+
+        val provider = providerFilterOrNull()
+        if (provider != null) {
+            // Empieza por: mientras se escribe "Proveedor: Roya…" ya va apareciendo el proveedor,
+            // y escrito entero "Proveedor: RoyalRoad" sólo deja las novelas de RoyalRoad.
+            return apiName.lowercase().startsWith(provider)
+        }
+
+        return FuzzySearch.partialRatio(name.lowercase(), activeQuery) > 50
+    }
+
     fun readEpub(card: DownloadFragment.DownloadDataLoaded) = ioSafe {
         try {
             cardsDataMutex.withLock {
@@ -389,7 +415,7 @@ class DownloadViewModel : ViewModel() {
                 }
                 currentArray
             }
-        }.filter { matchesQuery(it.name) }
+        }.filter { matchesQuery(it.name, it.apiName) }
     }
 
     private fun sortNormalArray(
@@ -431,7 +457,7 @@ class DownloadViewModel : ViewModel() {
                 }
                 currentArray
             }
-        }.filter { matchesQuery(it.name) }
+        }.filter { matchesQuery(it.name, it.apiName) }
     }
 
     // very shitty copy as we need to deep copy to actually update it
