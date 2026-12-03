@@ -24,6 +24,9 @@ class CloudflareKiller : Interceptor {
     companion object {
         const val TAG = "CloudflareKiller"
         private val mutex = Mutex() // Ensures only one bypass runs at a time
+
+        /** Intentos del bypass por WebView; los managed challenges suelen pasar a la 2ª evaluación. */
+        const val BYPASS_ATTEMPTS = 2
     }
 
     /*//this is used to testing
@@ -173,28 +176,38 @@ class CloudflareKiller : Interceptor {
         val url = request.url.toString()
         val host = request.url.host
 
-        // If no cookies then try to get them
-        // Remove this if statement if cookies expire
-        Log.d(TAG, "Loading webview to solve cloudflare for ${request.url}")
-        WebViewResolver(
-            // Never exit based on url
-            interceptUrl = null,
-            // Cloudflare needs default user agent
-            userAgent = null,
-            // Cannot use okhttp (i think intercepting cookies fails which causes the issues)
-            useOkhttp = false,
-        ).resolveUsingWebView(
-            url
-        ) {
-            /**
-             * Returns true if the cf cookies were successfully fetched from the CookieManager
-             * */
-            getAllCookiesForUrl(it.url.toString()).containsKey("cf_clearance")
-        }
+        // Los managed challenges de Cloudflare (Turnstile) pueden no superar la primera
+        // evaluación del WebView. Se reintenta con cookies limpias: cada intento arranca
+        // una sesión nueva y a menudo la segunda ronda sí emite cf_clearance.
+        repeat(BYPASS_ATTEMPTS) { attempt ->
+            Log.d(TAG, "Loading webview to solve cloudflare for ${request.url} (intento ${attempt + 1}/$BYPASS_ATTEMPTS)")
+            clearCookiesForHost(request.url)
+            savedCookies.remove(host)
 
-        val cookies = getAllCookiesForUrl(url)
-        if (!cookies.containsKey("cf_clearance")) return null
-        savedCookies[host] = cookies
-        return proceed(request, cookies)
+            WebViewResolver(
+                // Never exit based on url
+                interceptUrl = null,
+                // Cloudflare needs default user agent
+                userAgent = null,
+                // Cannot use okhttp (i think intercepting cookies fails which causes the issues)
+                useOkhttp = false,
+                // Present as Chrome: the WebView UA markers make managed challenges loop
+                useChromeUserAgent = true,
+            ).resolveUsingWebView(
+                url
+            ) {
+                /**
+                 * Returns true if the cf cookies were successfully fetched from the CookieManager
+                 * */
+                getAllCookiesForUrl(it.url.toString()).containsKey("cf_clearance")
+            }
+
+            val cookies = getAllCookiesForUrl(url)
+            if (cookies.containsKey("cf_clearance")) {
+                savedCookies[host] = cookies
+                return proceed(request, cookies)
+            }
+        }
+        return null
     }
 }

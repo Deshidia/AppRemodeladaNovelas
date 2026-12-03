@@ -180,6 +180,12 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
         searchMagIcon.scaleX = 0.65f
         searchMagIcon.scaleY = 0.65f
 
+        // El "+" del buscador (como en la app original): añade un libro a la biblioteca
+        // (epub o pdf), la misma acción que la tarjeta de importación de la lista.
+        binding.downloadAddButton.setOnClickListener {
+            viewModel.importEpub()
+        }
+
         binding.downloadSearch.setOnQueryTextListener(object : SearchView.OnQueryTextListener {
             override fun onQueryTextSubmit(query: String): Boolean {
                 viewModel.search(query)

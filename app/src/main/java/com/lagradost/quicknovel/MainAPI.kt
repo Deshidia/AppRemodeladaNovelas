@@ -431,6 +431,10 @@ data class DownloadLink(
     val cookies: Map<String, String> = mapOf(),
     /// used for sorting, here you input the approx download speed in kb/s
     val kbPerSec: Long = 1,
+    /** Si la descarga es un ZIP que contiene un EPUB cifrado (ZipCrypto), la
+     * contraseña para descifrarlo: el archivo guardado en Descargas será el EPUB
+     * ya descifrado. Null para descargas normales. */
+    val zipPassword: String? = null,
 ) : DownloadLinkType
 
 data class DownloadExtractLink(

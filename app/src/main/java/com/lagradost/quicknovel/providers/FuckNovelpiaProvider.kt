@@ -10,16 +10,24 @@ import com.lagradost.quicknovel.MainAPI
 import com.lagradost.quicknovel.R
 import com.lagradost.quicknovel.ReleaseStatus
 import com.lagradost.quicknovel.SearchResponse
+import com.lagradost.quicknovel.DownloadLink
 import com.lagradost.quicknovel.StreamResponse
 import com.lagradost.quicknovel.fixUrl
+import com.lagradost.quicknovel.newEpubResponse
+import com.lagradost.quicknovel.util.Coroutines.ioSafe
 import org.jsoup.nodes.Document
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Proveedor para https://fucknovelpia.com.
+ * Proveedor para https://fucknovelpia.com (lectura) y su web hermana
+ * https://raw-fucknovelpia.com (descarga de EPUB raw, opción "Raws" del selector).
  *
- * El sitio dejó de usar el listado antiguo index.php y ahora publica los
- * resultados en search.php, las fichas en #chapter-list y el texto en .reader.
+ * Sitio principal: listado en search.php, fichas con #chapter-list y texto en
+ * chapter.php (detrás de un managed challenge de Cloudflare desde dic 2026).
+ *
+ * Raws: listado en index.php (solo novelas con EPUB disponible), fichas sin
+ * lector y descarga en download.php → ZIP con un .epub cifrado dentro
+ * (ZipCrypto). El EPUB se descifra al descargar y se guarda en Descargas.
  */
 class FuckNovelpiaProvider : MainAPI() {
 
@@ -38,7 +46,10 @@ class FuckNovelpiaProvider : MainAPI() {
         "Oldest" to "oldest",
     )
 
-    override val tags: List<Pair<String, String>> = listOf("Any" to "")
+    override val tags: List<Pair<String, String>> = listOf(
+        "Any" to "",
+        "Raws" to RAWS_TAG,
+    )
 
     private fun logD(message: String) = Log.d("FuckNovelpia", message)
     private fun logE(message: String, error: Throwable? = null) =
@@ -72,9 +83,20 @@ class FuckNovelpiaProvider : MainAPI() {
         /** Texto de capítulos: es inmutable */
         const val CHAPTER_TTL_MS = 30 * 60_000L
 
+        /** Valor del tag "Raws" en el selector de la portada */
+        const val RAWS_TAG = "raws"
+
+        /** Web hermana para descargar raws */
+        const val RAWS_URL = "https://raw-fucknovelpia.com"
+
+        /** Contraseña ZipCrypto de los ZIP con EPUB raw */
+        const val RAW_EPUB_PASSWORD = "taiwanandnorthkorea"
+
         val listingCache = TtlCache<Document>(LISTING_TTL_MS)
         val detailCache = TtlCache<Document>(DETAIL_TTL_MS)
         val chapterCache = TtlCache<String>(CHAPTER_TTL_MS)
+        val rawsListingCache = TtlCache<Document>(LISTING_TTL_MS)
+        val rawsDetailCache = TtlCache<Document>(DETAIL_TTL_MS)
     }
 
     private suspend fun getDocument(url: String, cache: TtlCache<Document>? = null): Document {
@@ -106,8 +128,10 @@ class FuckNovelpiaProvider : MainAPI() {
         if (blocked) {
             logE("Página de bloqueo al solicitar $url (título: ${document.title()})")
             throw ErrorLoadingException(
-                "FuckNovelpia está bloqueando la petición. Abre el proveedor de nuevo para " +
-                    "permitir que se resuelva la comprobación anti-bots y vuelve a intentarlo."
+                "FuckNovelpia puso los capítulos tras una comprobación de Cloudflare y no se ha podido " +
+                    "resolver. La app lo reintenta automáticamente: vuelve a abrir el capítulo en un " +
+                    "minuto. Mantener actualizado \"Android System WebView\" desde Play Store ayuda a " +
+                    "que la comprobación pase."
             )
         }
 
@@ -136,19 +160,41 @@ class FuckNovelpiaProvider : MainAPI() {
         return builder.build().toString()
     }
 
-    /** Soporta el HTML actual y conserva selectores del formato anterior como fallback. */
-    private fun parseNovels(document: Document): List<SearchResponse> {
+    /** URL absoluta en la web hermana de raws (fixUrl usaría mainUrl, que es la web principal). */
+    private fun fixRawsUrl(href: String): String {
+        val trimmed = href.trim()
+        return when {
+            trimmed.startsWith("http") -> trimmed
+            trimmed.startsWith("/") -> RAWS_URL + trimmed
+            else -> "$RAWS_URL/$trimmed"
+        }
+    }
+
+    private fun isRawsUrl(url: String): Boolean = url.contains("raw-fucknovelpia.com")
+
+    /**
+     * Portada del sitio (formato `div.card` actual): el `<a class="card-link">` es un overlay
+     * vacío y el contenido (portada, título) son hermanos dentro del contenedor, así que se
+     * parsea la tarjeta entera. Excluye las novelas marcadas con el badge de baja calidad de
+     * traducción (⚠ Low quality), que el sitio solo renderiza en este listado.
+     */
+    private fun parseMainCards(document: Document): List<SearchResponse> {
         val seen = mutableSetOf<String>()
-        return document.select(".card-book a, div.card a.card-link").mapNotNull { card ->
-            val href = card.attr("href").trim().ifBlank { return@mapNotNull null }
+        return document.select("div.card").mapNotNull { card ->
+            if (card.selectFirst(".translation-quality-warning") != null) return@mapNotNull null
+
+            val anchor = card.selectFirst("a.card-link")
+                ?: card.selectFirst("a[href*='/novel/']")
+                ?: return@mapNotNull null
+            val href = anchor.attr("href").trim().ifBlank { return@mapNotNull null }
             val url = fixUrl(href)
             if (!seen.add(url)) return@mapNotNull null
 
             val image = card.selectFirst("img")
-            val title = image?.attr("alt")?.trim()?.takeIf { it.isNotBlank() }
-                ?: card.selectFirst(".title, .book-title, strong.book-title")
-                    ?.text()?.trim()?.takeIf { it.isNotBlank() }
-                ?: card.text().trim().takeIf { it.isNotBlank() }
+            val title = card.selectFirst("strong.book-title")?.text()?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?: image?.attr("alt")?.trim()?.takeIf { it.isNotBlank() }
+                ?: card.selectFirst(".info")?.text()?.trim()?.takeIf { it.isNotBlank() }
                 ?: return@mapNotNull null
 
             val poster = image?.let {
@@ -163,7 +209,98 @@ class FuckNovelpiaProvider : MainAPI() {
                 apiName = name,
                 posterUrl = poster,
             )
-        }.also { logD("parseNovels → ${it.size} novelas") }
+        }.also { logD("parseMainCards → ${it.size} novelas") }
+    }
+
+    /**
+     * Listado de search.php (formato `card-book`: el contenido está dentro del `<a>`).
+     * El chequeo del badge es defensivo: search.php no lo renderiza hoy.
+     */
+    private fun parseSearchCards(document: Document): List<SearchResponse> {
+        val seen = mutableSetOf<String>()
+        return document.select(".card-book").mapNotNull { card ->
+            if (card.selectFirst(".translation-quality-warning") != null) return@mapNotNull null
+
+            val anchor = card.selectFirst("a[href]") ?: return@mapNotNull null
+            val href = anchor.attr("href").trim().ifBlank { return@mapNotNull null }
+            val url = fixUrl(href)
+            if (!seen.add(url)) return@mapNotNull null
+
+            val image = card.selectFirst("img")
+            val title = image?.attr("alt")?.trim()?.takeIf { it.isNotBlank() }
+                ?: card.selectFirst("strong.book-title, .title, .book-title")?.text()?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                ?: anchor.text().trim().takeIf { it.isNotBlank() }
+                ?: return@mapNotNull null
+
+            val poster = image?.let {
+                val imageUrl = it.attr("src").ifBlank { it.attr("data-src") }
+                    .ifBlank { it.attr("data-lazy-src") }
+                imageUrl.takeIf { value -> value.isNotBlank() }?.let { value -> fixUrl(value) }
+            }
+
+            SearchResponse(
+                name = title,
+                url = url,
+                apiName = name,
+                posterUrl = poster,
+            )
+        }.also { logD("parseSearchCards → ${it.size} novelas") }
+    }
+
+    /** Listado de la web hermana raws: solo incluye novelas con EPUB descargable. */
+    private fun rawsListingUrl(query: String, orderBy: String?, page: Int): String {
+        val sort = orderBy?.takeIf { it in setOf("newest", "popular", "oldest") } ?: "newest"
+        val builder = Uri.parse("$RAWS_URL/index.php").buildUpon()
+            .appendQueryParameter("q", query)
+            .appendQueryParameter("sort", sort)
+        if (page > 1) builder.appendQueryParameter("page", page.toString())
+        return builder.build().toString()
+    }
+
+    private fun parseRawsNovels(document: Document): List<SearchResponse> {
+        val seen = mutableSetOf<String>()
+        return document.select("div.card").mapNotNull { card ->
+            // Sin enlace de descarga no hay nada que hacer con la novela en raws
+            val download = card.selectFirst("a.download[href*='/download.php']")
+                ?: return@mapNotNull null
+
+            val link = card.selectFirst("a.card-title-link")
+                ?: card.selectFirst("a.card-cover-link")
+                ?: return@mapNotNull null
+            val href = link.attr("href").trim().ifBlank { return@mapNotNull null }
+            val url = fixRawsUrl(href)
+            if (!seen.add(url)) return@mapNotNull null
+
+            val image = card.selectFirst("img")
+            val title = card.selectFirst("strong.book-title")?.text()?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?: image?.attr("alt")?.trim()?.takeIf { it.isNotBlank() }
+                ?: link.text().trim().takeIf { it.isNotBlank() }
+                ?: return@mapNotNull null
+
+            val poster = image?.let {
+                val imageUrl = it.attr("src").ifBlank { it.attr("data-src") }
+                    .ifBlank { it.attr("data-lazy-src") }
+                imageUrl.takeIf { value -> value.isNotBlank() }?.let { value -> fixRawsUrl(value) }
+            }
+
+            SearchResponse(
+                name = title,
+                url = url,
+                apiName = name,
+                posterUrl = poster,
+            )
+        }.also { logD("parseRawsNovels → ${it.size} novelas") }
+    }
+
+    /** URL de la portada: soporta sort (newest/popular/rating/oldest) y paginación. */
+    private fun mainPageUrl(orderBy: String?, page: Int): String {
+        val sort = orderBy?.takeIf { it in setOf("newest", "popular", "oldest") } ?: "newest"
+        val builder = Uri.parse("$mainUrl/index.php").buildUpon()
+            .appendQueryParameter("sort", sort)
+        if (page > 1) builder.appendQueryParameter("page", page.toString())
+        return builder.build().toString()
     }
 
     override suspend fun loadMainPage(
@@ -172,20 +309,37 @@ class FuckNovelpiaProvider : MainAPI() {
         orderBy: String?,
         tag: String?,
     ): HeadMainPageResponse {
-        val url = listingUrl(query = "", orderBy = orderBy, page = page)
+        if (tag == RAWS_TAG) {
+            val url = rawsListingUrl(query = "", orderBy = orderBy, page = page)
+            logD("loadMainPage(raws) → $url")
+            val document = getDocument(url, rawsListingCache)
+            return HeadMainPageResponse(url = url, list = parseRawsNovels(document))
+        }
+
+        // La portada es el único listado donde el sitio muestra el badge de baja calidad,
+        // así que se usa para poder excluir esas novelas.
+        val url = mainPageUrl(orderBy = orderBy, page = page)
         logD("loadMainPage → $url")
         val document = getDocument(url, listingCache)
-        return HeadMainPageResponse(url = url, list = parseNovels(document))
+        val novels = parseMainCards(document)
+        if (novels.isNotEmpty()) return HeadMainPageResponse(url = url, list = novels)
+
+        // Fallback: search.php (formato antiguo card-book)
+        val fallbackUrl = listingUrl(query = "", orderBy = orderBy, page = page)
+        val fallback = getDocument(fallbackUrl, listingCache)
+        return HeadMainPageResponse(url = fallbackUrl, list = parseSearchCards(fallback))
     }
 
     override suspend fun search(query: String): List<SearchResponse>? {
         val url = listingUrl(query = query.trim(), orderBy = "newest", page = 1)
         logD("search → $url")
         val document = getDocument(url, listingCache)
-        return parseNovels(document).ifEmpty { null }
+        return parseSearchCards(document).ifEmpty { null }
     }
 
     override suspend fun load(url: String): LoadResponse? {
+        if (isRawsUrl(url)) return loadRaws(url)
+
         logD("load → $url")
         val document = getDocument(url, detailCache)
 
@@ -256,6 +410,19 @@ class FuckNovelpiaProvider : MainAPI() {
         }
 
         logD("load → ${chapters.size} capítulos")
+
+        // Desde diciembre de 2026 el sitio sirve el texto solo en chapter.php, detrás de un
+        // managed challenge de Cloudflare. Al abrir la ficha ya lanzamos en segundo plano la
+        // petición del primer capítulo: el WebView resuelve el challenge mientras el usuario
+        // elige capítulo y el clearance queda cacheado para todas las lecturas siguientes.
+        chapters.firstOrNull()?.url?.let { warmUpUrl ->
+            ioSafe {
+                runCatching { fetchDocument(warmUpUrl) }
+                    .onFailure { logE("Precalentamiento del clearance falló para $warmUpUrl", it) }
+                    .onSuccess { logD("Clearance precalentado con $warmUpUrl") }
+            }
+        }
+
         return StreamResponse(
             url = url,
             name = title,
@@ -269,7 +436,79 @@ class FuckNovelpiaProvider : MainAPI() {
         )
     }
 
+    /**
+     * Ficha de una novela raw: no tiene capítulos ni lector, todo el contenido está en el
+     * EPUB descargable. Se devuelve como EpubResponse para que el flujo de descarga de la
+     * app descargue el ZIP, descifre el EPUB interior y lo guarde en Descargas.
+     */
+    private suspend fun loadRaws(url: String): LoadResponse {
+        logD("loadRaws → $url")
+        val document = getDocument(url, rawsDetailCache)
+
+        val title = document.selectFirst("h1")?.text()?.trim()?.takeIf { it.isNotBlank() }
+            ?: document.selectFirst("meta[property='og:title']")?.attr("content")
+                ?.removeSuffix(" | RAW Download | FUCKNOVELPIA RAWS")
+                ?.removeSuffix(" | FUCKNOVELPIA RAWS")
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+            ?: throw ErrorLoadingException("No se encontró el título de la novela en FuckNovelpia Raws.")
+
+        val downloadHref = document.selectFirst("a.novel-download-link[href*='/download.php']")?.attr("href")
+            ?: document.selectFirst("a[href*='/download.php?slug=']")?.attr("href")
+            ?: throw ErrorLoadingException(
+                "Esta novela no tiene EPUB raw disponible para descargar en FuckNovelpia Raws."
+            )
+        val downloadUrl = fixRawsUrl(downloadHref)
+
+        val poster = document.selectFirst("meta[property='og:image']")?.attr("content")
+            ?.trim()?.takeIf { it.isNotBlank() }
+
+        val synopsis = document.selectFirst("meta[name='description']")?.attr("content")
+            ?.trim()?.takeIf { it.isNotBlank() }
+            ?: document.selectFirst("meta[property='og:description']")?.attr("content")
+                ?.trim()?.takeIf { it.isNotBlank() }
+
+        val statusText = document.selectFirst(".status-badge")?.text()?.lowercase()?.trim().orEmpty()
+        val status: ReleaseStatus? = when {
+            statusText.contains("completed") -> ReleaseStatus.Completed
+            statusText.contains("ongoing") -> ReleaseStatus.Ongoing
+            statusText.contains("hiatus") -> ReleaseStatus.Paused
+            statusText.contains("dropped") -> ReleaseStatus.Dropped
+            else -> null
+        }
+
+        val genres = document.select("a[href*='genre']")
+            .map { it.text().trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+
+        logD("loadRaws → EPUB listo para descargar ($downloadUrl)")
+        return newEpubResponse(
+            name = title,
+            url = url,
+            links = listOf(
+                DownloadLink(
+                    url = downloadUrl,
+                    name = title,
+                    referer = url,
+                    kbPerSec = 500,
+                    zipPassword = RAW_EPUB_PASSWORD,
+                )
+            ),
+        ) {
+            this.posterUrl = poster
+            this.synopsis = synopsis
+            this.tags = genres.ifEmpty { null }
+            this.status = status
+        }
+    }
+
     override suspend fun loadHtml(url: String): String? {
+        if (isRawsUrl(url)) {
+            throw ErrorLoadingException(
+                "Las novelas raw se leen tras descargar su EPUB desde la ficha en Descargas."
+            )
+        }
         chapterCache.get(url)?.let {
             logD("loadHtml → $url (caché)")
             return it
@@ -281,6 +520,11 @@ class FuckNovelpiaProvider : MainAPI() {
 
     /** Como [loadHtml] pero descargando de nuevo: "Recargar capítulo" no debe servir la caché. */
     override suspend fun reloadHtml(url: String): String? {
+        if (isRawsUrl(url)) {
+            throw ErrorLoadingException(
+                "Las novelas raw se leen tras descargar su EPUB desde la ficha en Descargas."
+            )
+        }
         val html = fetchChapterHtml(url)
         chapterCache.put(url, html)
         return html
@@ -288,6 +532,11 @@ class FuckNovelpiaProvider : MainAPI() {
 
     private suspend fun fetchChapterHtml(url: String): String {
         logD("loadHtml → $url")
+        if (isRawsUrl(url)) {
+            throw ErrorLoadingException(
+                "Las novelas raw se leen tras descargar su EPUB desde la ficha en Descargas."
+            )
+        }
         val document = getDocument(url)
         val reader = document.selectFirst(".reader, #chapter-content, .chapter-content")
             ?: throw ErrorLoadingException(

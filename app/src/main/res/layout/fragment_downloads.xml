@@ -23,6 +23,7 @@
                 android:paddingStart="-10dp"
                 android:iconifiedByDefault="false"
                 app:queryHint="@string/search_downloads"
+                android:layout_marginEnd="35dp"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
                 android:layout_gravity="center_vertical"
@@ -34,6 +35,18 @@
                         app:searchHintIcon="@drawable/search_white"
                         -->
         </androidx.appcompat.widget.SearchView>
+
+        <!-- Botón + de la app original: sólo la lupa, el texto "Buscar mis novelas…" y este +. -->
+        <ImageView
+                android:id="@+id/download_add_button"
+                android:background="?selectableItemBackgroundBorderless"
+                android:src="@drawable/ic_baseline_add_24"
+                app:tint="?attr/white"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:scaleType="centerInside"
+                android:layout_gravity="end|center_vertical"
+                android:contentDescription="@string/import_epub" />
     </FrameLayout>
 
     <!--<com.google.android.material.appbar.AppBarLayout

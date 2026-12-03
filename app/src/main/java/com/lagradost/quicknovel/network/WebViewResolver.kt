@@ -32,6 +32,9 @@ import kotlin.time.Duration.Companion.seconds
  * @param useOkhttp will try to use the okhttp client as much as possible, but this might cause some requests to fail. Disable for cloudflare.
  * @param scriptToFinish Optional JavaScript that, when injected, must call NativeAndroid.onElementFound(String).
  * @param timeoutSeconds maximum time to wait for the WebView (60 by default).
+ * @param useChromeUserAgent when solving Cloudflare challenges, present the WebView as a regular
+ * Chrome browser: Cloudflare's managed challenges distrust the WebView-specific UA markers
+ * ("; wv" and "Version/4.0") and keep looping the interstitial forever if they see them.
  * */
 class WebViewResolver(
     val interceptUrl: Regex? = null,
@@ -40,7 +43,8 @@ class WebViewResolver(
     val useOkhttp: Boolean = false,
     val scriptToFinish: String? = null,
     /** Tiempo máximo de espera del WebView; si vence devuelve lo recogido hasta entonces. */
-    val timeoutSeconds: Long = 60
+    val timeoutSeconds: Long = 60,
+    val useChromeUserAgent: Boolean = false,
 ) :
     Interceptor {
     private val blockedTrackerHosts = setOf(
@@ -73,6 +77,20 @@ class WebViewResolver(
     companion object {
         /** Cache for the system WebView's default User-Agent. */
         var webViewUserAgent: String? = null
+
+        /**
+         * Strips the WebView-only markers from the system WebView UA so it is indistinguishable
+         * from a regular Chrome UA:
+         * "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko)
+         *  Version/4.0 Chrome/131.0.0.0 Mobile Safari/537.36"  (WebView)
+         * ->
+         * "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko)
+         *  Chrome/131.0.0.0 Mobile Safari/537.36"              (Chrome)
+         */
+        fun chromeifyUserAgent(ua: String?): String? = ua
+            ?.replace("; wv", "")
+            ?.replace(";wv", "")
+            ?.replace(Regex(" Version/\\d+(\\.\\d+)*"), "")
 
         /** Global map to store high-fidelity headers (like sec-ch-ua) captured from the WebView. */
         val capturedHeaders = ConcurrentHashMap<String, Map<String, String>>()
@@ -188,11 +206,18 @@ class WebViewResolver(
                     settings.useWideViewPort = true
                     settings.loadWithOverviewMode = true
 
-                    webViewUserAgent = settings.userAgentString
                     // Don't set user agent, setting user agent will make cloudflare break.
                     if (userAgent != null) {
                         settings.userAgentString = userAgent
+                    } else if (useChromeUserAgent) {
+                        // Los managed challenges de Cloudflare (Turnstile) desconfían de los
+                        // marcadores de WebView en el UA y dejan el intersticial en bucle.
+                        // Presentarlo como Chrome normal evita ese bucle.
+                        settings.userAgentString = chromeifyUserAgent(settings.userAgentString)
                     }
+                    // Cached AFTER any override so the OkHttp replay in CloudflareKiller.proceed()
+                    // uses the exact same UA that solved the challenge (cf_clearance is UA-bound).
+                    webViewUserAgent = settings.userAgentString
                     // Blocks unnecessary images, remove if captcha fucks.
                     //settings.blockNetworkImage = true
 
@@ -295,27 +320,31 @@ class WebViewResolver(
                             val script = """
                                 (function() {
                                     if (window.wasClicked) return;
-                                    function tryClick() {
-                                        var isCloudflarePage = document.querySelector('#challenge-form') || 
-                                                               document.querySelector('#challenge-running') ||
-                                                               document.querySelector('#cf-challenge-running');
-                                        if (!isCloudflarePage) return; 
-                                        var cfToken = document.querySelector('[name="cf-turnstile-response"]')?.value 
-                                                      || document.querySelector('#cf-chl-widget-multi-token')?.value;
-                                        var submitButton = document.querySelector('#challenge-form button[type="submit"], .antibot-btn-success') 
-                                                           || document.querySelector('#challenge-form input[type="submit"]');
-                                        if (cfToken && submitButton) {
-                                            window.wasClicked = true;
-                                            submitButton.click();
-                                        } else {
-                                            if (!window.retryCount) window.retryCount = 0;
-                                            if (window.retryCount < 15) { 
-                                                window.retryCount++;
-                                                setTimeout(tryClick, 1000);
-                                            }
-                                        }
+                                    var isCloudflarePage = document.querySelector('#challenge-form') ||
+                                                           document.querySelector('#challenge-running') ||
+                                                           document.querySelector('#cf-challenge-running') ||
+                                                           (document.title && document.title.toLowerCase().indexOf('just a moment') >= 0);
+                                    if (!isCloudflarePage) return;
+                                    var cfToken = document.querySelector('[name="cf-turnstile-response"]')?.value
+                                                  || document.querySelector('#cf-chl-widget-multi-token')?.value;
+                                    var submitButton = document.querySelector('#challenge-form button[type="submit"], .antibot-btn-success')
+                                                       || document.querySelector('#challenge-form input[type="submit"]');
+                                    if (cfToken && submitButton) {
+                                        window.wasClicked = true;
+                                        submitButton.click();
+                                        return;
                                     }
-                                    tryClick();
+                                    // Managed challenge moderno (dic 2025+): sin formulario ni botón;
+                                    // Turnstile corre dentro del iframe y completa solo. Si tras 14 s
+                                    // sigue el intersticial, una única recarga reintenta la validación.
+                                    window.wasClicked = true;
+                                    setTimeout(function() {
+                                        var stillChallenged = document.title && document.title.toLowerCase().indexOf('just a moment') >= 0;
+                                        if (stillChallenged && !window.wasReloaded) {
+                                            window.wasReloaded = true;
+                                            location.reload();
+                                        }
+                                    }, 14000);
                                 })();
                             """.trimIndent()
                             view?.evaluateJavascript(script, null)

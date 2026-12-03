@@ -77,6 +77,7 @@ import com.lagradost.quicknovel.util.DownloadTranslation
 import com.lagradost.quicknovel.util.DownloadTranslator
 import com.lagradost.quicknovel.util.Event
 import com.lagradost.quicknovel.util.ResultCached
+import com.lagradost.quicknovel.util.EpubZipExtractor
 import com.lagradost.quicknovel.util.TextReplacements
 import com.lagradost.quicknovel.util.TranslationNotAppliedException
 import com.lagradost.quicknovel.util.UIHelper.colorFromAttribute
@@ -2390,7 +2391,31 @@ object BookDownloader2 {
                         }
                     }
 
-                file.writeBytes(totalBytes.toByteArray())
+                // Algunos proveedores (EPUB raw de FuckNovelpia) sirven un ZIP con un EPUB
+                // cifrado dentro: si el enlace lleva contraseña se descifra y se guarda el
+                // EPUB ya descifrado, que es lo que espera el lector en Descargas.
+                val epubBytes = if (link.zipPassword != null) {
+                    try {
+                        EpubZipExtractor.extractEpubFromZip(totalBytes.toByteArray(), link.zipPassword!!)
+                            ?: throw IOException("No se pudo descifrar el EPUB dentro del ZIP (contraseña incorrecta?)")
+                    } catch (t: Throwable) {
+                        logError(t)
+                        changeDownload(id) {
+                            state = DownloadState.IsFailed
+                        }?.let { newProgressState ->
+                            createNotification(
+                                id,
+                                load,
+                                newProgressState
+                            )
+                        }
+                        return
+                    }
+                } else {
+                    totalBytes.toByteArray()
+                }
+
+                file.writeBytes(epubBytes)
 
                 setSuffixData(load, api.name)
 
