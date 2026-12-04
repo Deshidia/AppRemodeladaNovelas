@@ -390,7 +390,15 @@ data class StreamResponse(
     override var posterHeaders: Map<String, String>? = null,
     var nextChapter: ChapterData? = null,
     override var related: List<SearchResponse>? = null,
-    override var reviewData: String? = null
+    override var reviewData: String? = null,
+    /**
+     * EPUB que el propio sitio ofrece para esta novela (fichas raw de FuckNovelpia).
+     * Si no es null, "Descargar" baja ese EPUB (descifrando el ZIP si trae
+     * contraseña) en vez de descargar capítulo a capítulo; leer online sigue
+     * usando [data]. Genera el mismo id de descarga que la ficha (el id depende
+     * de apiName+autor+título, no del tipo de respuesta).
+     */
+    var epubDownloadLink: DownloadLink? = null,
 ) : LoadResponse {
     /**
      * Traducción de los nombres de capítulo, que [APIRepository.load] hace en segundo plano

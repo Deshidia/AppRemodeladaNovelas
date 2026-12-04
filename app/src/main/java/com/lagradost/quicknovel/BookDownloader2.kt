@@ -2522,6 +2522,34 @@ object BookDownloader2 {
         range: ClosedRange<Int>,
         translation: DownloadTranslation? = null
     ) {
+        // Fichas raw de FuckNovelpia (y cualquier fuente con EPUB propio): descargar
+        // significa bajar el EPUB que ofrece el sitio (descifrando el ZIP si trae
+        // contraseña) en vez de capítulo a capítulo. generateId no depende del tipo
+        // de respuesta (apiName+autor+título), así que el id de la descarga coincide
+        // con el de la ficha y la biblioteca sigue viendo la misma novela.
+        load.epubDownloadLink?.let { link ->
+            downloadWorkThread(
+                EpubResponse(
+                    url = load.url,
+                    name = load.name,
+                    author = load.author,
+                    posterUrl = load.posterUrl,
+                    rating = load.rating,
+                    peopleVoted = load.peopleVoted,
+                    views = load.views,
+                    synopsis = load.synopsis,
+                    tags = load.tags,
+                    status = load.status,
+                    posterHeaders = load.posterHeaders,
+                    apiName = load.apiName,
+                    downloadLinks = listOf(link),
+                    downloadExtractLinks = emptyList(),
+                ),
+                api,
+            )
+            return
+        }
+
         val context = activity ?: return
         val filesDir = context.filesDir
         val sApiName = BookDownloader2Helper.sanitizeFilename(api.name)

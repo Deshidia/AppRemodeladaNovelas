@@ -847,9 +847,12 @@ class ResultFragment : BaseFragment<FragmentResultBinding>(
         val progressState =
             viewModel.downloadState.value ?: return null
 
-        // Se traduce capítulo a capítulo, así que solo sirve para novelas por capítulos (no EPUB)
+        // Se traduce capítulo a capítulo, así que solo sirve para novelas por capítulos
+        // sin EPUB propio del sitio (las fichas raw de FuckNovelpia ya descargan el
+        // EPUB oficial, no hay capítulos que traducir)
+        val loadedResponse = (viewModel.loadResponse.value as? Resource.Success)?.value
         val canTranslate =
-            (viewModel.loadResponse.value as? Resource.Success)?.value is StreamResponse
+            loadedResponse is StreamResponse && loadedResponse.epubDownloadLink == null
         fun addTranslatedDownloads() {
             if (canTranslate) {
                 items.add(R.string.download_with_ai)

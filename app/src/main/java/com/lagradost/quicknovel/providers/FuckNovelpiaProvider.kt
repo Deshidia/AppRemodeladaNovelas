@@ -14,20 +14,36 @@ import com.lagradost.quicknovel.DownloadLink
 import com.lagradost.quicknovel.StreamResponse
 import com.lagradost.quicknovel.fixUrl
 import com.lagradost.quicknovel.newEpubResponse
+import com.lagradost.quicknovel.newStreamResponse
 import com.lagradost.quicknovel.util.Coroutines.ioSafe
 import org.jsoup.nodes.Document
 import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Proveedor para https://fucknovelpia.com (lectura) y su web hermana
- * https://raw-fucknovelpia.com (descarga de EPUB raw, opción "Raws" del selector).
+ * https://raw-fucknovelpia.com (EPUB raw, opción "Raws" del selector).
  *
- * Sitio principal: listado en search.php, fichas con #chapter-list y texto en
- * chapter.php (detrás de un managed challenge de Cloudflare desde dic 2026).
+ * Sitio principal: listados en search.php (el orden `sort` de search.php coincide
+ * 1:1 con el de la portada `?page=N`; medido el 2026-12-04 alineando las 24
+ * primeras tarjetas), fichas con #chapter-list y texto en chapter.php (detrás de
+ * un managed challenge de Cloudflare desde dic 2026).
  *
- * Raws: listado en index.php (solo novelas con EPUB disponible), fichas sin
- * lector y descarga en download.php → ZIP con un .epub cifrado dentro
- * (ZipCrypto). El EPUB se descifra al descargar y se guarda en Descargas.
+ * IMPORTANTE sobre el filtro de traducciones malas: el badge "⚠ Low quality"
+ * que se ve en la web NO es el filtro `quality` de search.php. Pasar
+ * `quality=standard` solo oculta 185 novelas marcadas en su base de datos (un
+ * subconjunto de las que llevan badge), deja escapar tarjetas con badge y ADEMÁS
+ * rompe el orden `sort=newest` (el servidor las devuelve en otro orden). Así que
+ * el listado NO pasa `quality` y el badge se quita en cliente
+ * ([parseSearchCards] y [parseMainCards]): lo que queda es exactamente el
+ * listado de la web sin las novelas con badge.
+ *
+ * Raws: listado en index.php (solo novelas con EPUB disponible; la web hermana
+ * no tiene lectura online, es una web de descargas). La ficha raw enlaza a la
+ * novela equivalente de la web principal ("Read on Fucknovelpia") y de ahí salen
+ * los capítulos para leer online, que es el comportamiento POR DEFECTO de la
+ * ficha (StreamResponse); el artefacto de "Descargar" es el EPUB del sitio:
+ * download.php → ZIP con un .epub cifrado dentro (ZipCrypto). El EPUB se
+ * descifra al descargar y se guarda en Descargas.
  */
 class FuckNovelpiaProvider : MainAPI() {
 
@@ -138,6 +154,17 @@ class FuckNovelpiaProvider : MainAPI() {
         return document
     }
 
+    /**
+     * Listado canónico: search.php con `sort`. SIN el parámetro `quality`:
+     * `quality=standard` ("Hide low quality" del formulario del sitio) solo quita
+     * las 185 novelas marcadas en su base de datos (no coincide con el badge ⚠
+     * que se ve en la web), deja escapar tarjetas con badge y además el servidor
+     * deja de respetar `sort=newest` y devuelve las tarjetas en otro orden (así se
+     * rompió "Newest"). El orden de search.php sin `quality` es exactamente el de
+     * la portada `?page=N` (verificado alineando 24 tarjetas), y el badge se quita
+     * en cliente en [parseSearchCards], así que el resultado es el listado de la
+     * web sin las novelas de baja calidad.
+     */
     private fun listingUrl(query: String, orderBy: String?, page: Int): String {
         val allowedSorts = setOf("newest", "popular", "oldest", "title", "year_desc", "year_asc")
         val sort = orderBy?.takeIf { it in allowedSorts } ?: "newest"
@@ -176,7 +203,8 @@ class FuckNovelpiaProvider : MainAPI() {
      * Portada del sitio (formato `div.card` actual): el `<a class="card-link">` es un overlay
      * vacío y el contenido (portada, título) son hermanos dentro del contenedor, así que se
      * parsea la tarjeta entera. Excluye las novelas marcadas con el badge de baja calidad de
-     * traducción (⚠ Low quality), que el sitio solo renderiza en este listado.
+     * traducción (⚠ Low quality). Es el filtro que de verdad coincide con lo que se ve en la
+     * web: el badge es el marcador visible del sitio y aparece en la portada (?page=N).
      */
     private fun parseMainCards(document: Document): List<SearchResponse> {
         val seen = mutableSetOf<String>()
@@ -214,7 +242,9 @@ class FuckNovelpiaProvider : MainAPI() {
 
     /**
      * Listado de search.php (formato `card-book`: el contenido está dentro del `<a>`).
-     * El chequeo del badge es defensivo: search.php no lo renderiza hoy.
+     * search.php sí renderiza el badge ⚠ Low quality en algunas tarjetas (con
+     * `quality=standard` se cuelan 6 de cada 24, p. ej.), así que el chequeo del
+     * badge aquí no es defensivo: es EL filtro de traducciones malas.
      */
     private fun parseSearchCards(document: Document): List<SearchResponse> {
         val seen = mutableSetOf<String>()
@@ -316,18 +346,23 @@ class FuckNovelpiaProvider : MainAPI() {
             return HeadMainPageResponse(url = url, list = parseRawsNovels(document))
         }
 
-        // La portada es el único listado donde el sitio muestra el badge de baja calidad,
-        // así que se usa para poder excluir esas novelas.
-        val url = mainPageUrl(orderBy = orderBy, page = page)
+        // El listado principal es search.php SIN quality (mismo orden que la
+        // portada de la web); las malas se quitan en cliente por badge.
+        val url = listingUrl(query = "", orderBy = orderBy, page = page)
         logD("loadMainPage → $url")
-        val document = getDocument(url, listingCache)
-        val novels = parseMainCards(document)
+        val novels = try {
+            parseSearchCards(getDocument(url, listingCache))
+        } catch (t: Throwable) {
+            logE("search.php falló ($url); usando la portada como respaldo", t)
+            emptyList()
+        }
         if (novels.isNotEmpty()) return HeadMainPageResponse(url = url, list = novels)
 
-        // Fallback: search.php (formato antiguo card-book)
-        val fallbackUrl = listingUrl(query = "", orderBy = orderBy, page = page)
+        // Fallback: portada (formato div.card, con badge de baja calidad que
+        // parseMainCards también excluye) por si search.php cambia o falla.
+        val fallbackUrl = mainPageUrl(orderBy = orderBy, page = page)
         val fallback = getDocument(fallbackUrl, listingCache)
-        return HeadMainPageResponse(url = fallbackUrl, list = parseSearchCards(fallback))
+        return HeadMainPageResponse(url = fallbackUrl, list = parseMainCards(fallback))
     }
 
     override suspend fun search(query: String): List<SearchResponse>? {
@@ -335,6 +370,46 @@ class FuckNovelpiaProvider : MainAPI() {
         logD("search → $url")
         val document = getDocument(url, listingCache)
         return parseSearchCards(document).ifEmpty { null }
+    }
+
+    /**
+     * Lista de capítulos de una ficha de la web principal (`#chapter-list li`, con
+     * fallback a enlaces directos a chapter.php). La comparten la ficha normal y la
+     * ficha raw (que lee los capítulos de su novela equivalente en la web principal).
+     */
+    private fun parseChapters(document: Document): List<ChapterData> {
+        val chapterEntries = document.select("#chapter-list li").ifEmpty {
+            document.select("a[href*='chapter.php']")
+        }
+        val seenChapterUrls = mutableSetOf<String>()
+        return chapterEntries.mapIndexedNotNull { index, entry ->
+            val link = if (entry.tagName() == "a") entry else entry.selectFirst("a[href]")
+                ?: return@mapIndexedNotNull null
+            val href = link.attr("href").trim().ifBlank { return@mapIndexedNotNull null }
+            val chapterUrl = fixUrl(href)
+            if (!seenChapterUrls.add(chapterUrl)) return@mapIndexedNotNull null
+
+            val chapterTitle = entry.selectFirst(".chapter-item-main")?.text()?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?: link.text().trim().ifBlank { "Chapter ${index + 1}" }
+            val imageMarker = if (entry.selectFirst(".chapter-item-flag") != null) " [IMG]" else ""
+            ChapterData(name = chapterTitle + imageMarker, url = chapterUrl)
+        }
+    }
+
+    /** Precalienta el clearance de Cloudflare con el primer capítulo en segundo plano. */
+    private fun warmUpClearance(chapters: List<ChapterData>) {
+        // Desde diciembre de 2026 el sitio sirve el texto solo en chapter.php, detrás de un
+        // managed challenge de Cloudflare. Al abrir la ficha ya lanzamos en segundo plano la
+        // petición del primer capítulo: el WebView resuelve el challenge mientras el usuario
+        // elige capítulo y el clearance queda cacheado para todas las lecturas siguientes.
+        chapters.firstOrNull()?.url?.let { warmUpUrl ->
+            ioSafe {
+                runCatching { fetchDocument(warmUpUrl) }
+                    .onFailure { logE("Precalentamiento del clearance falló para $warmUpUrl", it) }
+                    .onSuccess { logD("Clearance precalentado con $warmUpUrl") }
+            }
+        }
     }
 
     override suspend fun load(url: String): LoadResponse? {
@@ -383,23 +458,7 @@ class FuckNovelpiaProvider : MainAPI() {
             .filter { it.isNotBlank() }
             .distinct()
 
-        val chapterEntries = document.select("#chapter-list li").ifEmpty {
-            document.select("a[href*='chapter.php']")
-        }
-        val seenChapterUrls = mutableSetOf<String>()
-        val chapters = chapterEntries.mapIndexedNotNull { index, entry ->
-            val link = if (entry.tagName() == "a") entry else entry.selectFirst("a[href]")
-                ?: return@mapIndexedNotNull null
-            val href = link.attr("href").trim().ifBlank { return@mapIndexedNotNull null }
-            val chapterUrl = fixUrl(href)
-            if (!seenChapterUrls.add(chapterUrl)) return@mapIndexedNotNull null
-
-            val chapterTitle = entry.selectFirst(".chapter-item-main")?.text()?.trim()
-                ?.takeIf { it.isNotBlank() }
-                ?: link.text().trim().ifBlank { "Chapter ${index + 1}" }
-            val imageMarker = if (entry.selectFirst(".chapter-item-flag") != null) " [IMG]" else ""
-            ChapterData(name = chapterTitle + imageMarker, url = chapterUrl)
-        }
+        val chapters = parseChapters(document)
 
         if (chapters.isEmpty()) {
             logE("No se encontraron capítulos en $url")
@@ -410,18 +469,7 @@ class FuckNovelpiaProvider : MainAPI() {
         }
 
         logD("load → ${chapters.size} capítulos")
-
-        // Desde diciembre de 2026 el sitio sirve el texto solo en chapter.php, detrás de un
-        // managed challenge de Cloudflare. Al abrir la ficha ya lanzamos en segundo plano la
-        // petición del primer capítulo: el WebView resuelve el challenge mientras el usuario
-        // elige capítulo y el clearance queda cacheado para todas las lecturas siguientes.
-        chapters.firstOrNull()?.url?.let { warmUpUrl ->
-            ioSafe {
-                runCatching { fetchDocument(warmUpUrl) }
-                    .onFailure { logE("Precalentamiento del clearance falló para $warmUpUrl", it) }
-                    .onSuccess { logD("Clearance precalentado con $warmUpUrl") }
-            }
-        }
+        warmUpClearance(chapters)
 
         return StreamResponse(
             url = url,
@@ -437,9 +485,18 @@ class FuckNovelpiaProvider : MainAPI() {
     }
 
     /**
-     * Ficha de una novela raw: no tiene capítulos ni lector, todo el contenido está en el
-     * EPUB descargable. Se devuelve como EpubResponse para que el flujo de descarga de la
-     * app descargue el ZIP, descifre el EPUB interior y lo guarde en Descargas.
+     * Ficha de una novela raw. El comportamiento POR DEFECTO es la lectura
+     * online: la ficha raw enlaza a la novela equivalente de la web principal
+     * ("Read on Fucknovelpia") y de ahí salen los capítulos; se devuelve un
+     * [StreamResponse] con [StreamResponse.epubDownloadLink] relleno, así el
+     * lector muestra los capítulos y "Descargar" baja el EPUB del sitio (ZIP con
+     * ZipCrypto en [DownloadLink.zipPassword]) a Descargas.
+     *
+     * Si la novela no existe (todavía) en la web principal (sin enlace o sin
+     * capítulos), se cae al flujo de solo descarga de antes (EpubResponse). Si el
+     * enlace está y falla la carga (red/Cloudflare), el error se PROPAGA en vez de
+     * degradar: abrir de nuevo la ficha lo reintenta; degradar a solo descarga
+     * escondería la lectura online, que es justo lo que la ficha debe ofrecer.
      */
     private suspend fun loadRaws(url: String): LoadResponse {
         logD("loadRaws → $url")
@@ -482,19 +539,54 @@ class FuckNovelpiaProvider : MainAPI() {
             .filter { it.isNotBlank() }
             .distinct()
 
+        val epubLink = DownloadLink(
+            url = downloadUrl,
+            name = title,
+            referer = url,
+            kbPerSec = 500,
+            zipPassword = RAW_EPUB_PASSWORD,
+        )
+
+        // Lectura online (por defecto): la ficha raw enlaza a su novela en la web
+        // principal ("Read on Fucknovelpia"), que es la que tiene el lector de
+        // capítulos; la web de raws no tiene lector, solo EPUB.
+        val mainNovelUrl = document.selectFirst("a[href^='$mainUrl/novel/']")?.attr("href")
+            ?.substringBefore('?')
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+
+        if (mainNovelUrl == null) {
+            logD("loadRaws → sin enlace a la web principal; solo descarga")
+        } else {
+            // Sin runCatching: si esto falla (red/Cloudflare) el error sube y la
+            // ficha se puede reabrir para reintentar.
+            val mainDocument = getDocument(mainNovelUrl, detailCache)
+            val chapters = parseChapters(mainDocument)
+            if (chapters.isEmpty()) {
+                logD("loadRaws → sin capítulos en la web principal; solo descarga")
+            } else {
+                logD("loadRaws → ${chapters.size} capítulos online desde $mainNovelUrl")
+                warmUpClearance(chapters)
+
+                return newStreamResponse(
+                    name = title,
+                    url = url,
+                    data = chapters,
+                ) {
+                    this.posterUrl = poster
+                    this.synopsis = synopsis
+                    this.tags = genres.ifEmpty { null }
+                    this.status = status
+                    this.epubDownloadLink = epubLink
+                }
+            }
+        }
+
         logD("loadRaws → EPUB listo para descargar ($downloadUrl)")
         return newEpubResponse(
             name = title,
             url = url,
-            links = listOf(
-                DownloadLink(
-                    url = downloadUrl,
-                    name = title,
-                    referer = url,
-                    kbPerSec = 500,
-                    zipPassword = RAW_EPUB_PASSWORD,
-                )
-            ),
+            links = listOf(epubLink),
         ) {
             this.posterUrl = poster
             this.synopsis = synopsis
@@ -506,7 +598,7 @@ class FuckNovelpiaProvider : MainAPI() {
     override suspend fun loadHtml(url: String): String? {
         if (isRawsUrl(url)) {
             throw ErrorLoadingException(
-                "Las novelas raw se leen tras descargar su EPUB desde la ficha en Descargas."
+                "Los raws se leen desde la web principal (fucknovelpia.com); esta URL no es un capítulo de lectura."
             )
         }
         chapterCache.get(url)?.let {
@@ -522,7 +614,7 @@ class FuckNovelpiaProvider : MainAPI() {
     override suspend fun reloadHtml(url: String): String? {
         if (isRawsUrl(url)) {
             throw ErrorLoadingException(
-                "Las novelas raw se leen tras descargar su EPUB desde la ficha en Descargas."
+                "Los raws se leen desde la web principal (fucknovelpia.com); esta URL no es un capítulo de lectura."
             )
         }
         val html = fetchChapterHtml(url)
@@ -534,7 +626,7 @@ class FuckNovelpiaProvider : MainAPI() {
         logD("loadHtml → $url")
         if (isRawsUrl(url)) {
             throw ErrorLoadingException(
-                "Las novelas raw se leen tras descargar su EPUB desde la ficha en Descargas."
+                "Los raws se leen desde la web principal (fucknovelpia.com); esta URL no es un capítulo de lectura."
             )
         }
         val document = getDocument(url)
