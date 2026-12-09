@@ -10,6 +10,9 @@ import com.lagradost.quicknovel.MainAPI
 import com.lagradost.quicknovel.R
 import com.lagradost.quicknovel.ReleaseStatus
 import com.lagradost.quicknovel.SearchResponse
+import com.lagradost.quicknovel.SearchFilter
+import com.lagradost.quicknovel.SearchFilterOption
+import com.lagradost.quicknovel.SearchFilterType
 import com.lagradost.quicknovel.DownloadLink
 import com.lagradost.quicknovel.StreamResponse
 import com.lagradost.quicknovel.fixUrl
@@ -17,8 +20,6 @@ import com.lagradost.quicknovel.newEpubResponse
 import com.lagradost.quicknovel.newStreamResponse
 import com.lagradost.quicknovel.util.Coroutines.ioSafe
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import org.jsoup.nodes.Document
 import java.util.concurrent.ConcurrentHashMap
@@ -48,7 +49,17 @@ import kotlin.random.Random
  * los capítulos para leer online, que es el comportamiento POR DEFECTO de la
  * ficha (StreamResponse); el artefacto de "Descargar" es el EPUB del sitio:
  * download.php → ZIP con un .epub cifrado dentro (ZipCrypto). El EPUB se
- * descifra al descargar y se guarda en Descargas.
+ * descifra al descargar y se guarda en Descargas. La descarga SIEMPRE es ese
+ * EPUB raw —nunca capítulos sueltos de la principal, que serían la versión
+ * traducida (guardia en el downloader y sin controles de descarga por capítulo
+ * en fichas con EPUB propio).
+ *
+ * Búsqueda: la pantalla de búsqueda de la app consulta TODOS los proveedores a
+ * la vez, así que el apartado de la portada ([lastMainPageTag]) solo es una
+ * pista. Por eso además hay un filtro de búsqueda explícito "Origen"
+ * ([searchFilters]): el usuario elige "Raws" en el embudo de la pantalla de
+ * búsqueda y solo se consulta la web hermana (index.php?q=), nunca la principal.
+ * Sin filtro elegido, manda el último apartado visitado.
  */
 class FuckNovelpiaProvider : MainAPI() {
 
@@ -72,9 +83,37 @@ class FuckNovelpiaProvider : MainAPI() {
         "Raws" to RAWS_TAG,
     )
 
+    /**
+     * Filtro "Origen" del diálogo de búsqueda (embudo): la pantalla de búsqueda
+     * de la app busca en TODOS los proveedores y no sabe en qué apartado de la
+     * portada está el usuario, así que aquí se elige explícitamente si la
+     * búsqueda de este proveedor va contra la web principal (traducciones) o
+     * contra la de raws. Sin elección, se usa el último apartado visitado.
+     */
+    override val searchFilters: List<SearchFilter> = listOf(
+        SearchFilter(
+            key = "origin",
+            label = "Origen",
+            type = SearchFilterType.SINGLE,
+            options = listOf(
+                SearchFilterOption("Raws (EPUB original)", SEARCH_ORIGIN_RAWS),
+                SearchFilterOption("Traducciones (lectura online)", SEARCH_ORIGIN_MAIN),
+            ),
+        )
+    )
+
     private fun logD(message: String) = Log.d("FuckNovelpia", message)
     private fun logE(message: String, error: Throwable? = null) =
         Log.e("FuckNovelpia", message, error)
+
+    /**
+     * Último tag elegido en la portada ("raws" cuando se entra al apartado Raws). La
+     * pantalla de búsqueda no pasa el apartado actual a [search], así que se recuerda
+     * aquí: buscando dentro de Raws solo se devuelve lo de la web hermana de raws,
+     * nunca resultados de la principal (traducciones).
+     */
+    @Volatile
+    private var lastMainPageTag: String? = null
 
     /**
      * Caché en memoria con caducidad: repetir una búsqueda, volver atrás o seguir leyendo sirve
@@ -119,6 +158,13 @@ class FuckNovelpiaProvider : MainAPI() {
 
         /** Valor del tag "Raws" en el selector de la portada */
         const val RAWS_TAG = "raws"
+
+        /** Valor del filtro de búsqueda "Origen": solo raws / solo traducciones */
+        const val SEARCH_ORIGIN_RAWS = "raws"
+        const val SEARCH_ORIGIN_MAIN = "main"
+
+        /** Normalización de títulos para el dedupe de re-subidas de raws */
+        private val WHITESPACE_REGEX = Regex("\\s+")
 
         /** Web hermana para descargar raws */
         const val RAWS_URL = "https://raw-fucknovelpia.com"
@@ -307,16 +353,42 @@ class FuckNovelpiaProvider : MainAPI() {
     private fun isRawsUrl(url: String): Boolean = url.contains("raw-fucknovelpia.com")
 
     /**
-     * Portada del sitio (formato `div.card` actual): el `<a class="card-link">` es un overlay
-     * vacío y el contenido (portada, título) son hermanos dentro del contenedor, así que se
-     * parsea la tarjeta entera. Excluye las novelas marcadas con el badge de baja calidad de
-     * traducción (⚠ Low quality). Es el filtro que de verdad coincide con lo que se ve en la
-     * web: el badge es el marcador visible del sitio y aparece en la portada (?page=N).
+     * Badge "⚠ Low quality" de traducción. El marcador cambió de formato en el sitio
+     * (medido 2026-12-09): en los listados actuales es
+     * `<span class="book__badge book__badge--warn" title="Low-quality translation">`,
+     * en las fichas es `<span class="low-tag">` y el antiguo era
+     * `.translation-quality-warning`. Se cubren los tres; si no, las novelas de baja
+     * calidad se cuelan en el listado.
+     */
+    private fun hasLowQualityBadge(card: org.jsoup.nodes.Element): Boolean =
+        card.selectFirst(".translation-quality-warning") != null ||
+            card.selectFirst(".book__badge--warn") != null ||
+            card.selectFirst(".book__badge[title^='Low']") != null ||
+            card.selectFirst(".low-tag") != null
+
+    /**
+     * Valor de una fila de `dl.info-dl` (ficha actual): `<dt>Etiqueta</dt><dd>valor</dd>`.
+     * Devuelve null si la fila no existe o su valor es el guion "—" que el sitio usa para vacío.
+     */
+    private fun infoDlValue(document: Document, label: String): String? {
+        for (dt in document.select(".info-dl dt")) {
+            if (dt.text().trim().equals(label, ignoreCase = true)) {
+                val value = dt.nextElementSibling()?.text()?.trim()
+                if (!value.isNullOrBlank() && value != "—") return value
+            }
+        }
+        return null
+    }
+
+    /**
+     * Portada del sitio (formato `div.card` antiguo; hoy solo quedaría si el sitio recuperase
+     * su portada propia en vez de redirigir a search.php). Excluye las novelas marcadas con el
+     * badge de baja calidad de traducción (⚠ Low quality).
      */
     private fun parseMainCards(document: Document): List<SearchResponse> {
         val seen = mutableSetOf<String>()
         return document.select("div.card").mapNotNull { card ->
-            if (card.selectFirst(".translation-quality-warning") != null) return@mapNotNull null
+            if (hasLowQualityBadge(card)) return@mapNotNull null
 
             val anchor = card.selectFirst("a.card-link")
                 ?: card.selectFirst("a[href*='/novel/']")
@@ -348,15 +420,15 @@ class FuckNovelpiaProvider : MainAPI() {
     }
 
     /**
-     * Listado de search.php (formato `card-book`: el contenido está dentro del `<a>`).
-     * search.php sí renderiza el badge ⚠ Low quality en algunas tarjetas (con
-     * `quality=standard` se cuelan 6 de cada 24, p. ej.), así que el chequeo del
-     * badge aquí no es defensivo: es EL filtro de traducciones malas.
+     * Listado de search.php (formato `card-book`: el contenido está dentro del `<a>`, título en
+     * `h3.book__title.title`). El badge ⚠ Low quality sí se renderiza aquí (4-5 de cada 24,
+     * ahora como `span.book__badge--warn` con title="Low-quality translation"), así que el
+     * chequeo del badge no es defensivo: es EL filtro de traducciones malas.
      */
     private fun parseSearchCards(document: Document): List<SearchResponse> {
         val seen = mutableSetOf<String>()
         return document.select(".card-book").mapNotNull { card ->
-            if (card.selectFirst(".translation-quality-warning") != null) return@mapNotNull null
+            if (hasLowQualityBadge(card)) return@mapNotNull null
 
             val anchor = card.selectFirst("a[href]") ?: return@mapNotNull null
             val href = anchor.attr("href").trim().ifBlank { return@mapNotNull null }
@@ -396,25 +468,37 @@ class FuckNovelpiaProvider : MainAPI() {
     }
 
     private fun parseRawsNovels(document: Document): List<SearchResponse> {
-        val seen = mutableSetOf<String>()
-        return document.select("div.card").mapNotNull { card ->
+        val seenUrls = mutableSetOf<String>()
+        // El sitio lista la misma novela varias veces: además del slug base lista las
+        // re-subidas (raw-<hash>-2, ts-657/ts-719, 4-7/4-9…), con el mismo título y la
+        // misma portada. Se agrupa por título y se conserva la subida más nueva
+        // ([rawsUploadRank]); en empate gana la primera del listado del sitio.
+        val best = LinkedHashMap<String, Pair<Long, SearchResponse>>()
+        document.select("div.card").forEach { card ->
             // Sin enlace de descarga no hay nada que hacer con la novela en raws
             val download = card.selectFirst("a.download[href*='/download.php']")
-                ?: return@mapNotNull null
+                ?: return@forEach
+
+            // La web de raws no muestra hoy el badge ⚠ Low quality; si lo estrena, se filtra igual.
+            if (hasLowQualityBadge(card)) return@forEach
 
             val link = card.selectFirst("a.card-title-link")
                 ?: card.selectFirst("a.card-cover-link")
-                ?: return@mapNotNull null
-            val href = link.attr("href").trim().ifBlank { return@mapNotNull null }
+                ?: return@forEach
+            val href = link.attr("href").trim().ifBlank { return@forEach }
             val url = fixRawsUrl(href)
-            if (!seen.add(url)) return@mapNotNull null
+            if (!seenUrls.add(url)) return@forEach
 
             val image = card.selectFirst("img")
             val title = card.selectFirst("strong.book-title")?.text()?.trim()
                 ?.takeIf { it.isNotBlank() }
                 ?: image?.attr("alt")?.trim()?.takeIf { it.isNotBlank() }
+                ?: card.selectFirst("span.book-subtitle")?.text()?.trim()
+                    ?.takeIf { it.isNotBlank() }
                 ?: link.text().trim().takeIf { it.isNotBlank() }
-                ?: return@mapNotNull null
+                // Sin título ni alternativas: tarjeta fantasma (portada sin texto); se
+                // descarta para no pintar huecos en la lista.
+                ?: return@forEach
 
             val poster = image?.let {
                 val imageUrl = it.attr("src").ifBlank { it.attr("data-src") }
@@ -422,19 +506,43 @@ class FuckNovelpiaProvider : MainAPI() {
                 imageUrl.takeIf { value -> value.isNotBlank() }?.let { value -> fixRawsUrl(value) }
             }
 
-            SearchResponse(
+            val novel = SearchResponse(
                 name = title,
                 url = url,
                 apiName = name,
                 posterUrl = poster,
             )
-        }.also { logD("parseRawsNovels → ${it.size} novelas") }
+            val key = title.lowercase().replace(WHITESPACE_REGEX, " ").trim()
+            val rank = rawsUploadRank(url)
+            val current = best[key]
+            if (current == null || rank > current.first) {
+                best[key] = rank to novel
+            }
+        }
+        return best.values.map { it.second }
+            .also { logD("parseRawsNovels → ${it.size} novelas (dedupe por título)") }
     }
 
     /**
-     * URL de la portada (12 tarjetas por página): [homePage] es la página REAL de
-     * la portada, no la página del listado de la app (la app pagina a 24 vía
-     * search.php; ver el fallback de [loadMainPage]).
+     * Ranking de subida de una novela raws por su slug, para elegir entre re-subidas
+     * con el mismo título: `raw-<hash>-N` es la subida N (la mayor gana); en el resto
+     * (ts-657, 4-9, x-x-8…) el número final crece con las subidas nuevas. Sin número,
+     * 0. Verificado descifrando los EPUB: la subida -2 de un par es la de 2026, la base
+     * la de 2025, con el mismo contenido por dentro.
+     */
+    private fun rawsUploadRank(url: String): Long {
+        val slug = url.substringAfterLast('/')
+        Regex("^raw-[0-9a-f]{8,}-(\\d+)$").find(slug)?.let {
+            return 1_000_000L + (it.groupValues[1].toLongOrNull() ?: 0L)
+        }
+        return Regex("(\\d+)$").find(slug)?.groupValues[1]?.toLongOrNull() ?: 0L
+    }
+
+    /**
+     * URL de la portada. Hoy index.php redirige a la página de búsqueda (24 tarjetas por
+     * página, igual que search.php), así que [homePage] coincide con la página del listado
+     * de la app; si el sitio volviera a servir su portada propia, seguiría siendo una
+     * página 1:1 (ver [loadMainPage]).
      */
     private fun mainPageUrl(sort: String, homePage: Int): String {
         val builder = Uri.parse("$mainUrl/index.php").buildUpon()
@@ -449,6 +557,8 @@ class FuckNovelpiaProvider : MainAPI() {
         orderBy: String?,
         tag: String?,
     ): HeadMainPageResponse {
+        lastMainPageTag = tag
+
         if (tag == RAWS_TAG) {
             val url = rawsListingUrl(query = "", orderBy = orderBy, page = page)
             logD("loadMainPage(raws) → $url")
@@ -474,44 +584,27 @@ class FuckNovelpiaProvider : MainAPI() {
             return HeadMainPageResponse(url = url, list = sinRepetidos("main:$orderBy", page, novels))
         }
 
-        // Fallback: portada (formato div.card, con badge que parseMainCards
-        // también excluye) por si search.php cambia o falla. La portada pagina a
-        // 12 tarjetas y search.php a 24, así que la página N de la app son las
-        // páginas 2N-1 y 2N de la portada (verificado alineando 96 tarjetas); sin
-        // esta compensación, al caer al respaldo a mitad de scroll las ventanas
-        // no cuadran y se repetirían novelas.
+        // Fallback: portada del sitio por si search.php cambia o falla. Desde dic 2026
+        // index.php redirige a la página de búsqueda (mismo formato card-book y la misma
+        // paginación de 24 por página), así que la página N de la app es la página N de la
+        // portada. Se parsea con el formato nuevo y, por si el sitio vuelve a servir una
+        // portada propia de div.card, también con el antiguo. (La vieja compensación
+        // 2N-1/2N correspondía a la portada antigua de 12 tarjetas, que ya no existe; con
+        // la redirección actual crearía huecos entre páginas.)
         val sort = orderBy?.takeIf { it in setOf("newest", "popular", "oldest") } ?: "newest"
-        val primera = mainPageUrl(sort = sort, homePage = 2 * page - 1)
-        val segunda = mainPageUrl(sort = sort, homePage = 2 * page)
-        // Las dos páginas de portada se piden EN PARALELO: si toca el respaldo,
-        // la espera es la de una página, no la suma de las dos.
-        val (primeraDoc, segundaDoc) = coroutineScope {
-            val a = async {
-                try {
-                    getDocument(primera, listingCache)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (t: Throwable) {
-                    logE("portada $primera falló en el respaldo", t)
-                    null
-                }
-            }
-            val b = async {
-                try {
-                    getDocument(segunda, listingCache)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (t: Throwable) {
-                    logE("portada $segunda falló en el respaldo", t)
-                    null
-                }
-            }
-            a.await() to b.await()
+        val portada = mainPageUrl(sort = sort, homePage = page)
+        val fallbackDoc = try {
+            getDocument(portada, listingCache)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logE("portada $portada falló en el respaldo", t)
+            null
         }
-        val fallback = (primeraDoc?.let { parseMainCards(it) } ?: emptyList()) +
-            (segundaDoc?.let { parseMainCards(it) } ?: emptyList())
+        val fallback = fallbackDoc?.let { parseSearchCards(it).ifEmpty { parseMainCards(it) } }
+            ?: emptyList()
         if (fallback.isNotEmpty()) {
-            return HeadMainPageResponse(url = primera, list = sinRepetidos("main:$orderBy", page, fallback))
+            return HeadMainPageResponse(url = portada, list = sinRepetidos("main:$orderBy", page, fallback))
         }
 
         // Search y portada fallaron las dos: propagar el error original de
@@ -523,11 +616,39 @@ class FuckNovelpiaProvider : MainAPI() {
         )
     }
 
-    override suspend fun search(query: String): List<SearchResponse>? {
-        val url = listingUrl(query = query.trim(), orderBy = "newest", page = 1)
-        logD("search → $url")
-        val document = getDocument(url, listingCache)
-        return parseSearchCards(document).ifEmpty { null }
+    override suspend fun search(query: String): List<SearchResponse>? =
+        search(query, emptyMap())
+
+    override suspend fun search(
+        query: String,
+        filters: Map<String, List<String>>
+    ): List<SearchResponse>? {
+        val trimmed = query.trim()
+
+        // 1) Lo que el usuario eligió en el embudo de la pantalla de búsqueda manda:
+        //    "Raws" busca solo en la web hermana, "Traducciones" solo en la principal.
+        // 2) Sin filtro elegido, se sigue el último apartado de la portada
+        //    ([lastMainPageTag]): buscando desde Raws, solo resultados raw.
+        val origin = filters["origin"]?.firstOrNull()?.lowercase()
+        val rawsOnly = when (origin) {
+            SEARCH_ORIGIN_RAWS -> true
+            SEARCH_ORIGIN_MAIN -> false
+            else -> lastMainPageTag == RAWS_TAG
+        }
+        val scope = if (rawsOnly) "raws" else "main"
+        logD("search($scope, origen=${origin ?: "automático"})")
+
+        return if (rawsOnly) {
+            val rawsUrl = rawsListingUrl(query = trimmed, orderBy = "newest", page = 1)
+            logD("search(raws) → $rawsUrl")
+            val rawsDocument = getDocument(rawsUrl, rawsListingCache)
+            parseRawsNovels(rawsDocument).ifEmpty { null }
+        } else {
+            val url = listingUrl(query = trimmed, orderBy = "newest", page = 1)
+            logD("search → $url")
+            val document = getDocument(url, listingCache)
+            parseSearchCards(document).ifEmpty { null }
+        }
     }
 
     /**
@@ -619,11 +740,15 @@ class FuckNovelpiaProvider : MainAPI() {
             else -> null
         }
 
-        val author = document.selectFirst(".info-list li")?.text()
-            ?.replace(Regex("(?i)^author:\\s*"), "")?.trim()?.ifBlank { null }
+        // La ficha actual mete los datos en dl.info-dl (fila "Author"); los selectores
+        // antiguos se quedan como respaldo por si el sitio retrocede.
+        val author = infoDlValue(document, "Author")
+            ?: document.selectFirst(".info-list li")?.text()
+                ?.replace(Regex("(?i)^author:\\s*"), "")?.trim()?.ifBlank { null }
             ?: document.selectFirst(".author, [rel='author']")?.text()?.trim()?.ifBlank { null }
 
-        val genres = document.select(".genre-pill, a[href*='genres'], a[href*='tags[']")
+        // Géneros como a.tag-genre (ficha actual); selectores antiguos de respaldo.
+        val genres = document.select("a.tag-genre, .genre-pill, a[href*='genres'], a[href*='tags[']")
             .map { it.text().trim() }
             .filter { it.isNotBlank() }
             .distinct()
