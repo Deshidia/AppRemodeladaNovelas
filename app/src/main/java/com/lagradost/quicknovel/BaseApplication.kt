@@ -13,12 +13,24 @@ import com.lagradost.quicknovel.DataStore.getKeys
 import com.lagradost.quicknovel.DataStore.removeKey
 import com.lagradost.quicknovel.DataStore.removeKeys
 import com.lagradost.quicknovel.DataStore.setKey
+import com.lagradost.quicknovel.ui.LibraryRepair
 import java.lang.ref.WeakReference
 
 class BaseApplication : Application(), SingletonImageLoader.Factory, Configuration.Provider  {
     override fun attachBaseContext(base: Context?) {
         super.attachBaseContext(base)
         context = base
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        // Repara una vez por proceso los datos de la biblioteca (tarjetas con el id interno
+        // desfasado, la misma novela duplicada entre categorías, entradas huérfanas). En segundo
+        // plano para no retrasar el arranque; la biblioteca además espera a que termine antes de
+        // pintar (DownloadViewModel.loadAllData llama a LibraryRepair.repairOnce()).
+        Thread {
+            LibraryRepair.repairOnce()
+        }.start()
     }
 
     override fun newImageLoader(context: PlatformContext): coil3.ImageLoader {

@@ -32,6 +32,8 @@ import kotlin.time.Duration.Companion.seconds
  * @param userAgent if null then will use the default user agent
  * @param useOkhttp will try to use the okhttp client as much as possible, but this might cause some requests to fail. Disable for cloudflare.
  * @param scriptToFinish Optional JavaScript that, when injected, must call NativeAndroid.onElementFound(String).
+ * @param selectorToFinish Optional CSS selector; the WebView polls until it exists and then returns the page HTML
+ * through NativeAndroid.onElementFound (port of the official QuickNovel implementation).
  * @param timeoutSeconds maximum time to wait for the WebView (60 by default).
  * @param useChromeUserAgent when solving Cloudflare challenges, present the WebView as a regular
  * Chrome browser: Cloudflare's managed challenges distrust the WebView-specific UA markers
@@ -42,6 +44,7 @@ class WebViewResolver(
     val additionalUrls: List<Regex> = emptyList(),
     val userAgent: String? = null,
     val useOkhttp: Boolean = false,
+    val selectorToFinish: String? = null,
     val scriptToFinish: String? = null,
     /** Tiempo máximo de espera del WebView; si vence devuelve lo recogido hasta entonces. */
     val timeoutSeconds: Long = 60,
@@ -142,6 +145,24 @@ class WebViewResolver(
         return resolveUsingWebView(
             request = requestCreator(method, url, referer = referer)
         ).first as? String
+    }
+
+    /**
+     * (Port oficial QuickNovel) Resuelve la pagina con el WebView y devuelve el HTML extraido
+     * (o el body completo si se uso selectorToFinish). A diferencia de [resolveUsingWebView]
+     * (overload por url), NO borra cookies: depende de las cookies dinamicas de la sesion.
+     */
+    suspend fun getHtml(
+        url: String,
+        referer: String? = null,
+        method: String = "GET",
+        requestCallBack: (Request) -> Boolean = { false },
+    ): String? {
+        val result = resolveUsingWebView(
+            request = requestCreator(method, url, referer = referer),
+            requestCallBack = requestCallBack
+        )
+        return result.first as? String
     }
 
     /**
@@ -316,7 +337,7 @@ class WebViewResolver(
                         if (finishUrl == null) return
 
                         if (requestCallBack(requestCreator("GET", finishUrl))) {
-                            if (scriptToFinish == null) {
+                            if (scriptToFinish == null && selectorToFinish == null) {
                                 stabilityJob?.cancel()
                                 stabilityJob = main {
                                     delay(5.seconds)
@@ -325,6 +346,22 @@ class WebViewResolver(
                             }
                         }
 
+                        selectorToFinish?.let { sel ->
+                            val escaped = sel.replace("\\", "\\\\").replace("'", "\\'")
+                            view?.evaluateJavascript("""
+                                    (function() {
+                                     clearInterval(window.checkClassInterval);
+                                     window.checkClassInterval = setInterval(function() {
+                                            var el = document.querySelector('$escaped');
+                                            if (el) {
+                                                clearInterval(window.checkClassInterval);
+                                                NativeAndroid.onElementFound(document.body.outerHTML);
+                                            }
+                                     }, 1000);
+                                     setTimeout(function() { clearInterval(window.checkClassInterval); }, 30000);
+                                 })();
+                            """.trimIndent(), null)
+                        }
                         scriptToFinish?.let {
                             view?.evaluateJavascript(it, null)
                         } ?: run {

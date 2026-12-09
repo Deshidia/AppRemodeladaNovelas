@@ -54,6 +54,7 @@ import com.lagradost.quicknovel.DataStore.getSharedPrefs
 import com.lagradost.quicknovel.providers.WebLinkProvider
 import com.lagradost.quicknovel.ui.LibraryListManager
 import com.lagradost.quicknovel.ui.LibraryMembership
+import com.lagradost.quicknovel.ui.LibraryRepair
 import com.lagradost.quicknovel.ui.result.remapReadMarks
 import com.lagradost.quicknovel.BookDownloader2Helper.generateId
 import com.lagradost.quicknovel.BookDownloader2Helper.getDirectory
@@ -1443,52 +1444,57 @@ object BookDownloader2 {
         return data
     }
 
-    private fun migrateKeys(from: Int, to: Int, oldName: String, newName: String) {
-        setKey(
-            DOWNLOAD_TOTAL, to.toString(),
-            getKey<Int>(DOWNLOAD_TOTAL, from.toString())
-        )
-        setKey(
-            DOWNLOAD_FOLDER, to.toString(),
-            getKey<DownloadFragment.DownloadData>(DOWNLOAD_FOLDER, from.toString())
-        )
-        setKey(
-            DOWNLOAD_EPUB_SIZE, to.toString(),
-            getKey<Int>(DOWNLOAD_EPUB_SIZE, from.toString())
-        )
+    /** Copia la clave "[folder]/[from]" a "[folder]/[to]" y borra la original. Si el valor no
+     * existe no escribe nada: antes se acababa guardando el texto "null", ensuciando las
+     * preferencias y creando claves huérfanas que volvían a crecer en cada migración. */
+    private inline fun <reified T : Any> moveKey(folder: String, from: Int, to: Int) {
+        val value = getKey<T>(folder, from.toString()) ?: return
+        setKey(folder, to.toString(), value)
+        removeKey(folder, from.toString())
+    }
 
-        setKey(
-            DOWNLOAD_OFFSET, to.toString(),
-            getKey<Int>(DOWNLOAD_OFFSET, from.toString())
-        )
-
-        setKey(
-            HISTORY_FOLDER, to.toString(),
-            getKey<ResultCached>(HISTORY_FOLDER, from.toString())
-        )
+    fun migrateKeys(from: Int, to: Int, oldName: String, newName: String) {
+        moveKey<Int>(DOWNLOAD_TOTAL, from, to)
+        moveKey<DownloadFragment.DownloadData>(DOWNLOAD_FOLDER, from, to)
+        moveKey<Int>(DOWNLOAD_EPUB_SIZE, from, to)
+        moveKey<Int>(DOWNLOAD_OFFSET, from, to)
+        // Antes esta clave no se migraba: se quedaba en el id viejo para siempre.
+        moveKey<Int>(DOWNLOAD_SIZE, from, to)
+        getKey<ResultCached>(HISTORY_FOLDER, from.toString())?.let { history ->
+            setKey(HISTORY_FOLDER, to.toString(), history.copy(id = to))
+        }
         removeKey(HISTORY_FOLDER, from.toString())
+        moveKey<Long>(DOWNLOAD_EPUB_LAST_ACCESS, from, to)
 
-        setKey(
-            RESULT_BOOKMARK, to.toString(),
-            getKey<ResultCached>(RESULT_BOOKMARK, from.toString())
-        )
+        // La tarjeta se copia con el id NUEVO (y el nombre nuevo) dentro del JSON: las tarjetas
+        // de la biblioteca usan ese id para categorizar, borrar y abrir la ficha. Dejando el id
+        // viejo, al abrir la novela se volvía a crear una entrada bajo el id antiguo y al
+        // categorizarla no se trasladaba a la categoría elegida (o quedaba duplicada).
+        getKey<ResultCached>(RESULT_BOOKMARK, from.toString())?.let { card ->
+            setKey(
+                RESULT_BOOKMARK, to.toString(),
+                card.copy(id = to, name = newName)
+            )
+        }
         removeKey(RESULT_BOOKMARK, from.toString())
 
-        setKey(
-            RESULT_BOOKMARK_STATE, to.toString(),
-            getKey<Int>(RESULT_BOOKMARK_STATE, from.toString())
-        )
-        removeKey(RESULT_BOOKMARK_STATE, from.toString())
-
-        getKey<LibraryMembership>(LIBRARY_NOVEL_LISTS, from.toString())?.let { membership ->
-            setKey(LIBRARY_NOVEL_LISTS, to.toString(), membership)
+        // La pertenencia a listas se FUSIONA con la que ya tuviera el destino (getNovelLists
+        // lee tanto el formato nuevo como el antiguo de una sola lista, y descarta listas ya
+        // borradas): si bajo el id nuevo ya había una entrada viva, sobrescribirla a secas
+        // perdía sus categorías.
+        val mergedLists = (
+            LibraryListManager.getNovelLists(to) +
+                LibraryListManager.getNovelLists(from)
+            ).distinct()
+        if (mergedLists.isEmpty()) {
+            removeKey(LIBRARY_NOVEL_LISTS, to.toString())
+            removeKey(RESULT_BOOKMARK_STATE, to.toString())
+        } else {
+            setKey(LIBRARY_NOVEL_LISTS, to.toString(), LibraryMembership(mergedLists))
+            setKey(RESULT_BOOKMARK_STATE, to.toString(), mergedLists.first())
         }
         removeKey(LIBRARY_NOVEL_LISTS, from.toString())
-
-        setKey(
-            DOWNLOAD_EPUB_LAST_ACCESS, to.toString(),
-            getKey<Long>(DOWNLOAD_EPUB_LAST_ACCESS, from.toString())
-        )
+        removeKey(RESULT_BOOKMARK_STATE, from.toString())
 
         setKey(
             EPUB_CURRENT_POSITION, newName,
@@ -1558,6 +1564,34 @@ object BookDownloader2 {
     }
 
     private val migrationNovelMutex = Mutex()
+
+    /**
+     * Si la novela [url] (de [apiName]) ya está en la biblioteca bajo otro id —el título o el
+     * autor cambiaron en la web y [BookDownloader2Helper.generateId] devuelve otro hash—, mueve
+     * todas sus claves al id [newId] que se acaba de calcular.
+     *
+     * Sin esto, abrir la ficha de una novela renombrada creaba una tarjeta nueva bajo el id
+     * nuevo mientras la pertenencia a listas seguía en el id viejo: al categorizar, o no se
+     * trasladaba a la categoría elegida, o la novela quedaba duplicada.
+     *
+     * @param url la URL pedida originalmente (puede diferir de la final por redirecciones).
+     * @param resUrl la URL final de la respuesta cargada.
+     */
+    suspend fun migrateLibraryEntryIfRenamed(
+        apiName: String,
+        url: String,
+        resUrl: String,
+        newId: Int,
+        newName: String
+    ) {
+        val entry = LibraryRepair.findEntry(apiName, resUrl)
+            ?: LibraryRepair.findEntry(apiName, url)
+            ?: return
+        if (entry.id == newId) return
+        migrationNovelMutex.withLock {
+            migrateKeys(entry.id, newId, entry.card?.name ?: newName, newName)
+        }
+    }
 
     @WorkerThread
     suspend fun downloadWorkThread(

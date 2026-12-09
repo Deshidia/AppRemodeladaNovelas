@@ -230,7 +230,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             // kinda dirty ik
-            val reddit = RedditProvider()
+            val reddit = RedditProvider
             RedditProvider.getName(url)?.let { name ->
                 try {
                     Coroutines.main {

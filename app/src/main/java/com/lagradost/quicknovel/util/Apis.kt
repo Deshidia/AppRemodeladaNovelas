@@ -13,6 +13,8 @@ import com.lagradost.quicknovel.providers.AllNovelProvider
 import com.lagradost.quicknovel.providers.AnnasArchive
 import com.lagradost.quicknovel.providers.ArNoProvider
 import com.lagradost.quicknovel.providers.AsianNovelProvider
+import com.lagradost.quicknovel.providers.BdBooksPovider
+import com.lagradost.quicknovel.providers.CentralNovelProvider
 import com.lagradost.quicknovel.providers.BrightNovelProvider
 import com.lagradost.quicknovel.providers.ChikariProvider
 import com.lagradost.quicknovel.providers.DevilNovelsProvider
@@ -29,6 +31,7 @@ import com.lagradost.quicknovel.providers.IndoWebNovelProvider
 import com.lagradost.quicknovel.providers.LnoriProvider
 import com.lagradost.quicknovel.providers.KolNovelProvider
 import com.lagradost.quicknovel.providers.LibReadProvider
+import com.lagradost.quicknovel.providers.LightNovelToProvider
 import com.lagradost.quicknovel.providers.LightNovelTranslationsProvider
 import com.lagradost.quicknovel.providers.LnMTLProvider
 import com.lagradost.quicknovel.providers.LuxonScansProvider
@@ -78,80 +81,83 @@ class Apis {
     companion object {
         val apis: List<MainAPI> = arrayOf(
             //AllProvider(),
-            AllNovelProvider(),
-            AnnasArchive(),
-            ArNoProvider(),
-            AsianNovelProvider(),
+            AllNovelProvider,
+            AnnasArchive,
+            ArNoProvider,
+            AsianNovelProvider,
             //AzynovelProvider(), // dont exist anymore
             //BestLightNovelProvider(), //dont exist anymore
-            BrightNovelProvider(),
-            ChrysanthemumGardenProvider(),
-            ChikariProvider(),
+            BrightNovelProvider,
+            BdBooksPovider,
+            CentralNovelProvider,
+            ChrysanthemumGardenProvider,
+            ChikariProvider,
             //ComrademaoProvider(), // domain sold/down?
-            DevilNovelsProvider(),
+            DevilNovelsProvider,
             //EfremnetProvider(), // domain is expired
             //EngNovelProvider(),
-            FanMtlnProvider(),
-            FaqWikiProvider(),
-            FenrirRealProvider(),
-            FreewebnovelProvider(),
+            FanMtlnProvider,
+            FaqWikiProvider,
+            FenrirRealProvider,
+            FreewebnovelProvider,
             FuckNovelpiaProvider(),
-            GraycityProvider(),
-            GalaxyNovelsProvider(),
-            HiraethTranslationProvider(),
-            IndoWebNovelProvider(),
-            KolNovelProvider(),
-            LibReadProvider(),
+            GraycityProvider,
+            GalaxyNovelsProvider,
+            HiraethTranslationProvider,
+            IndoWebNovelProvider,
+            KolNovelProvider,
+            LibReadProvider,
             //LightNovelPubProvider(), // Got cloudflare, but probably bypassable
-            LightNovelTranslationsProvider(),
+            LightNovelToProvider,
+            LightNovelTranslationsProvider,
            // LightNovelWorldProvider(), // Replaced with chikari.moe
-            LnoriProvider(),
-            LnMTLProvider(),
-            LuxonScansProvider(),
-            MeioNovelProvider(),
+            LnoriProvider,
+            LnMTLProvider,
+            LuxonScansProvider,
+            MeioNovelProvider,
             //MNovelFreeProvider(), // same as NovelFullVipProvider
-            MtlNovelProvider(),
-            NoBadNovelProvider(),
-            NovelasLigerasProvider(),
-            NovelBinProvider(),
-            NovelBuddyProvider(),
-            NovelFireProvider(),
-            NovelFullNETProvider(),
-            NovelFullProvider(),
-            NovelLightProvider(),
-            NovelManiaProvider(),
-            NovelFranceProvider(),
+            MtlNovelProvider,
+            NoBadNovelProvider,
+            NovelasLigerasProvider,
+            NovelBinProvider,
+            NovelBuddyProvider,
+            NovelFireProvider,
+            NovelFullNETProvider,
+            NovelFullProvider,
+            NovelLightProvider,
+            NovelManiaProvider,
+            NovelFranceProvider,
             //NovelPassionProvider(), // Site gone
             //NovelsOnlineProvider(), // not working
-            NovLoveProvider(),
-            NovelPhoenixProvider(),
+            NovLoveProvider,
+            NovelPhoenixProvider,
             NovelUpdatesProvider(),
-            PawReadProver(),
+            PawReadProver,
             //PlanetaEpubProvider(), //not working
-            QuanbenProvider(),
-            RanobesProvider(),
-            RanovelProvider(),
-            RanobeHubProvider(),
+            QuanbenProvider,
+            RanobesProvider,
+            RanovelProvider,
+            RanobeHubProvider,
             //RanobesProvider(),
             //ReadAnyBookProvider(), // Books locked behind login
-            ReadfromnetProvider(),
-            ReadhiveProvider(),
+            ReadfromnetProvider,
+            ReadhiveProvider,
             //ReadLightNovelProvider(), // NOT WORKING?
-            ReadNovelFullProvider(),
-            ReadOnlineFreeBookProvider(),
-            RewayatProvider(),
-            RoyalRoadProvider(),
-            SakuraNovelProvider(), // cloudflare?
-            ScribblehubProvider(),
-            ScrollersPubProvider(),
-            SyosetuProvider(),
-            SkyNovelsProvider(),
-            SonicMTLProvider(),
-            WattpadProvider(),
-            WtrLabProvider(),
-            WuxiaBoxProvider(),
-            WuxiaClickProvider(),
-            WuxiaWorldProvider(),
+            ReadNovelFullProvider,
+            ReadOnlineFreeBookProvider,
+            RewayatProvider,
+            RoyalRoadProvider,
+            SakuraNovelProvider, // cloudflare?
+            ScribblehubProvider,
+            ScrollersPubProvider,
+            SyosetuProvider,
+            SkyNovelsProvider,
+            SonicMTLProvider,
+            WattpadProvider,
+            WtrLabProvider,
+            WuxiaBoxProvider,
+            WuxiaClickProvider,
+            WuxiaWorldProvider,
             //WuxiaWorldOnlineProvider(), // Site does not work
             //WuxiaWorldSiteProvider(),
         ).sortedBy { it.name }
@@ -174,7 +180,7 @@ class Apis {
                     return APIRepository(a)
                 }
             }
-            if (name == RedditProvider().name) return APIRepository(RedditProvider())
+            if (name == RedditProvider.name) return APIRepository(RedditProvider)
             if (name == WebLinkProvider.NAME) return APIRepository(WebLinkProvider())
             return null
         }

@@ -28,6 +28,7 @@ import com.lagradost.quicknovel.MainActivity.Companion.loadResult
 import com.lagradost.quicknovel.R
 import com.lagradost.quicknovel.RESULT_BOOKMARK
 import com.lagradost.quicknovel.ui.LibraryListManager
+import com.lagradost.quicknovel.ui.LibraryRepair
 import com.lagradost.quicknovel.util.Coroutines.ioSafe
 import com.lagradost.quicknovel.util.ResultCached
 
@@ -176,10 +177,28 @@ class HistoryViewModel : ViewModel() {
     }
 
     /** Ids de las listas de la biblioteca en las que está [card] (vacío si no está en ninguna). */
-    fun getLibraryStates(card: ResultCached): Set<Int> = LibraryListManager.getNovelLists(card.id)
+    fun getLibraryStates(card: ResultCached): Set<Int> {
+        val own = LibraryListManager.getNovelLists(card.id)
+        if (own.isNotEmpty()) return own
+        // La tarjeta del historial puede llevar un id antiguo (el título o el autor cambiaron en
+        // la web): antes, el icono de "guardar" salía apagado aunque la novela estuviera
+        // guardada bajo otro id, y volver a guardarla creaba un duplicado.
+        return LibraryRepair.findEntry(card.apiName, card.source, excludeId = card.id)?.lists
+            ?: emptySet()
+    }
 
     /** Pone [card] en las listas [states] de la biblioteca; con un conjunto vacío la quita de la biblioteca. */
     fun setLibraryStates(card: ResultCached, states: Set<Int>) {
+        // Si la novela ya está en la biblioteca bajo otro id (renombrada en la web), se actualiza
+        // esa entrada en vez de crear una segunda copia con las mismas categorías perdidas.
+        val existing = LibraryRepair.findEntry(card.apiName, card.source, excludeId = card.id)
+        if (existing != null) {
+            LibraryListManager.setNovelLists(existing.id, states)
+            if (states.isEmpty()) {
+                LibraryListManager.removeNovel(existing.id)
+            }
+            return
+        }
         LibraryListManager.setNovelLists(card.id, states)
         if (LibraryListManager.getNovelLists(card.id).isEmpty()) {
             removeKey(RESULT_BOOKMARK, card.id.toString())

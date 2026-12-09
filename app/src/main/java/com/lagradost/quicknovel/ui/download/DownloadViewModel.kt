@@ -46,6 +46,7 @@ import com.lagradost.quicknovel.mvvm.launchSafe
 import com.lagradost.quicknovel.mvvm.logError
 import com.lagradost.quicknovel.ui.LibraryList
 import com.lagradost.quicknovel.ui.LibraryListManager
+import com.lagradost.quicknovel.ui.LibraryRepair
 import com.lagradost.quicknovel.util.Apis.Companion.getApiFromNameOrNull
 import com.lagradost.quicknovel.util.Coroutines.ioSafe
 import com.lagradost.quicknovel.util.ResultCached
@@ -656,14 +657,19 @@ class DownloadViewModel : ViewModel() {
             }
 
             withContext(Dispatchers.IO) {
+                // Antes de leer, sanea los datos una vez por proceso (ids desfasados,
+                // duplicados entre categorías, entradas huérfanas): así la biblioteca nunca
+                // pinta un estado roto heredado de versiones anteriores.
+                LibraryRepair.repairOnce()
+
+                val statePrefix = "$RESULT_BOOKMARK_STATE/"
                 val keys = getKeys(RESULT_BOOKMARK_STATE)
                 for (key in keys ?: emptyList()) {
-                    val novelId = key.substringAfterLast('/').toIntOrNull() ?: continue
-                    val id = key.replaceFirst(
-                        RESULT_BOOKMARK_STATE,
-                        RESULT_BOOKMARK
-                    )
-                    val cached = getKey<ResultCached>(id) ?: continue
+                    // La barra explícita: getKeys filtra por prefijo y "result_bookmarked" es
+                    // prefijo de "result_bookmarked_state".
+                    if (!key.startsWith(statePrefix)) continue
+                    val novelId = key.removePrefix(statePrefix).toIntOrNull() ?: continue
+                    val cached = getKey<ResultCached>(RESULT_BOOKMARK, novelId.toString()) ?: continue
                     // Una novela puede estar en varias listas: aparece en cada una de ellas
                     for (listId in LibraryListManager.getNovelLists(novelId)) {
                         val bucket = mapping.getOrPut(listId) { linkedMapOf() }

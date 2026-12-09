@@ -1175,6 +1175,11 @@ class ResultViewModel : ViewModel() {
                     loadUrl = res.url
 
                     val tid = generateId(res, apiName)
+                    // Si esta novela ya estaba en la biblioteca bajo otro id (el título o el autor
+                    // cambiaron en la web y el hash cambió), sus claves se mueven al id actual
+                    // ANTES de escribir nada aquí: sin esto, al categorizarla no se trasladaba a
+                    // la categoría elegida o la novela quedaba duplicada.
+                    BookDownloader2.migrateLibraryEntryIfRenamed(apiName, url, res.url, tid, res.name)
                     setState(tid)
                 }
 

@@ -180,8 +180,11 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
                     tab.text = tabs.getOrNull(position) ?: ""
                 }.also { it.attach() }
             }
-            viewModel.loadAllData(false)
         }
+        // Recargar siempre, no solo cuando cambian las listas: la pertenencia de una novela a
+        // sus categorías pudo cambiar mientras el fragmento seguía en memoria (diálogos de
+        // categorías, migraciones de id, etc.) y antes la pantalla se quedaba obsoleta.
+        viewModel.loadAllData(false)
     }
 
     override fun onBindingCreated(binding: FragmentDownloadsBinding) {

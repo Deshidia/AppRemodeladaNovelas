@@ -1,10 +1,13 @@
 package com.lagradost.quicknovel.ui
 
+import androidx.core.content.edit
 import com.lagradost.quicknovel.BaseApplication.Companion.context
 import com.lagradost.quicknovel.BaseApplication.Companion.getKey
 import com.lagradost.quicknovel.BaseApplication.Companion.getKeys
-import com.lagradost.quicknovel.BaseApplication.Companion.removeKey
 import com.lagradost.quicknovel.BaseApplication.Companion.setKey
+import com.lagradost.quicknovel.DataStore.getFolderName
+import com.lagradost.quicknovel.DataStore.getSharedPrefs
+import com.lagradost.quicknovel.DataStore.mapper
 import com.lagradost.quicknovel.LIBRARY_NOVEL_LISTS
 import com.lagradost.quicknovel.R
 import com.lagradost.quicknovel.RESULT_BOOKMARK
@@ -109,7 +112,13 @@ object LibraryListManager {
         for (novelId in affected) {
             // getNovelLists ya ignora la lista recién borrada
             val remaining = getNovelLists(novelId)
-            setNovelLists(novelId, if (target != null) remaining + target else remaining)
+            when {
+                target != null -> setNovelLists(novelId, remaining + target)
+                // La novela solo estaba en la lista borrada: sale de la biblioteca y se limpia
+                // también su tarjeta (antes se quedaba huérfana para siempre).
+                remaining.isEmpty() -> removeNovel(novelId)
+                else -> setNovelLists(novelId, remaining)
+            }
         }
     }
 
@@ -132,27 +141,45 @@ object LibraryListManager {
      * This does not touch the cached novel data ([RESULT_BOOKMARK]).
      */
     fun setNovelLists(novelId: Int, ids: Collection<Int>) {
-        val key = novelId.toString()
+        val prefs = context?.getSharedPrefs() ?: return
         val ordered = getLists().map { it.id }.filter { it in ids }
-        if (ordered.isEmpty()) {
-            removeKey(LIBRARY_NOVEL_LISTS, key)
-            removeKey(RESULT_BOOKMARK_STATE, key)
-        } else {
-            setKey(LIBRARY_NOVEL_LISTS, key, LibraryMembership(ordered))
-            setKey(RESULT_BOOKMARK_STATE, key, ordered.first())
+        val membershipKey = getFolderName(LIBRARY_NOVEL_LISTS, novelId.toString())
+        val stateKey = getFolderName(RESULT_BOOKMARK_STATE, novelId.toString())
+        // Las dos claves se escriben en UNA sola transacción: así ningún lector puede ver a
+        // medias (pertenencia nueva con estado viejo o viceversa), que es exactamente el tipo
+        // de desincronización que hacía que una categoría no se trasladara por completo.
+        prefs.edit {
+            if (ordered.isEmpty()) {
+                remove(membershipKey)
+                remove(stateKey)
+            } else {
+                putString(membershipKey, mapper.writeValueAsString(LibraryMembership(ordered)))
+                putString(stateKey, mapper.writeValueAsString(ordered.first()))
+            }
         }
     }
 
     /** Takes the novel out of the library completely (all lists + cached data). */
     fun removeNovel(novelId: Int) {
-        setNovelLists(novelId, emptySet())
-        removeKey(RESULT_BOOKMARK, novelId.toString())
+        val prefs = context?.getSharedPrefs() ?: return
+        // Una sola transacción para las tres claves: morir entre escrituras separadas dejaba
+        // la novela a medias fuera (tarjeta o pertenencia huérfanas).
+        prefs.edit {
+            remove(getFolderName(LIBRARY_NOVEL_LISTS, novelId.toString()))
+            remove(getFolderName(RESULT_BOOKMARK_STATE, novelId.toString()))
+            remove(getFolderName(RESULT_BOOKMARK, novelId.toString()))
+        }
     }
 
     /** Ids of every novel that is in the list [listId]. */
     fun getNovelsInList(listId: Int): List<Int> {
+        // Se comprueba también la barra: getKeys filtra por prefijo y "result_bookmarked" es
+        // prefijo de "result_bookmarked_state"; sin la barra una carpeta nueva que empezara igual
+        // colaría claves ajenas.
+        val prefix = "$RESULT_BOOKMARK_STATE/"
         val keys = getKeys(RESULT_BOOKMARK_STATE) ?: return emptyList()
-        return keys.mapNotNull { it.substringAfterLast('/').toIntOrNull() }
+        return keys.filter { it.startsWith(prefix) }
+            .mapNotNull { it.removePrefix(prefix).toIntOrNull() }
             .filter { listId in getNovelLists(it) }
     }
 

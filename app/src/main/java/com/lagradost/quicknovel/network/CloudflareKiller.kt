@@ -9,6 +9,8 @@ import com.lagradost.quicknovel.USER_AGENT
 import com.lagradost.quicknovel.network.utils.CookiesUtils.clearCookiesForHost
 import com.lagradost.quicknovel.network.utils.CookiesUtils.getAllCookiesForUrl
 import com.lagradost.quicknovel.network.utils.CookiesUtils.toCookieString
+import com.lagradost.quicknovel.util.CommonHeaders
+import org.jsoup.Jsoup
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -47,11 +49,19 @@ class CloudflareKiller : Interceptor {
         val url = request.url.toString()
         val host = request.url.host
 
+        // --- Portado del oficial QuickNovel: selector/script opcional para esperar el contenido ---
+        val selectorToWait = request.header(CommonHeaders.cloudflareKillerWaitSelectorHeader)
+        val scriptToWait = request.header(CommonHeaders.cloudflareKillerWaitScriptHeader)
+        val cleanRequest = request.newBuilder()
+            .removeHeader(CommonHeaders.cloudflareKillerWaitSelectorHeader)
+            .removeHeader(CommonHeaders.cloudflareKillerWaitScriptHeader)
+            .build()
+
         // If we already have cookies in CookieManager, use them
         val initialCookies = savedCookies[host] ?: getAllCookiesForUrl(url)
         if (initialCookies.containsKey("cf_clearance")) {
-            val response = proceed(request, initialCookies)
-            if (!looksLikeCloudflareChallenge(response)) return@runBlocking response
+            val response = proceed(cleanRequest, initialCookies)
+            if (!looksLikeCloudflareChallenge(response, selectorToWait)) return@runBlocking response
 
             // If the saved cookies still trigger a challenge, they are expired/invalid
             response.close()
@@ -61,16 +71,16 @@ class CloudflareKiller : Interceptor {
 
         // try the request normally. Only invoke WebView bypass when
         // the response actually looks like a Cloudflare challenge
-        val initialResponse = chain.proceed(request)
-        if (!looksLikeCloudflareChallenge(initialResponse)) return@runBlocking initialResponse
+        val initialResponse = chain.proceed(cleanRequest)
+        if (!looksLikeCloudflareChallenge(initialResponse, selectorToWait)) return@runBlocking initialResponse
         initialResponse.close()
 
         // Bypass needed. Locked section to prevent multiple WebViews from opening
         mutex.withLock {
             val currentCookies = savedCookies[host] ?: getAllCookiesForUrl(url)
             if (currentCookies.containsKey("cf_clearance")) {
-                val response = proceed(request, currentCookies)
-                if (!looksLikeCloudflareChallenge(response)) return@runBlocking response
+                val response = proceed(cleanRequest, currentCookies)
+                if (!looksLikeCloudflareChallenge(response, selectorToWait)) return@runBlocking response
 
                 response.close()
                 clearCookiesForHost(request.url)
@@ -78,10 +88,10 @@ class CloudflareKiller : Interceptor {
             }
 
             Log.d(TAG, "Resolving Cloudflare for $host...")
-            val bypassResponse = bypassCloudflare(request)
+            val bypassResponse = bypassCloudflare(cleanRequest, selectorToWait, scriptToWait)
 
             if (bypassResponse != null) {
-                if (!looksLikeCloudflareChallenge(bypassResponse)) {
+                if (!looksLikeCloudflareChallenge(bypassResponse, selectorToWait)) {
                     Log.d(TAG, "Succeeded bypassing cloudflare: ${request.url}")
                     return@runBlocking bypassResponse
                 }
@@ -89,10 +99,10 @@ class CloudflareKiller : Interceptor {
             }
         }
 
-        return@runBlocking chain.proceed(request)
+        return@runBlocking chain.proceed(cleanRequest)
     }
 
-    private fun looksLikeCloudflareChallenge(response: Response): Boolean {
+    private fun looksLikeCloudflareChallenge(response: Response, selectorToWait: String? = null): Boolean {
         val hasCloudflareHeaders =
             response.header("cf-ray") != null ||
                     response.header("server")?.contains("cloudflare", ignoreCase = true) == true
@@ -113,6 +123,18 @@ class CloudflareKiller : Interceptor {
                 bodySample.contains("/cdn-cgi/") ||
                 bodySample.contains("one moment...") ||
                 bodySample.contains("un momento…")
+
+        // --- Portado del oficial QuickNovel: si se pide esperar un selector, se considera
+        // challenge mientras el selector no exista en el cuerpo (hasta 500 KB) ---
+        if (!selectorToWait.isNullOrBlank()) {
+            val fullBody = runCatching {
+                response.peekBody(1024 * 500).string()
+            }.getOrDefault("")
+            val isFound = runCatching {
+                Jsoup.parse(fullBody).selectFirst(selectorToWait) != null
+            }.getOrDefault(false)
+            return !isFound
+        }
 
         // Un 429 sin marca de challenge es un límite de tasa: abrir un WebView no lo
         // resuelve y solo añade espera; lo cubren los reintentos con pausa del provider.
@@ -186,7 +208,11 @@ class CloudflareKiller : Interceptor {
     }
 
     /** Invokes the WebView to solve the challenge and extract new cookies*/
-    private suspend fun bypassCloudflare(request: Request): Response? {
+    private suspend fun bypassCloudflare(
+        request: Request,
+        selectorToFinish: String? = null,
+        scriptToFinish: String? = null
+    ): Response? {
         val url = request.url.toString()
         val host = request.url.host
 
@@ -201,6 +227,9 @@ class CloudflareKiller : Interceptor {
             WebViewResolver(
                 // Never exit based on url
                 interceptUrl = null,
+                // --- Portado del oficial QuickNovel ---
+                selectorToFinish = selectorToFinish,
+                scriptToFinish = scriptToFinish,
                 // Cloudflare needs default user agent
                 userAgent = null,
                 // Cannot use okhttp (i think intercepting cookies fails which causes the issues)

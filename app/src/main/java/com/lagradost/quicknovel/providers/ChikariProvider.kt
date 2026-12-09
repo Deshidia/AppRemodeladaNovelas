@@ -2,10 +2,12 @@ package com.lagradost.quicknovel.providers
 
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.lagradost.quicknovel.ChapterData
+import com.lagradost.quicknovel.ErrorLoadingException
 import com.lagradost.quicknovel.HeadMainPageResponse
 import com.lagradost.quicknovel.LoadResponse
 import com.lagradost.quicknovel.MainAPI
 import com.lagradost.quicknovel.R
+import com.lagradost.quicknovel.Score
 import com.lagradost.quicknovel.SearchResponse
 import com.lagradost.quicknovel.UserReview
 import com.lagradost.quicknovel.newChapterData
@@ -14,15 +16,56 @@ import com.lagradost.quicknovel.newStreamResponse
 import com.lagradost.quicknovel.setStatus
 import java.net.URLEncoder
 
-class ChikariProvider : MainAPI() {
+object ChikariProvider : MainAPI() {
     override val name = "Chikari"
     override val mainUrl = "https://chikari.moe"
     private val apiUrl = "$mainUrl/api"
-    private val postersUrl = "https://cdn.chikari.moe/novels"
     override val iconId = R.drawable.icon_chikari
     override val hasMainPage = true
     override val hasReviews = true
     override val lang = "en"
+
+    override val orderBys = listOf(
+        "Popular" to "popular",
+        "Trending" to "trending",
+        "Top Rated" to "top_rated",
+        "Recently Updated" to "updated",
+        "Recently Added" to "added",
+        "Most Bookmarked" to "most_bookmarked"
+    )
+
+    override val tags = listOf(
+        "Action" to "action",
+        "Adventure" to "adventure",
+        "Comedy" to "comedy",
+        "Drama" to "drama",
+        "Ecchi" to "ecchi",
+        "Fantasy" to "fantasy",
+        "Gender Bender" to "gender_bender",
+        "Harem" to "harem",
+        "Historical" to "historical",
+        "Horror" to "horror",
+        "Josei" to "josei",
+        "Martial Arts" to "martial_arts",
+        "Mature" to "mature",
+        "Mecha" to "mecha",
+        "Mystery" to "mystery",
+        "Psychological" to "psychological",
+        "Romance" to "romance",
+        "School Life" to "school_life",
+        "Sci-Fi" to "sci_fi",
+        "Seinen" to "seinen",
+        "Shoujo" to "shoujo",
+        "Shoujo Ai" to "shoujo_ai",
+        "Shounen" to "shounen",
+        "Shounen Ai" to "shounen_ai",
+        "Slice of Life" to "slice_of_life",
+        "Sports" to "sports",
+        "Supernatural" to "supernatural",
+        "Tragedy" to "tragedy",
+        "Yaoi" to "yaoi",
+        "Yuri" to "yuri"
+    )
 
     override suspend fun loadMainPage(
         page: Int,
@@ -30,24 +73,37 @@ class ChikariProvider : MainAPI() {
         orderBy: String?,
         tag: String?
     ): HeadMainPageResponse {
-        val offset = (page - 1) * 20
-        val url = "$apiUrl/novels?q=all&limit=20&offset=$offset"
-        
+        val limit = 20
+        val offset = (page - 1) * limit
+        val url = "$apiUrl/series?type=novel&sort=$orderBy&limit=$limit&offset=$offset&genre=$tag"
+
         val root = app.get(url).parsed<ApiNovelsRoot>()
 
         val novels = root.items?.map { item ->
             newSearchResponse(
-                name = item.title,
+                name = item.title ?: "Unknown",
                 url = "$mainUrl/novels/${item.slug}/"
             ) {
-                posterUrl = "$postersUrl/${item.id}/cover.webp"
+                posterUrl = item.cover ?: "https://cdn.chikari.moe/novels/${item.id}/cover.webp"
             }
         }.orEmpty()
-       
+
         return HeadMainPageResponse(url, novels)
     }
 
-
+    override suspend fun search(query: String): List<SearchResponse> {
+        val encodedQuery = URLEncoder.encode(query, "UTF-8")
+        val url = "$apiUrl/novels/search?q=$encodedQuery&limit=50"
+        val items = app.get(url).parsed<Array<ApiSearchItem>>()
+        return items.map { item ->
+            newSearchResponse(
+                name = item.title ?: "Unknown",
+                url = "$mainUrl/novels/${item.slug}/"
+            ) {
+                posterUrl = item.cover ?: "https://cdn.chikari.moe/novels/${item.id}/cover.webp"
+            }
+        }
+    }
 
     override suspend fun load(url: String): LoadResponse {
         val slug = url.removeSuffix("/").substringAfterLast("/")
@@ -56,13 +112,12 @@ class ChikariProvider : MainAPI() {
 
         return newStreamResponse(data.title, url, chapters) {
             author = data.authors?.joinToString { it.name ?: "" }
-            posterUrl = "$postersUrl/${data.id}/cover.webp"
+            posterUrl = data.cover ?: "https://cdn.chikari.moe/novels/${data.id}/cover.webp"
             synopsis = data.description
             tags = (data.genres?.mapNotNull { it.name } ?: emptyList()) + (data.tags?.mapNotNull { it.name } ?: emptyList())
             setStatus(data.status)
-            rating = (data.rating?.times(100))?.toInt()
+            score = Score.from10(data.rating)
         }
-
     }
 
     private suspend fun loadAllChapters(slug: String): List<ChapterData> {
@@ -89,18 +144,6 @@ class ChikariProvider : MainAPI() {
         return text.trim().split(Regex("\n\n+"))
             .joinToString(separator = "") { "<p>${it.replace("\n", "<br>")}</p>" }
     }
-    override suspend fun search(query: String): List<SearchResponse> {
-        val root = app.get("$apiUrl/novels?q=${URLEncoder.encode(query, "UTF-8")}").parsed<ApiNovelsRoot>()
-
-        return root.items?.map { item ->
-            newSearchResponse(
-                name = item.title,
-                url = "$mainUrl/novels/${item.slug}/"
-            ) {
-                posterUrl = "$postersUrl/${item.id}/cover.webp"
-            }
-        }.orEmpty()
-    }
 
     override suspend fun loadReviews(url: String, page: Int, data: String?): List<UserReview> {
         val slug = url.removeSuffix("/").substringAfterLast("/")
@@ -126,10 +169,11 @@ class ChikariProvider : MainAPI() {
 
     data class ApiSearchItem(
         @JsonProperty("id") val id: Int,
-        @JsonProperty("slug") val slug: String,
-        @JsonProperty("title") val title: String,
+        @JsonProperty("slug") val slug: String?,
+        @JsonProperty("title") val title: String?,
         @JsonProperty("type") val type: String?,
-        @JsonProperty("status") val status: String?
+        @JsonProperty("status") val status: String?,
+        @JsonProperty("cover_url") val cover: String?,
     )
 
     data class ApiNovelDetails(
@@ -140,7 +184,8 @@ class ChikariProvider : MainAPI() {
         @JsonProperty("status") val status: String?,
         @JsonProperty("genres") val genres: List<ApiGenre>?,
         @JsonProperty("tags") val tags: List<ApiTag>?,
-        @JsonProperty("rating") val rating: Float?
+        @JsonProperty("rating") val rating: Float?,
+        @JsonProperty("cover_url") val cover: String?,
     )
 
     data class ApiAuthor(@JsonProperty("name") val name: String?)
@@ -157,7 +202,6 @@ class ChikariProvider : MainAPI() {
         @JsonProperty("title") val title: String?,
         @JsonProperty("created_at") val createdAt: String?,
         @JsonProperty("body") val body: String?,
-
     )
 
     data class ApiCommentRoot(
