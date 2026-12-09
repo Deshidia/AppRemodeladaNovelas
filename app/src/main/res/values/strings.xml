@@ -379,6 +379,13 @@
     <string name="library_categories_title">Set categories</string>
     <string name="library_categories_edit">Edit</string>
 
+    <!-- Library selection mode (Aniyomi): long-press selects, bottom carousel shows the
+         single selected novel\'s card and hides it when several are selected -->
+    <string name="library_select_all">Select all</string>
+    <string name="library_select_invert">Invert selection</string>
+    <string name="library_set_categories">Set categories</string>
+    <string name="library_selection_delete_confirm" formatted="true">Delete %d novels?</string>
+
     <!-- Replace tab -->
     <string name="replace_tab">Replace</string>
     <string name="replace_description">Replace words or phrases in the text of this novel. Fix mistakes before translating, or adapt terms after translating. Leave the second field empty to remove the term. If several novels share a universe, copy the replacements from one to another instead of retyping them.</string>

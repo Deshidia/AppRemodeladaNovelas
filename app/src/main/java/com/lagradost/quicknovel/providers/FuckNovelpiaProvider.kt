@@ -16,8 +16,13 @@ import com.lagradost.quicknovel.fixUrl
 import com.lagradost.quicknovel.newEpubResponse
 import com.lagradost.quicknovel.newStreamResponse
 import com.lagradost.quicknovel.util.Coroutines.ioSafe
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import org.jsoup.nodes.Document
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.random.Random
 
 /**
  * Proveedor para https://fucknovelpia.com (lectura) y su web hermana
@@ -93,11 +98,24 @@ class FuckNovelpiaProvider : MainAPI() {
         /** Listados (inicio/búsqueda): se reusan un minuto */
         const val LISTING_TTL_MS = 60_000L
 
-        /** Fichas de novela: la lista de capítulos apenas cambia */
-        const val DETAIL_TTL_MS = 5 * 60_000L
+        /** Fichas de novela: la lista de capítulos apenas cambia y la ficha pesa más
+         * de 1 MB (Jsoup la parsea entera), así que se reusa un cuarto de hora. */
+        const val DETAIL_TTL_MS = 15 * 60_000L
 
         /** Texto de capítulos: es inmutable */
         const val CHAPTER_TTL_MS = 30 * 60_000L
+
+        /** Reintentos ante fallos de red puros (timeout, conexión reiniciada, DNS). */
+        const val NETWORK_ATTEMPTS = 3
+
+        /** Pausa base entre reintentos de red: se duplica en cada intento (más jitter). */
+        const val NETWORK_RETRY_DELAY_MS = 400L
+
+        /** Rondas ante un challenge de Cloudflare que sobrevive al bypass del interceptor. */
+        const val BLOCKED_ROUNDS = 2
+
+        /** Pausa entre rondas tras un challenge: una petición nueva a veces pasa sola. */
+        const val BLOCKED_DELAY_MS = 1_500L
 
         /** Valor del tag "Raws" en el selector de la portada */
         const val RAWS_TAG = "raws"
@@ -113,16 +131,105 @@ class FuckNovelpiaProvider : MainAPI() {
         val chapterCache = TtlCache<String>(CHAPTER_TTL_MS)
         val rawsListingCache = TtlCache<Document>(LISTING_TTL_MS)
         val rawsDetailCache = TtlCache<Document>(DETAIL_TTL_MS)
+
+        /**
+         * URLs ya servidas por listado ("main:orden" / "raws:orden"). El orden
+         * "newest" es por última actualización y el catálogo se mueve con cada
+         * tanda de actualizaciones del sitio: si una novela se actualiza entre dos
+         * cargas de páginas, la ventana del servidor se desplaza y la página
+         * siguiente puede repetir tarjetas de la anterior (medido en vivo: 2
+         * novelas repetidas entre la página 1 y la 2). Se recuerda lo ya servido
+         * por contexto y se filtra; la memoria se reinicia al pedir la página 1
+         * (entrada al listado, cambio de orden/tag o refresh).
+         */
+        val listingSeenUrls = ConcurrentHashMap<String, MutableSet<String>>()
+
+        /**
+         * Capítulo → capítulo siguiente, rellenado al parsear fichas. Sirve para
+         * precargar el siguiente capítulo mientras se lee (ver [loadHtml]).
+         */
+        val nextChapterUrl = ConcurrentHashMap<String, String>()
     }
 
+    /**
+     * Reintenta [block] ante fallos de red puros (timeout, conexión reiniciada,
+     * DNS) con retardo exponencial y jitter. Un [ErrorLoadingException] (los
+     * challenges de Cloudflare detectados en [fetchDocument]) NO se reintenta
+     * aquí: lo gestiona [getDocument] con pausas más largas, porque cada
+     * reintento puede arrancar otro bypass por WebView (caro, con mutex global).
+     */
+    private suspend fun <T> withNetworkRetries(tag: String, block: suspend () -> T): T {
+        var lastError: Throwable? = null
+        repeat(NETWORK_ATTEMPTS) { attempt ->
+            try {
+                return block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ErrorLoadingException) {
+                throw e
+            } catch (e: Throwable) {
+                lastError = e
+                logE("$tag → intento ${attempt + 1}/$NETWORK_ATTEMPTS falló: ${e.message}")
+                if (attempt + 1 < NETWORK_ATTEMPTS) {
+                    delay(NETWORK_RETRY_DELAY_MS * (1L shl attempt) + Random.nextLong(200))
+                }
+            }
+        }
+        throw lastError ?: IllegalStateException("$tag falló sin excepción")
+    }
+
+    /**
+     * GET con reintentos y caché opcional. Dos capas:
+     * 1. Fallos de red: hasta [NETWORK_ATTEMPTS] intentos rápidos ([withNetworkRetries]).
+     * 2. Respuesta bloqueada (challenge que sobrevivió al bypass del interceptor):
+     *    hasta [BLOCKED_ROUNDS] rondas con pausa de [BLOCKED_DELAY_MS]; el clearance
+     *    a veces llega justo después del primer intento fallido.
+     */
     private suspend fun getDocument(url: String, cache: TtlCache<Document>? = null): Document {
         cache?.get(url)?.let {
             logD("caché → $url")
             return it
         }
-        val document = fetchDocument(url)
-        cache?.put(url, document)
-        return document
+        var lastError: Throwable? = null
+        repeat(BLOCKED_ROUNDS) { round ->
+            try {
+                val document = withNetworkRetries("GET $url") { fetchDocument(url) }
+                cache?.put(url, document)
+                return document
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ErrorLoadingException) {
+                lastError = e
+                if (round + 1 < BLOCKED_ROUNDS) {
+                    logE(
+                        "GET $url sigue bloqueado por Cloudflare; pausa de ${BLOCKED_DELAY_MS}ms y " +
+                            "reintentamos (ronda ${round + 1}/$BLOCKED_ROUNDS)"
+                    )
+                    delay(BLOCKED_DELAY_MS)
+                }
+            }
+        }
+        throw lastError ?: IllegalStateException("GET $url falló sin excepción")
+    }
+
+    /**
+     * Quita de [novels] las que ya se sirvieron antes en este listado ([context]),
+     * para que las tandas de actualizaciones del sitio no metan repetidos al
+     * hacer scroll. Al pedir la página 1 se reinicia la memoria del listado.
+     */
+    private fun sinRepetidos(
+        context: String,
+        page: Int,
+        novels: List<SearchResponse>,
+    ): List<SearchResponse> {
+        val seen = if (page <= 1) {
+            val fresh = ConcurrentHashMap.newKeySet<String>()
+            listingSeenUrls[context] = fresh
+            fresh
+        } else {
+            listingSeenUrls.getOrPut(context) { ConcurrentHashMap.newKeySet<String>() }
+        }
+        return novels.filter { seen.add(it.url) }
     }
 
     private suspend fun fetchDocument(url: String): Document {
@@ -324,12 +431,15 @@ class FuckNovelpiaProvider : MainAPI() {
         }.also { logD("parseRawsNovels → ${it.size} novelas") }
     }
 
-    /** URL de la portada: soporta sort (newest/popular/rating/oldest) y paginación. */
-    private fun mainPageUrl(orderBy: String?, page: Int): String {
-        val sort = orderBy?.takeIf { it in setOf("newest", "popular", "oldest") } ?: "newest"
+    /**
+     * URL de la portada (12 tarjetas por página): [homePage] es la página REAL de
+     * la portada, no la página del listado de la app (la app pagina a 24 vía
+     * search.php; ver el fallback de [loadMainPage]).
+     */
+    private fun mainPageUrl(sort: String, homePage: Int): String {
         val builder = Uri.parse("$mainUrl/index.php").buildUpon()
             .appendQueryParameter("sort", sort)
-        if (page > 1) builder.appendQueryParameter("page", page.toString())
+        if (homePage > 1) builder.appendQueryParameter("page", homePage.toString())
         return builder.build().toString()
     }
 
@@ -343,26 +453,74 @@ class FuckNovelpiaProvider : MainAPI() {
             val url = rawsListingUrl(query = "", orderBy = orderBy, page = page)
             logD("loadMainPage(raws) → $url")
             val document = getDocument(url, rawsListingCache)
-            return HeadMainPageResponse(url = url, list = parseRawsNovels(document))
+            val novels = sinRepetidos("raws:$orderBy", page, parseRawsNovels(document))
+            return HeadMainPageResponse(url = url, list = novels)
         }
 
         // El listado principal es search.php SIN quality (mismo orden que la
         // portada de la web); las malas se quitan en cliente por badge.
         val url = listingUrl(query = "", orderBy = orderBy, page = page)
         logD("loadMainPage → $url")
+        var searchError: Throwable? = null
         val novels = try {
             parseSearchCards(getDocument(url, listingCache))
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            searchError = t
             logE("search.php falló ($url); usando la portada como respaldo", t)
             emptyList()
         }
-        if (novels.isNotEmpty()) return HeadMainPageResponse(url = url, list = novels)
+        if (novels.isNotEmpty()) {
+            return HeadMainPageResponse(url = url, list = sinRepetidos("main:$orderBy", page, novels))
+        }
 
-        // Fallback: portada (formato div.card, con badge de baja calidad que
-        // parseMainCards también excluye) por si search.php cambia o falla.
-        val fallbackUrl = mainPageUrl(orderBy = orderBy, page = page)
-        val fallback = getDocument(fallbackUrl, listingCache)
-        return HeadMainPageResponse(url = fallbackUrl, list = parseMainCards(fallback))
+        // Fallback: portada (formato div.card, con badge que parseMainCards
+        // también excluye) por si search.php cambia o falla. La portada pagina a
+        // 12 tarjetas y search.php a 24, así que la página N de la app son las
+        // páginas 2N-1 y 2N de la portada (verificado alineando 96 tarjetas); sin
+        // esta compensación, al caer al respaldo a mitad de scroll las ventanas
+        // no cuadran y se repetirían novelas.
+        val sort = orderBy?.takeIf { it in setOf("newest", "popular", "oldest") } ?: "newest"
+        val primera = mainPageUrl(sort = sort, homePage = 2 * page - 1)
+        val segunda = mainPageUrl(sort = sort, homePage = 2 * page)
+        // Las dos páginas de portada se piden EN PARALELO: si toca el respaldo,
+        // la espera es la de una página, no la suma de las dos.
+        val (primeraDoc, segundaDoc) = coroutineScope {
+            val a = async {
+                try {
+                    getDocument(primera, listingCache)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    logE("portada $primera falló en el respaldo", t)
+                    null
+                }
+            }
+            val b = async {
+                try {
+                    getDocument(segunda, listingCache)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    logE("portada $segunda falló en el respaldo", t)
+                    null
+                }
+            }
+            a.await() to b.await()
+        }
+        val fallback = (primeraDoc?.let { parseMainCards(it) } ?: emptyList()) +
+            (segundaDoc?.let { parseMainCards(it) } ?: emptyList())
+        if (fallback.isNotEmpty()) {
+            return HeadMainPageResponse(url = primera, list = sinRepetidos("main:$orderBy", page, fallback))
+        }
+
+        // Search y portada fallaron las dos: propagar el error original de
+        // search.php (el motivo real) en vez de devolver una página vacía que
+        // el usuario percibiría como "no hay novelas".
+        throw searchError ?: ErrorLoadingException(
+            "FuckNovelpia no devolvió novelas ni por search.php ni por la portada. " +
+                "Suele ser temporal (Cloudflare): reintenta en un minuto."
+        )
     }
 
     override suspend fun search(query: String): List<SearchResponse>? {
@@ -382,7 +540,7 @@ class FuckNovelpiaProvider : MainAPI() {
             document.select("a[href*='chapter.php']")
         }
         val seenChapterUrls = mutableSetOf<String>()
-        return chapterEntries.mapIndexedNotNull { index, entry ->
+        val parsed = chapterEntries.mapIndexedNotNull { index, entry ->
             val link = if (entry.tagName() == "a") entry else entry.selectFirst("a[href]")
                 ?: return@mapIndexedNotNull null
             val href = link.attr("href").trim().ifBlank { return@mapIndexedNotNull null }
@@ -395,21 +553,33 @@ class FuckNovelpiaProvider : MainAPI() {
             val imageMarker = if (entry.selectFirst(".chapter-item-flag") != null) " [IMG]" else ""
             ChapterData(name = chapterTitle + imageMarker, url = chapterUrl)
         }
+        // Cada capítulo recuerda cuál es el siguiente, para precargarlo al leer.
+        parsed.zipWithNext().forEach { (actual, siguiente) ->
+            nextChapterUrl[actual.url] = siguiente.url
+        }
+        return parsed
     }
 
-    /** Precalienta el clearance de Cloudflare con el primer capítulo en segundo plano. */
+    /** Precarga el primer capítulo en segundo plano: clearance de Cloudflare listo y capítulo 1 en caché. */
     private fun warmUpClearance(chapters: List<ChapterData>) {
         // Desde diciembre de 2026 el sitio sirve el texto solo en chapter.php, detrás de un
-        // managed challenge de Cloudflare. Al abrir la ficha ya lanzamos en segundo plano la
-        // petición del primer capítulo: el WebView resuelve el challenge mientras el usuario
-        // elige capítulo y el clearance queda cacheado para todas las lecturas siguientes.
-        chapters.firstOrNull()?.url?.let { warmUpUrl ->
+        // managed challenge de Cloudflare. Al abrir la ficha lanzamos en segundo plano la
+        // carga del primer capítulo: el WebView resuelve el challenge mientras el usuario
+        // elige capítulo y, además, el HTML del primer capítulo queda en [chapterCache],
+        // así que abrirlo es instantáneo.
+        chapters.firstOrNull()?.url?.let { firstUrl ->
             ioSafe {
-                runCatching { fetchDocument(warmUpUrl) }
-                    .onFailure { logE("Precalentamiento del clearance falló para $warmUpUrl", it) }
-                    .onSuccess { logD("Clearance precalentado con $warmUpUrl") }
+                runCatching { prefetchChapter(firstUrl) }
+                    .onFailure { logE("Precarga del capítulo inicial falló para $firstUrl", it) }
+                    .onSuccess { logD("Capítulo inicial en caché y clearance listo: $firstUrl") }
             }
         }
+    }
+
+    /** Descarga y extrae un capítulo guardándolo en [chapterCache]; para precargas silenciosas. */
+    private suspend fun prefetchChapter(url: String) {
+        if (chapterCache.get(url) != null) return
+        chapterCache.put(url, fetchChapterHtml(url))
     }
 
     override suspend fun load(url: String): LoadResponse? {
@@ -607,6 +777,16 @@ class FuckNovelpiaProvider : MainAPI() {
         }
         val html = fetchChapterHtml(url)
         chapterCache.put(url, html)
+
+        // Precarga del siguiente capítulo en segundo plano: al pulsar "siguiente"
+        // ya está en [chapterCache] y abre al instante. Silenciosa a propósito: si
+        // falla (challenge/red), el lector lo pedirá de forma normal y nada cambia.
+        nextChapterUrl[url]?.let { siguiente ->
+            ioSafe {
+                runCatching { prefetchChapter(siguiente) }
+                    .onFailure { logD("Precarga del siguiente capítulo falló (se ignora): $siguiente") }
+            }
+        }
         return html
     }
 

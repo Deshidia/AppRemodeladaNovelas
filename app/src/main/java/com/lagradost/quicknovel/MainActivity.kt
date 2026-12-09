@@ -122,6 +122,9 @@ class MainActivity : AppCompatActivity() {
             OkHttpClient()
                 .newBuilder()
                 .ignoreAllSSLErrors()
+                // Redes móviles: el connectTimeout por defecto de OkHttp (10s) se
+                // queda corto con Cloudflare delante; con 15s caen menos peticiones.
+                .connectTimeout(15L, TimeUnit.SECONDS)
                 .readTimeout(30L, TimeUnit.SECONDS)
                 .build(),
             responseParser = object : ResponseParser {

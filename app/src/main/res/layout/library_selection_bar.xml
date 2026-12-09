@@ -1,0 +1,172 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Carrusel inferior del modo selección de la biblioteca (Aniyomi).
+
+  Se muestra entre el contenido y las categorías mientras hay novelas seleccionadas:
+   - Con UNA sola novela seleccionada, su mini ficha (portada, título, valoración,
+     capítulos y sinopsis) forma parte del carrusel, en lugar de aparecer sobre la
+     novela como hacía la ventana emergente.
+   - Al seleccionar más novelas, la ficha desaparece y en su lugar queda el
+     contador "Selected N" con las mismas acciones.
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+        xmlns:app="http://schemas.android.com/apk/res-auto"
+        xmlns:tools="http://schemas.android.com/tools"
+        android:id="@+id/library_select_bar_root"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="?attr/primaryGrayBackground"
+        android:elevation="8dp"
+        android:orientation="vertical"
+        android:paddingHorizontal="8dp"
+        android:visibility="gone"
+        tools:visibility="visible">
+
+    <!-- Mini ficha: sólo se muestra cuando hay exactamente una novela seleccionada -->
+    <LinearLayout
+            android:id="@+id/library_select_preview"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="?android:attr/selectableItemBackground"
+            android:orientation="horizontal"
+            android:paddingTop="10dp"
+            android:paddingBottom="4dp"
+            android:visibility="gone"
+            tools:visibility="visible">
+
+        <androidx.cardview.widget.CardView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                app:cardCornerRadius="@dimen/roundedImageRadius"
+                app:cardElevation="0dp">
+
+            <ImageView
+                    android:id="@+id/library_select_preview_poster"
+                    android:layout_width="62dp"
+                    android:layout_height="94dp"
+                    android:contentDescription="@string/poster_descript"
+                    android:scaleType="centerCrop" />
+        </androidx.cardview.widget.CardView>
+
+        <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="94dp"
+                android:layout_marginStart="10dp"
+                android:orientation="vertical">
+
+            <TextView
+                    android:id="@+id/library_select_preview_title"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:textColor="?attr/textColor"
+                    android:textSize="15sp"
+                    android:textStyle="bold"
+                    tools:text="The Perfect Run" />
+
+            <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal">
+
+                <TextView
+                        android:id="@+id/library_select_preview_meta_rating"
+                        style="@style/ResultInfoText"
+                        android:textColor="?attr/textColor"
+                        tools:text="8.50★" />
+
+                <TextView
+                        android:id="@+id/library_select_preview_meta_chapters"
+                        style="@style/ResultInfoText"
+                        android:textColor="?attr/textColor"
+                        tools:text="121 Capítulos" />
+            </LinearLayout>
+
+            <TextView
+                    android:id="@+id/library_select_preview_description"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:ellipsize="end"
+                    android:maxLines="3"
+                    android:textColor="?attr/grayTextColor"
+                    android:textSize="12sp"
+                    tools:text="Ryan Quicksave Romano is an eccentric adventurer with a strange power: he can create a save-point in time and redo his life whenever he dies." />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- Contador: sólo cuando hay dos o más novelas seleccionadas (la ficha desaparece) -->
+    <TextView
+            android:id="@+id/library_select_count"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingHorizontal="6dp"
+            android:paddingTop="8dp"
+            android:paddingBottom="2dp"
+            android:textColor="?attr/textColor"
+            android:textSize="20sp"
+            android:textStyle="bold"
+            android:visibility="gone"
+            tools:text="Seleccionados 2"
+            tools:visibility="visible" />
+
+    <!-- Acciones del modo selección (Aniyomi): cerrar, seleccionar todo, invertir la
+         selección, establecer categorías y eliminar -->
+    <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:paddingBottom="6dp">
+
+        <ImageButton
+                android:id="@+id/library_select_close"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_weight="1"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/close"
+                android:src="@drawable/close_24px"
+                app:tint="?attr/textColor" />
+
+        <ImageButton
+                android:id="@+id/library_select_select_all"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_weight="1"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/library_select_all"
+                android:src="@drawable/done_all"
+                app:tint="?attr/textColor" />
+
+        <ImageButton
+                android:id="@+id/library_select_invert"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_weight="1"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/library_select_invert"
+                android:src="@drawable/swipe_vertical_24px"
+                app:tint="?attr/textColor" />
+
+        <ImageButton
+                android:id="@+id/library_select_categories"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_weight="1"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/library_set_categories"
+                android:src="@drawable/folder_24px"
+                app:tint="?attr/textColor" />
+
+        <ImageButton
+                android:id="@+id/library_select_delete"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_weight="1"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/delete"
+                android:src="@drawable/delete_24px"
+                app:tint="?attr/textColor" />
+    </LinearLayout>
+</LinearLayout>

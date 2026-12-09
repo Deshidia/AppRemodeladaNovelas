@@ -344,6 +344,13 @@
     <string name="library_categories_title">Establecer categorías</string>
     <string name="library_categories_edit">Editar</string>
 
+    <!-- Modo selección de la biblioteca (Aniyomi): la pulsación larga selecciona y el
+         carrusel inferior muestra la ficha sólo con una novela; al haber más, desaparece -->
+    <string name="library_select_all">Seleccionar todo</string>
+    <string name="library_select_invert">Invertir selección</string>
+    <string name="library_set_categories">Establecer categorías</string>
+    <string name="library_selection_delete_confirm" formatted="true">¿Eliminar %d novelas?</string>
+
     <!-- Pestaña Sustituir -->
     <string name="replace_tab">Sustituir</string>
     <string name="replace_description">Sustituye palabras o frases en el texto de esta novela. Corrige errores antes de traducir, o adapta términos después de traducir. Deja el segundo campo vacío para eliminar el término. Si varias novelas comparten universo, copia las sustituciones de una a otra en vez de repetirlas.</string>

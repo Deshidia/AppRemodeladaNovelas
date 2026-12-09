@@ -2,9 +2,12 @@ package com.lagradost.quicknovel.ui.download
 
 import android.animation.ObjectAnimator
 import android.annotation.SuppressLint
+import android.view.HapticFeedbackConstants
 import android.view.LayoutInflater
+import android.view.View
 import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
+import android.widget.ImageView
 import android.widget.LinearLayout
 import androidx.core.view.isGone
 import androidx.core.view.isVisible
@@ -58,6 +61,28 @@ class AnyAdapter(
 
         const val RESULT_CACHED: Int = 1
         const val DOWNLOAD_DATA_LOADED: Int = 2
+
+        /** Payload para repintar sólo el estado de selección de una tarjeta sin recargarla. */
+        const val SELECTION_PAYLOAD: String = "selection"
+
+        /** Aniyomi (GRID_SELECTED_COVER_ALPHA): la portada seleccionada se atenúa. */
+        const val SELECTED_COVER_ALPHA: Float = 0.76f
+    }
+
+    /** Pinta el estado seleccionado de la tarjeta: contorno + distintivo de check (Aniyomi
+     * dibuja el borde con el color secundario; aquí además se atenúa la portada en el bind). */
+    private fun applySelectionVisual(outline: View, badge: View, selected: Boolean) {
+        outline.isVisible = selected
+        badge.isVisible = selected
+    }
+
+    /** Long-press (Aniyomi, onToggleRangeSelection): entra en el modo selección marcando la
+     * novela, con vibración. Sustituye a la mini ficha que aparecía sobre la novela. */
+    private fun onItemLongClick(view: View, item: Any): Boolean {
+        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        hideKeyboard(view)
+        downloadViewModel.toggleRangeSelection(item)
+        return true
     }
 
     override fun getItemId(position: Int): Long {
@@ -189,16 +214,35 @@ class AnyAdapter(
                         downloadViewModel.stream(card)
                     }
                     imageView.setOnClickListener {
-                        downloadViewModel.load(card)
+                        // Modo selección (Aniyomi): el tap alterna la tarjeta pulsada
+                        if (downloadViewModel.hasSelection) {
+                            downloadViewModel.toggleSelection(card)
+                        } else {
+                            downloadViewModel.load(card)
+                        }
                     }
                     historyDelete.setOnClickListener {
                         downloadViewModel.deleteAlert(card)
                     }
-                    imageView.setOnLongClickListener { view ->
-                        hideKeyboard(view)
-                        downloadViewModel.showMetadata(card)
-                        return@setOnLongClickListener true
+                    backgroundCard.setOnClickListener {
+                        if (downloadViewModel.hasSelection) {
+                            downloadViewModel.toggleSelection(card)
+                        } else {
+                            downloadViewModel.load(card)
+                        }
                     }
+                    // Aniyomi: la pulsación larga entra en el modo selección; la mini ficha
+                    // ya no aparece sobre la novela, sólo en el carrusel de abajo.
+                    backgroundCard.setOnLongClickListener { view ->
+                        onItemLongClick(view, card)
+                    }
+                    imageView.setOnLongClickListener { view ->
+                        onItemLongClick(view, card)
+                    }
+
+                    val selected = downloadViewModel.isSelected(card)
+                    applySelectionVisual(selectionOutline, selectionBadge, selected)
+                    imageView.alpha = if (selected) SELECTED_COVER_ALPHA else 1.0f
                 }
             }
 
@@ -213,6 +257,11 @@ class AnyAdapter(
                                     coverHeight
                                 )
                                 setOnClickListener {
+                                    // Modo selección (Aniyomi): el tap alterna la tarjeta pulsada
+                                    if (downloadViewModel.hasSelection) {
+                                        downloadViewModel.toggleSelection(item)
+                                        return@setOnClickListener
+                                    }
                                     if (item.apiName == IMPORT_SOURCE_PDF && item.downloadedCount < item.downloadedTotal) {
                                         preloadPartialImportedPdf(item, context)
                                         if (item.state != DownloadState.IsDownloading && item.state != DownloadState.IsPaused) {
@@ -221,10 +270,10 @@ class AnyAdapter(
                                     }
                                     downloadViewModel.readEpub(item)
                                 }
+                                // Aniyomi: la pulsación larga entra en el modo selección; la
+                                // mini ficha ya no aparece sobre la novela.
                                 setOnLongClickListener { view ->
-                                    hideKeyboard(view)
-                                    downloadViewModel.showMetadata(item)
-                                    return@setOnLongClickListener true
+                                    onItemLongClick(view, item)
                                 }
                             }
 
@@ -243,7 +292,13 @@ class AnyAdapter(
                                 diff > 0 && !showDownloadLoading && !item.isImported
                             imageText.text = item.name
 
-                            imageView.alpha = if (isAPdfDownloading) 0.6f else 1.0f
+                            val selected = downloadViewModel.isSelected(item)
+                            applySelectionVisual(selectionOutline, selectionBadge, selected)
+                            imageView.alpha = when {
+                                selected -> SELECTED_COVER_ALPHA
+                                isAPdfDownloading -> 0.6f
+                                else -> 1.0f
+                            }
                             imageView.setImage(item.image)
 
                             progressReading.isVisible = false
@@ -262,12 +317,17 @@ class AnyAdapter(
                                     coverHeight
                                 )
                                 setOnClickListener {
-                                    downloadViewModel.load(item)
+                                    // Modo selección (Aniyomi): el tap alterna la tarjeta pulsada
+                                    if (downloadViewModel.hasSelection) {
+                                        downloadViewModel.toggleSelection(item)
+                                    } else {
+                                        downloadViewModel.load(item)
+                                    }
                                 }
+                                // Aniyomi: la pulsación larga entra en el modo selección; la
+                                // mini ficha ya no aparece sobre la novela.
                                 setOnLongClickListener { view ->
-                                    hideKeyboard(view)
-                                    downloadViewModel.showMetadata(item)
-                                    return@setOnLongClickListener true
+                                    onItemLongClick(view, item)
                                 }
                             }
                             imageView.setImage(
@@ -276,6 +336,10 @@ class AnyAdapter(
 
                             imageText.text = item.name
                             imageTextMore.isVisible = false
+
+                            val selected = downloadViewModel.isSelected(item)
+                            applySelectionVisual(selectionOutline, selectionBadge, selected)
+                            imageView.alpha = if (selected) SELECTED_COVER_ALPHA else 1.0f
 
                             progressReading.text =
                                 "${item.lastChapterRead}/${item.currentTotalChapters}"
@@ -297,25 +361,33 @@ class AnyAdapter(
                     val same = imageText.text == card.name
                     backgroundCard.apply {
                         setOnClickListener {
+                            // Modo selección (Aniyomi): el tap alterna la tarjeta pulsada
+                            if (downloadViewModel.hasSelection) {
+                                downloadViewModel.toggleSelection(card)
+                                return@setOnClickListener
+                            }
                             if (card.apiName == IMPORT_SOURCE_PDF && card.downloadedCount < card.downloadedTotal)
                                 preloadPartialImportedPdf(card, context)
                             downloadViewModel.readEpub(card)
                         }
+                        // Aniyomi: la pulsación larga entra en el modo selección; la mini
+                        // ficha ya no aparece sobre la novela.
                         setOnLongClickListener { view ->
-                            hideKeyboard(view)
-                            downloadViewModel.showMetadata(card)
-                            return@setOnLongClickListener true
+                            onItemLongClick(view, card)
                         }
                     }
                     imageView.apply {
                         setOnClickListener {
-                            if (!item.isImported)
-                                downloadViewModel.load(card)
+                            // Modo selección (Aniyomi): el tap alterna la tarjeta pulsada
+                            if (downloadViewModel.hasSelection) {
+                                downloadViewModel.toggleSelection(card)
+                            } else {
+                                if (!item.isImported)
+                                    downloadViewModel.load(card)
+                            }
                         }
                         setOnLongClickListener { view ->
-                            hideKeyboard(view)
-                            downloadViewModel.showMetadata(card)
-                            return@setOnLongClickListener true
+                            onItemLongClick(view, card)
                         }
                     }
 
@@ -327,6 +399,15 @@ class AnyAdapter(
                     val diff = card.downloadedCount - epubSize
                     imageTextMore.text = if (diff > 0) "+$diff " else ""
 
+                    val selected = downloadViewModel.isSelected(card)
+                    applySelectionVisual(selectionOutline, selectionBadge, selected)
+                    val isAPdfDownloadingCompact =
+                        card.apiName == IMPORT_SOURCE_PDF && (card.downloadedTotal != card.downloadedCount)
+                    imageView.alpha = when {
+                        selected -> SELECTED_COVER_ALPHA
+                        isAPdfDownloadingCompact -> 0.6f
+                        else -> 1.0f
+                    }
                     imageView.setImage(card.image)
 
                     downloadProgressText.text =

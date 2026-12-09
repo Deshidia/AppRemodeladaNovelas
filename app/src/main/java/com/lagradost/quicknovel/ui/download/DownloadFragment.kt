@@ -4,7 +4,11 @@ import android.annotation.SuppressLint
 import android.os.Bundle
 import android.view.View
 import android.widget.ImageView
+import androidx.activity.OnBackPressedCallback
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.SearchView
+import androidx.core.view.isGone
+import androidx.core.view.isVisible
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.RecyclerView
@@ -24,18 +28,26 @@ import com.lagradost.quicknovel.DOWNLOAD_NORMAL_SORTING_METHOD
 import com.lagradost.quicknovel.DOWNLOAD_SETTINGS
 import com.lagradost.quicknovel.DOWNLOAD_SORTING_METHOD
 import com.lagradost.quicknovel.DownloadState
+import com.lagradost.quicknovel.MainActivity
+import com.lagradost.quicknovel.MainActivity.Companion.loadResult
 import com.lagradost.quicknovel.R
 import com.lagradost.quicknovel.databinding.FragmentDownloadsBinding
+import com.lagradost.quicknovel.databinding.LibrarySelectionBarBinding
 import com.lagradost.quicknovel.databinding.SortBottomSheetBinding
 import com.lagradost.quicknovel.mvvm.observe
 import com.lagradost.quicknovel.TTSGlobalState
 import com.lagradost.quicknovel.ui.BaseFragment
+import com.lagradost.quicknovel.ui.LibraryCategoriesDialog
 import com.lagradost.quicknovel.ui.SortingMethodAdapter
 import com.lagradost.quicknovel.ui.UiImage
 import com.lagradost.quicknovel.ui.img
+import com.lagradost.quicknovel.util.ResultCached
+import com.lagradost.quicknovel.util.SettingsHelper.getRating
 import com.lagradost.quicknovel.util.UIHelper.colorFromAttribute
 import com.lagradost.quicknovel.ui.TTSMiniPlayerBinder
 import com.lagradost.quicknovel.util.UIHelper.fixPaddingStatusbar
+import com.lagradost.quicknovel.util.UIHelper.html
+import com.lagradost.quicknovel.util.UIHelper.setImage
 import kotlinx.coroutines.launch
 
 class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
@@ -141,6 +153,15 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
     lateinit var searchMagIcon: ImageView
     private var tabLayoutMediator: TabLayoutMediator? = null
 
+    /** "Atrás" sale del modo selección antes que de la pantalla (Aniyomi: action mode). */
+    private var selectionBackCallback: OnBackPressedCallback? = null
+
+    /** Sinopsis de la única novela seleccionada, para el diálogo al tocar la descripción. */
+    private var selectionSynopsis: String? = null
+
+    /** La única novela seleccionada, para abrirla al tocar la ficha del carrusel. */
+    private var selectionSingleItem: Any? = null
+
     override fun onResume() {
         super.onResume()
         // Picks up any list added/renamed/removed/reordered in Settings while
@@ -171,6 +192,8 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
         TTSMiniPlayerBinder.bind(viewLifecycleOwner, TTSGlobalState.info, binding.ttsMiniPlayer)
         // activity?.fixPaddingStatusbar(binding.downloadToolbar)
         activity?.fixPaddingStatusbar(binding.downloadRoot)
+        // Carrusel inferior del modo selección (Aniyomi)
+        setupLibrarySelection(binding.librarySelectBar)
         //viewModel = ViewModelProviders.of(activity!!).get(DownloadViewModel::class.java)
 
 
@@ -335,6 +358,9 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
                 val currentTab = getKey(DOWNLOAD_SETTINGS, CURRENT_TAB, null) ?: 1
                 binding.swipeContainer.isRefreshing =
                     viewModel.activeRefreshTabs.contains(currentTab)
+                // La selección se mantiene al cambiar de categoría (Aniyomi): repinta las
+                // tarjetas visibles de la página nueva con su estado de selección.
+                (binding.viewpager.adapter as? ViewpagerAdapter)?.refreshSelectionOfPage(position)
             }
 
             override fun onPageScrollStateChanged(state: Int) {
@@ -365,5 +391,178 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
             }
         }*/
 
+    }
+
+    // ==== Carrusel inferior del modo selección (Aniyomi) ====
+
+    /** Conecta el carrusel de selección: acciones y observación de la selección actual.
+     *
+     * Aniyomi: la pulsación larga sobre una novela entra en el modo selección y el tap
+     * alterna tarjetas; aquí se pinta la barra que responde a esa selección — con UNA novela
+     * la mini ficha forma parte del carrusel, y al seleccionar más la ficha desaparece. */
+    private fun setupLibrarySelection(bar: LibrarySelectionBarBinding) {
+        bar.librarySelectClose.setOnClickListener {
+            viewModel.clearSelection()
+        }
+        bar.librarySelectSelectAll.setOnClickListener {
+            viewModel.selectAllCurrentPage()
+        }
+        bar.librarySelectInvert.setOnClickListener {
+            viewModel.invertCurrentPage()
+        }
+        bar.librarySelectCategories.setOnClickListener {
+            showSelectionCategoriesDialog()
+        }
+        bar.librarySelectDelete.setOnClickListener {
+            confirmDeleteSelection()
+        }
+        // Tocar la ficha abre la novela (igual que "Más información" de la ficha antigua);
+        // tocar la descripción la muestra completa, como en la ventana emergente.
+        bar.librarySelectPreview.setOnClickListener {
+            openSingleSelected()
+        }
+        bar.librarySelectPreviewDescription.setOnClickListener { view ->
+            val synopsis = selectionSynopsis ?: return@setOnClickListener
+            val ctx = view.context
+            AlertDialog.Builder(ctx, R.style.AlertDialogCustom)
+                .setMessage(synopsis.html())
+                .setTitle(bar.librarySelectPreviewTitle.text)
+                .show()
+        }
+
+        // "Atrás" sólo limpia la selección mientras haya selección; si no, no captura nada.
+        selectionBackCallback = object : OnBackPressedCallback(false) {
+            override fun handleOnBackPressed() {
+                viewModel.clearSelection()
+            }
+        }.also { callback ->
+            requireActivity().onBackPressedDispatcher.addCallback(viewLifecycleOwner, callback)
+        }
+
+        observe(viewModel.selectedNovels) { selection ->
+            updateSelectionUi(bar, selection)
+        }
+    }
+
+    /** Pinta el carrusel según la selección: ficha con una sola novela, contador con más. */
+    private fun updateSelectionUi(
+        bar: LibrarySelectionBarBinding,
+        selection: Set<DownloadViewModel.LibrarySelectionKey>
+    ) {
+        val root = bar.librarySelectBarRoot
+        val selecting = selection.isNotEmpty()
+        val wasHidden = !root.isVisible
+        root.isVisible = selecting
+        if (selecting && wasHidden) {
+            // Entra deslizándose desde abajo, igual que el reproductor TTS
+            root.alpha = 0f
+            root.translationY = 16 * resources.displayMetrics.density
+            root.animate().alpha(1f).translationY(0f).setDuration(220L).start()
+        }
+
+        binding?.downloadFab?.isGone = selecting
+        selectionBackCallback?.isEnabled = selecting
+
+        // Aniyomi: la mini ficha sólo es parte del carrusel con UNA novela seleccionada;
+        // al haber más, desaparece y en su lugar queda el contador.
+        val single = if (selection.size == 1) viewModel.singleSelectedItem() else null
+        selectionSingleItem = single
+        bar.librarySelectPreview.isVisible = single != null
+        bar.librarySelectCount.isVisible = single == null
+        if (single == null) {
+            bar.librarySelectCount.text = getString(R.string.selected_format, selection.size)
+        } else {
+            bindSelectionPreview(bar, single)
+        }
+
+        // "Establecer categorías" sólo con novelas de las listas (no con descargas)
+        bar.librarySelectCategories.isVisible =
+            viewModel.selectionIsAllLibraryNovels() && selection.isNotEmpty()
+    }
+
+    /** Rellena la mini ficha del carrusel con los datos guardados de la novela seleccionada
+     * (portada, título, valoración, capítulos y sinopsis), sin cargar nada de la red. */
+    private fun bindSelectionPreview(bar: LibrarySelectionBarBinding, item: Any) {
+        val name: String
+        val poster: UiImage?
+        val rating: Int?
+        val chapters: Long
+        val synopsis: String?
+        when (item) {
+            is ResultCached -> {
+                name = item.name
+                poster = item.image
+                rating = item.rating
+                chapters = item.totalChapters.toLong()
+                synopsis = item.synopsis
+            }
+
+            is DownloadFragment.DownloadDataLoaded -> {
+                name = item.name
+                poster = item.image
+                rating = item.rating
+                chapters = item.downloadedTotal
+                synopsis = item.synopsis
+            }
+
+            else -> return
+        }
+
+        bar.librarySelectPreviewPoster.setImage(poster)
+        bar.librarySelectPreviewTitle.text = name
+        bar.librarySelectPreviewMetaRating.isVisible = (rating ?: 0) > 0
+        if ((rating ?: 0) > 0) {
+            bar.librarySelectPreviewMetaRating.text = context?.getRating(rating!!)
+        }
+        bar.librarySelectPreviewMetaChapters.isVisible = chapters > 0
+        if (chapters > 0) {
+            bar.librarySelectPreviewMetaChapters.text =
+                "$chapters ${getString(R.string.read_action_chapters)}"
+        }
+        selectionSynopsis = synopsis
+        bar.librarySelectPreviewDescription.text = synopsis ?: getString(R.string.no_data)
+    }
+
+    /** Diálogo de categorías en bloque (Mihon: "Establecer categorías") con las listas que
+     * ya tienen en común todas las novelas seleccionadas premarcadas. */
+    private fun showSelectionCategoriesDialog() {
+        val ctx = context ?: return
+        LibraryCategoriesDialog.show(ctx, viewModel.selectionCommonCategories()) { states ->
+            viewModel.setSelectionCategories(states)
+        }
+    }
+
+    /** Confirmación antes de eliminar todas las novelas seleccionadas. */
+    private fun confirmDeleteSelection() {
+        val act = activity ?: return
+        val count = viewModel.selectionCount()
+        AlertDialog.Builder(act)
+            .setTitle(act.getString(R.string.delete))
+            .setMessage(act.getString(R.string.library_selection_delete_confirm, count))
+            .setPositiveButton(R.string.delete) { _, _ ->
+                viewModel.deleteSelection()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    /** Abre la página de la única novela seleccionada al tocar la ficha del carrusel;
+     * los epub/pdf importados no tienen página web, así que se dejan sin abrir. */
+    private fun openSingleSelected() {
+        when (val item = selectionSingleItem) {
+            is ResultCached -> {
+                if (item.apiName != IMPORT_SOURCE && item.apiName != IMPORT_SOURCE_PDF) {
+                    loadResult(item.source, item.apiName)
+                    viewModel.clearSelection()
+                }
+            }
+
+            is DownloadFragment.DownloadDataLoaded -> {
+                if (!item.isImported) {
+                    loadResult(item.source, item.apiName)
+                    viewModel.clearSelection()
+                }
+            }
+        }
     }
 }

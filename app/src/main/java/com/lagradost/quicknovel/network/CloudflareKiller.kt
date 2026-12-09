@@ -9,6 +9,7 @@ import com.lagradost.quicknovel.USER_AGENT
 import com.lagradost.quicknovel.network.utils.CookiesUtils.clearCookiesForHost
 import com.lagradost.quicknovel.network.utils.CookiesUtils.getAllCookiesForUrl
 import com.lagradost.quicknovel.network.utils.CookiesUtils.toCookieString
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -27,6 +28,10 @@ class CloudflareKiller : Interceptor {
 
         /** Intentos del bypass por WebView; los managed challenges suelen pasar a la 2ª evaluación. */
         const val BYPASS_ATTEMPTS = 2
+
+        /** Pausa entre intentos del bypass: arrancar otra sesión de Turnstile sin dejar
+         * reposar unos instantes suele repetir el mismo resultado. */
+        const val BYPASS_RETRY_DELAY_MS = 800L
     }
 
     /*//this is used to testing
@@ -92,6 +97,11 @@ class CloudflareKiller : Interceptor {
             response.header("cf-ray") != null ||
                     response.header("server")?.contains("cloudflare", ignoreCase = true) == true
 
+        // Cloudflare marca sus challenges explícitamente con "cf-mitigated: challenge"
+        // (es como distingue chapter.php: 403 con esa cabecera, sin texto en el cuerpo).
+        val isMitigatedChallenge = response.header("cf-mitigated")
+            ?.contains("challenge", ignoreCase = true) == true
+
         // Read a small sample of the body to check for challenge scripts.
         val bodySample = runCatching {
             response.peekBody(1024 * 10).string().lowercase()
@@ -104,14 +114,18 @@ class CloudflareKiller : Interceptor {
                 bodySample.contains("one moment...") ||
                 bodySample.contains("un momento…")
 
-        if (response.code in listOf(403, 429, 503)) {
+        // Un 429 sin marca de challenge es un límite de tasa: abrir un WebView no lo
+        // resuelve y solo añade espera; lo cubren los reintentos con pausa del provider.
+        if (response.code == 429) return isMitigatedChallenge || isChallengeBody
+
+        if (response.code in listOf(403, 503)) {
             if (hasCloudflareHeaders || isChallengeBody) return true
         }
 
         return response.header("location")
             .orEmpty()
             .lowercase()
-            .contains("/cdn-cgi/") || isChallengeBody
+            .contains("/cdn-cgi/") || isMitigatedChallenge || isChallengeBody
     }
 
     /**
@@ -207,6 +221,10 @@ class CloudflareKiller : Interceptor {
                 savedCookies[host] = cookies
                 return proceed(request, cookies)
             }
+
+            // Reposo entre rondas: la reevaluación tras un primer intento fallido
+            // suele salir mejor con unos instantes de margen.
+            if (attempt + 1 < BYPASS_ATTEMPTS) delay(BYPASS_RETRY_DELAY_MS)
         }
         return null
     }

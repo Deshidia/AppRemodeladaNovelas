@@ -103,6 +103,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import me.ag2s.epublib.domain.EpubBook
+import me.ag2s.epublib.domain.LazyResource
 import me.ag2s.epublib.domain.TOCReference
 import me.ag2s.epublib.epub.EpubReader
 import me.ag2s.epublib.util.zip.AndroidZipFile
@@ -438,6 +439,13 @@ class RegularBook(val data: EpubBook) : AbstractBook() {
                 }
 
                 builder.append(doc.body().html())
+
+                // El recurso lazy retiene su byte[] para siempre una vez leído (LazyResource solo
+                // carga a demanda, nunca libera). Con el HTML ya copiado al builder se libera:
+                // si este capítulo se vuelve a pedir se releerá del zip, que sigue abierto.
+                // La portada se excluye: si comparte recurso con una página del spine, posterBytes()
+                // aún podría necesitar leerla.
+                (ref.resource as? LazyResource)?.takeIf { it !== data.coverImage }?.close()
             } catch (t: Throwable) {
                 logError(t)
             }
@@ -696,6 +704,46 @@ class ReadActivityViewModel : ViewModel() {
     private val loading: HashSet<Int> = hashSetOf()
     private val chapterData: HashMap<Int, Resource<LiveChapterData>?> = hashMapOf()
     private val hasExpanded: HashSet<Int> = hashSetOf()
+
+    /**
+     * Capítulo que el hilo del TTS está leyendo ahora mismo (Int.MIN_VALUE si el TTS está parado).
+     * Lo actualiza el propio bucle del TTS y [evictDistantChaptersLocked] lo usa para no expulsar
+     * un capítulo que el TTS está leyendo o va a leer: al avanzar de capítulo el TTS solo
+     * precarga index+1, así que con ±1 basta.
+     */
+    @Volatile
+    private var ttsWorkerChapter: Int = Int.MIN_VALUE
+
+    /**
+     * Expulsa del caché los capítulos lejos del que se está leyendo y del que lee el TTS.
+     *
+     * Antes cada capítulo visitado se quedaba en memoria TODA la sesión (rawText + rendered
+     * traducido + rendered original + dos listas de spans + los bitmaps de sus imágenes), así
+     * que leer una novela larga inflaba la RAM del proceso sin techo. Aquí se poda tras cada
+     * carga: lo que quede fuera de la ventana de precarga alrededor de [currentIndex] y del
+     * capítulo del TTS se libera, y si el usuario vuelve a él se recarga igual que la primera
+     * vez (por eso también se quita de [requested]: si no, [updateIndex] creería que ya está
+     * pedido y nunca lo recargaría).
+     *
+     * Requiere [chapterMutex] YA tomado (Mutex de Kotlin no es reentrante).
+     */
+    private fun evictDistantChaptersLocked() {
+        if (!::book.isInitialized) return
+        val current = currentIndex
+        // la misma ventana que muestra el lector (precarga) + holgura para no oscillar
+        val keep = maxOf(chapterPaddingTop, chapterPaddingBottom) + 2
+        val ttsChapter = ttsWorkerChapter
+
+        val iterator = chapterData.keys.iterator()
+        while (iterator.hasNext()) {
+            val key = iterator.next()
+            val keepCurrent = key in (current - keep)..(current + keep)
+            val keepTts = ttsChapter != Int.MIN_VALUE && key in (ttsChapter - 1)..(ttsChapter + 1)
+            if (keepCurrent || keepTts || loading.contains(key)) continue
+            iterator.remove()
+            requested.remove(key)
+        }
+    }
 
     var currentIndex = Int.MIN_VALUE
         private set
@@ -1045,6 +1093,7 @@ class ReadActivityViewModel : ViewModel() {
                 }
                 loading -= index
                 if (notify) notifyChapterUpdate(index)
+                evictDistantChaptersLocked()
             }
             return
         }
@@ -1137,6 +1186,9 @@ class ReadActivityViewModel : ViewModel() {
             chapterMutex.withLock {
                 loading -= index
                 if (notify) notifyChapterUpdate(index)
+                // cada capítulo cargado trae memoria nueva (texto, spans e imágenes): al
+                // terminar la carga se poda el caché para que no crezca sin límite
+                evictDistantChaptersLocked()
             }
         }
     }
@@ -2202,13 +2254,23 @@ class ReadActivityViewModel : ViewModel() {
                     }
                 }
 
+                // publica el capítulo actual del TTS: la poda del caché no debe expulsarlo
+                ttsWorkerChapter = index
+
                 loadIndividualChapter(index)
                 while (isActive && currentTTSStatus != TTSHelper.TTSStatus.IsStopped) {
                     val lines =
                         when (val currentData = chapterMutex.withLock { chapterData[index] }) {
                             null -> {
-                                showToast(R.string.got_null_data)
-                                break
+                                // Solo puede pasar por una carrera con la poda del caché (el
+                                // capítulo del TTS está protegido). Si el índice es válido se
+                                // recarga y se sigue; fuera de rango se corta como antes.
+                                if (index >= book.size()) {
+                                    showToast(R.string.got_null_data)
+                                    break
+                                }
+                                loadIndividualChapter(index)
+                                continue
                             }
 
                             is Resource.Failure -> {
@@ -2385,11 +2447,17 @@ class ReadActivityViewModel : ViewModel() {
                     // but this is better than restarting the chapter
                     if (ttsInnerIndex > 0 || lines.isEmpty()) {
                         // goto next chapter and set inner to 0
+                        // el protegido por la poda se actualiza ANTES de avanzar: si se hiciera
+                        // después, una poda que corra justo entre index++ y la asignación vería
+                        // el capítulo viejo y podría expulsar el nuevo
+                        ttsWorkerChapter = index + 1
                         index++
                         ttsInnerIndex = 0
                     } else if (index > 0) {
+                        ttsWorkerChapter = index - 1
                         index--
                     } else {
+                        ttsWorkerChapter = index
                         ttsInnerIndex = 0
                     }
                 }
@@ -2400,6 +2468,7 @@ class ReadActivityViewModel : ViewModel() {
             logError(t)
         } finally {
             currentTTSStatus = TTSHelper.TTSStatus.IsStopped
+            ttsWorkerChapter = Int.MIN_VALUE
             TTSNotifications.notify(
                 book.title(),
                 "".toUiText(),
@@ -2518,6 +2587,11 @@ class ReadActivityViewModel : ViewModel() {
         // set loading
         _loadingStatus.postValue(Resource.Loading())
 
+        // el índice se actualiza ANTES de precargar: la poda del caché usa currentIndex como
+        // centro y, si siguiera apuntando al capítulo antiguo, expulsaría los capítulos que
+        // se están precargando para el salto en cuanto terminaran de cargar
+        currentIndex = index
+
         // load the chapters
         updateIndexAsync(index, notify = false, postLoading = true)
         // set the keys
@@ -2526,7 +2600,6 @@ class ReadActivityViewModel : ViewModel() {
 
         // set the state
         desiredIndex = ScrollIndex(index, 0, 0)
-        currentIndex = index
         desiredTTSIndex = ScrollIndex(index, 0, 0)
 
         // push the update

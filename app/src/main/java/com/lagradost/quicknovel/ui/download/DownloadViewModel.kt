@@ -71,6 +71,8 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.collections.set
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.math.max
+import kotlin.math.min
 
 const val DEFAULT_SORT = 0
 const val ALPHA_SORT = 1
@@ -130,6 +132,160 @@ class DownloadViewModel : ViewModel() {
     fun switchPage(position: Int) {
         setKey(DOWNLOAD_SETTINGS, CURRENT_TAB, position)
         currentTab.postValue(position)
+    }
+
+    // ==== Modo selección de la biblioteca (Aniyomi) ====
+    //
+    // La pulsación larga sobre una novela entra en el modo selección y la marca; mientras haya
+    // selecciones, un tap alterna la novela pulsada. El carrusel inferior del fragment muestra
+    // la mini ficha sólo cuando hay exactamente una novela seleccionada; al haber más, la ficha
+    // desaparece (eso lo pinta DownloadFragment a partir del LiveData de abajo).
+
+    /** Identidad de una novela seleccionada: las descargas y las novelas de las listas pueden
+     * compartir id, así que se distinguen por tipo para no mezclarse en la selección. */
+    data class LibrarySelectionKey(val isDownload: Boolean, val id: Int)
+
+    private val _selectedNovels = MutableLiveData<Set<LibrarySelectionKey>>(emptySet())
+    val selectedNovels: LiveData<Set<LibrarySelectionKey>> = _selectedNovels
+
+    /** Última novela marcada, para la selección por rango con pulsación larga (Aniyomi). */
+    private var lastSelectionKey: LibrarySelectionKey? = null
+
+    val hasSelection: Boolean get() = _selectedNovels.value?.isNotEmpty() == true
+
+    fun selectionCount(): Int = _selectedNovels.value?.size ?: 0
+
+    fun selectionKeyOf(item: Any): LibrarySelectionKey? = when (item) {
+        is ResultCached -> LibrarySelectionKey(isDownload = false, id = item.id)
+        is DownloadFragment.DownloadDataLoaded -> LibrarySelectionKey(isDownload = true, id = item.id)
+        else -> null
+    }
+
+    fun isSelected(item: Any): Boolean {
+        val key = selectionKeyOf(item) ?: return false
+        return _selectedNovels.value?.contains(key) == true
+    }
+
+    /** Marca o desmarca una novela y la guarda como referencia para el siguiente rango. */
+    fun toggleSelection(item: Any) {
+        val key = selectionKeyOf(item) ?: return
+        val current = _selectedNovels.value ?: emptySet()
+        _selectedNovels.value =
+            if (key in current) current - key
+            else {
+                lastSelectionKey = key
+                current + key
+            }
+    }
+
+    /** Aniyomi (onToggleRangeSelection): la pulsación larga marca la novela; si ya había una
+     * referencia, marca todo el rango entre ambas dentro de la página actual. */
+    fun toggleRangeSelection(item: Any) {
+        val key = selectionKeyOf(item) ?: return
+        val current = _selectedNovels.value ?: emptySet()
+        if (key in current) {
+            _selectedNovels.value = current - key
+            return
+        }
+        val anchor = lastSelectionKey
+        if (current.isEmpty() || anchor == null || anchor == key) {
+            lastSelectionKey = key
+            _selectedNovels.value = current + key
+            return
+        }
+        val items = currentPageItems()
+        val start = items.indexOfFirst { selectionKeyOf(it) == anchor }
+        val end = items.indexOfFirst { selectionKeyOf(it) == key }
+        if (start < 0 || end < 0) {
+            lastSelectionKey = key
+            _selectedNovels.value = current + key
+            return
+        }
+        val range = items.subList(min(start, end), max(start, end) + 1)
+            .mapNotNull(::selectionKeyOf)
+            .toSet()
+        lastSelectionKey = key
+        _selectedNovels.value = current + range
+    }
+
+    fun clearSelection() {
+        lastSelectionKey = null
+        _selectedNovels.value = emptySet()
+    }
+
+    private fun currentPageItems(): List<Any> =
+        _pages.value?.getOrNull(currentTab.value ?: 0)?.items ?: emptyList()
+
+    /** Aniyomi (onClickSelectAll): marca todas las novelas de la página abierta. */
+    fun selectAllCurrentPage() {
+        val keys = currentPageItems().mapNotNull(::selectionKeyOf).toSet()
+        _selectedNovels.value = (_selectedNovels.value ?: emptySet()) + keys
+    }
+
+    /** Aniyomi (onClickInvertSelection): invierte la selección dentro de la página abierta. */
+    fun invertCurrentPage() {
+        val pageKeys = currentPageItems().mapNotNull(::selectionKeyOf).toSet()
+        val current = _selectedNovels.value ?: emptySet()
+        _selectedNovels.value =
+            (current - pageKeys) + (pageKeys - current)
+    }
+
+    /** La única novela seleccionada (con su datos reales) o null si hay cero o varias. */
+    fun singleSelectedItem(): Any? {
+        val sel = _selectedNovels.value ?: return null
+        if (sel.size != 1) return null
+        val key = sel.first()
+        val pages = _pages.value ?: return null
+        return pages.asSequence().flatMap { it.items.asSequence() }
+            .firstOrNull { selectionKeyOf(it) == key }
+    }
+
+    /** true si todas las seleccionadas son novelas de las listas (la acción de categorías
+     * no tiene sentido con tarjetas de la pestaña de descargas). */
+    fun selectionIsAllLibraryNovels(): Boolean =
+        _selectedNovels.value?.all { !it.isDownload } == true
+
+    /** Listas que tienen en común todas las novelas seleccionadas, para premarcar el
+     * diálogo de categorías en bloque (Mihon hace lo mismo). */
+    fun selectionCommonCategories(): Set<Int> {
+        val sel = _selectedNovels.value ?: return emptySet()
+        val ids = sel.filter { !it.isDownload }.map { it.id }
+        if (ids.isEmpty()) return emptySet()
+        var common = LibraryListManager.getNovelLists(ids.first())
+        for (id in ids.drop(1)) {
+            common = common intersect LibraryListManager.getNovelLists(id)
+        }
+        return common
+    }
+
+    /** Asigna las listas marcadas a todas las novelas seleccionadas de la biblioteca. */
+    fun setSelectionCategories(states: Set<Int>) {
+        val sel = _selectedNovels.value ?: return
+        for (key in sel.filter { !it.isDownload }) {
+            LibraryListManager.setNovelLists(key.id, states)
+        }
+        clearSelection()
+        loadAllData(false)
+    }
+
+    /** Elimina de la biblioteca las novelas de las listas seleccionadas y borra los datos
+     * de las descargas seleccionadas (cada tipo con su borrado habitual). */
+    fun deleteSelection() {
+        val sel = _selectedNovels.value ?: return
+        val pages = _pages.value ?: emptyList()
+        val items = pages.asSequence().flatMap { it.items.asSequence() }.toSet()
+        for (key in sel) {
+            if (!key.isDownload) {
+                LibraryListManager.removeNovel(key.id)
+            } else {
+                (items.firstOrNull { selectionKeyOf(it) == key } as? DownloadFragment.DownloadDataLoaded)
+                    ?.let { card ->
+                        BookDownloader2.deleteNovel(card.author, card.name, card.apiName)
+                    }
+            }
+        }
+        clearSelection()
+        loadAllData(false)
     }
 
     fun refreshCard(card: DownloadFragment.DownloadDataLoaded) {

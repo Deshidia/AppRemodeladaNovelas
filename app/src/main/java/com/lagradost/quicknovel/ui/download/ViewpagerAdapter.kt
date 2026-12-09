@@ -117,6 +117,28 @@ class ViewpagerAdapter(
             }
         }
     }
+
+    /** Repinta el estado de selección (Aniyomi) de las tarjetas visibles de una página,
+     * p. ej. al alternar una selección o al cambiar de categoría con la selección activa. */
+    fun refreshSelectionOfPage(tab: Int) {
+        val rv = collectionsOfRecyclerView[tab]?.get() ?: return
+        val ad = rv.adapter as? AnyAdapter ?: return
+        val layoutManager = rv.layoutManager as? LinearLayoutManager ?: return
+
+        val firstVisible = layoutManager.findFirstVisibleItemPosition()
+        val lastVisible = layoutManager.findLastVisibleItemPosition()
+
+        if (firstVisible == -1 || lastVisible == -1) return
+
+        val start = (firstVisible - 3).coerceAtLeast(0)
+        val end = (lastVisible + 3).coerceAtMost(ad.itemCount - 1)
+
+        if (end >= start) {
+            rv.post {
+                ad.notifyItemRangeChanged(start, end - start + 1, AnyAdapter.SELECTION_PAYLOAD)
+            }
+        }
+    }
     override fun onBindContent(holder: ViewHolderState<Bundle>, item: Page, position: Int) {
         val binding = holder.view
         if (binding !is ViewpagerPageBinding) return

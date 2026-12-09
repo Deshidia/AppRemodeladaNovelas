@@ -146,6 +146,14 @@
                 android:visibility="gone" />
     </FrameLayout>
 
+    <!-- Carrusel inferior del modo selección (Aniyomi): con una novela seleccionada muestra
+         su mini ficha como parte del carrusel; al haber más, la ficha desaparece. -->
+    <include
+            android:id="@+id/librarySelectBar"
+            layout="@layout/library_selection_bar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content" />
+
     <com.google.android.material.tabs.TabLayout
             android:id="@+id/bookmark_tabs"
             style="@style/Theme.Widget.Tabs"

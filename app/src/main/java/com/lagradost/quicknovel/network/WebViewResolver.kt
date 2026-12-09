@@ -1,6 +1,7 @@
 package com.lagradost.quicknovel.network
 
 import android.annotation.SuppressLint
+import android.content.pm.ApplicationInfo
 import android.webkit.*
 import com.lagradost.quicknovel.mvvm.logError
 import com.lagradost.quicknovel.util.Coroutines.main
@@ -104,9 +105,14 @@ class WebViewResolver(
             return webViewUserAgent ?: context?.let { ctx ->
                 runBlocking {
                     mainWork {
-                        WebView(ctx).settings.userAgentString.also { userAgent ->
-                            webViewUserAgent = userAgent
-                        }
+                        // Un WebView solo libera su memoria nativa (Chromium) con destroy():
+                        // antes este WebView de prueba se quedaba vivo de por vida en el
+                        // proceso, un gasto de decenas de MB que no servía para nada.
+                        val probe = WebView(ctx)
+                        val userAgent = probe.settings.userAgentString
+                        webViewUserAgent = userAgent
+                        probe.destroy()
+                        userAgent
                     }
                 }
             }
@@ -192,8 +198,13 @@ class WebViewResolver(
         }
 
         main {
-            // Useful for debugging
-            WebView.setWebContentsDebuggingEnabled(true)
+            // Useful for debugging, but only in debug builds: with it always on the WebView
+            // keeps a debugging bridge alive that costs memory for nothing in release
+            val isDebuggable = context?.applicationInfo
+                ?.let { it.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 } == true
+            if (isDebuggable) {
+                WebView.setWebContentsDebuggingEnabled(true)
+            }
             try {
                 webView = WebView(
                     context
