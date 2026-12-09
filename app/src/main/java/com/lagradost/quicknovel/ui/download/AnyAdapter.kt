@@ -38,9 +38,15 @@ class AnyAdapter(
     private val downloadViewModel: DownloadViewModel,
 ) : NoStateAdapter<Any>(
     diffCallback = BaseDiffCallback(
+        // IMPORTANTE: la identidad de DiffUtil (itemSame) DEBE ser la misma que la de
+        // getItemId(). Si DiffUtil considera "el mismo" un item cuyo id estable cambia (o dos
+        // items distintos comparten id), RecyclerView no puede conciliar las animaciones de
+        // cambio y lanza "Two different ViewHolders have the same stable ID".
+        // Antes ResultCached se comparaba por .source (la URL): la misma novela con el nombre
+        // cambiado en la web obtenía otro id con la misma source -> id estable que "cambia".
         itemSame = { a, b ->
             if (a is ResultCached && b is ResultCached) {
-                a.source == b.source
+                a.id == b.id
             } else if (a is DownloadFragment.DownloadDataLoaded && b is DownloadFragment.DownloadDataLoaded) {
                 a.id == b.id//if you use .source, when you delete a novel, this crashes
             } else {
@@ -67,6 +73,18 @@ class AnyAdapter(
 
         /** Aniyomi (GRID_SELECTED_COVER_ALPHA): la portada seleccionada se atenúa. */
         const val SELECTED_COVER_ALPHA: Float = 0.76f
+
+        // IDs estables: el id real de la novela va en los 32 bits bajos y el TIPO de item en
+        // los altos. Un ResultCached y un DownloadDataLoaded salen del mismo generateId(), así
+        // que su id Int puede coincidir; sin esta mezcla, si los dos tipos coincidieran en la
+        // misma lista (o entre listas reutilizadas), getItemId devolvería dos holders con el
+        // mismo id estable y RecyclerView lanzaría IllegalStateException.
+        private const val TYPE_RESULT_CACHED: Long = 1L
+        private const val TYPE_DOWNLOAD_DATA_LOADED: Long = 2L
+
+        /** Id del footer / posiciones sin item. Ningún item real puede producirlo (los ids de
+         * item siempre son positivos tras mezclar el tipo), así que nunca colisiona. */
+        private const val NO_ITEM_STABLE_ID: Long = Long.MIN_VALUE
     }
 
     /** Pinta el estado seleccionado de la tarjeta: contorno + distintivo de check (Aniyomi
@@ -87,9 +105,13 @@ class AnyAdapter(
 
     override fun getItemId(position: Int): Long {
         return when (val item = getItemOrNull(position)) {
-            is ResultCached -> item.id.toLong()
-            is DownloadFragment.DownloadDataLoaded -> item.id.toLong()
-            else -> 0L
+            is ResultCached ->
+                (TYPE_RESULT_CACHED shl 32) or (item.id.toLong() and 0xFFFF_FFFFL)
+            is DownloadFragment.DownloadDataLoaded ->
+                (TYPE_DOWNLOAD_DATA_LOADED shl 32) or (item.id.toLong() and 0xFFFF_FFFFL)
+            // footer (o posición fuera de la lista): id único que ningún item puede producir.
+            // Antes se devolvía 0L, que colisionaba con cualquier item real de id 0.
+            else -> NO_ITEM_STABLE_ID
         }
     }
 

@@ -646,9 +646,13 @@ class DownloadViewModel : ViewModel() {
         readList = LibraryListManager.getLists()
         return viewModelScope.launch {
             if (refreshAll) fetchAllData(false)
-            val mapping: HashMap<Int, ArrayList<ResultCached>> = hashMapOf()
+            // listId -> (novelId -> novela). El mapa por novelId garantiza que una novela nunca
+            // aparezca dos veces en la misma página: dos items con el mismo id estable en una
+            // lista es justo lo que provoca el crash
+            // "Two different ViewHolders have the same stable ID".
+            val mapping: HashMap<Int, LinkedHashMap<Int, ResultCached>> = hashMapOf()
             for (read in readList) {
-                mapping[read.id] = arrayListOf()
+                mapping[read.id] = linkedMapOf()
             }
 
             withContext(Dispatchers.IO) {
@@ -662,7 +666,10 @@ class DownloadViewModel : ViewModel() {
                     val cached = getKey<ResultCached>(id) ?: continue
                     // Una novela puede estar en varias listas: aparece en cada una de ellas
                     for (listId in LibraryListManager.getNovelLists(novelId)) {
-                        mapping[listId]?.add(cached)
+                        val bucket = mapping.getOrPut(listId) { linkedMapOf() }
+                        if (!bucket.containsKey(novelId)) {
+                            bucket[novelId] = cached
+                        }
                     }
                 }
             }
@@ -671,7 +678,7 @@ class DownloadViewModel : ViewModel() {
                 getDownloadedCards(),
             )
             for (read in readList) {
-                val items = mapping[read.id] ?: arrayListOf()
+                val items = ArrayList(mapping[read.id]?.values ?: emptyList())
                 pages.add(
                     Page(
                         read.name,

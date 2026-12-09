@@ -22,7 +22,6 @@ import com.lagradost.quicknovel.BaseApplication.Companion.setKey
 import com.lagradost.quicknovel.BookDownloader2Helper
 import com.lagradost.quicknovel.BookDownloader2Helper.IMPORT_SOURCE
 import com.lagradost.quicknovel.BookDownloader2Helper.IMPORT_SOURCE_PDF
-import com.lagradost.quicknovel.CURRENT_TAB
 import com.lagradost.quicknovel.CommonActivity.activity
 import com.lagradost.quicknovel.DOWNLOAD_NORMAL_SORTING_METHOD
 import com.lagradost.quicknovel.DOWNLOAD_SETTINGS
@@ -355,9 +354,12 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
         binding.viewpager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
             override fun onPageSelected(position: Int) {
                 super.onPageSelected(position)
-                val currentTab = getKey(DOWNLOAD_SETTINGS, CURRENT_TAB, null) ?: 1
+                // position es la página realmente seleccionada (swipe incluido). La clave
+                // almacenada (CURRENT_TAB) aún apunta a la pestaña anterior al llegar aquí por
+                // swipe: TabLayoutMediator todavía no sincronizó el tab y switchPage aún no
+                // escribió la clave, así que el spinner de refresh se pintaba en la pestaña equivocada.
                 binding.swipeContainer.isRefreshing =
-                    viewModel.activeRefreshTabs.contains(currentTab)
+                    viewModel.activeRefreshTabs.contains(position)
                 // La selección se mantiene al cambiar de categoría (Aniyomi): repinta las
                 // tarjetas visibles de la página nueva con su estado de selección.
                 (binding.viewpager.adapter as? ViewpagerAdapter)?.refreshSelectionOfPage(position)

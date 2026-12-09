@@ -2800,6 +2800,16 @@ object BookDownloader2 {
         api: APIRepository,
         chapters: Collection<Int>,
     ) {
+        // Fichas con EPUB propio del sitio (raws de FuckNovelpia): la selección de
+        // capítulos no baja capítulos sueltos —serían de la web principal, o sea la
+        // versión TRADUCIDA—, sino el EPUB que ofrece el sitio, igual que la
+        // descarga normal de esa ficha. La conversión a EpubResponse la hace
+        // [downloadWorkThread(StreamResponse, ...)], que es el que lleva el guardia.
+        if (load.epubDownloadLink != null) {
+            downloadWorkThread(load, api)
+            return
+        }
+
         val context = activity ?: return
         val sorted = chapters.filter { it in load.data.indices }.distinct().sorted()
         if (sorted.isEmpty()) return

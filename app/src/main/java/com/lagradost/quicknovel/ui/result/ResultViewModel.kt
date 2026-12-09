@@ -382,6 +382,15 @@ class ResultViewModel : ViewModel() {
         selectedChapters.postValue(BitSet.valueOf(selection.toLongArray()))
     }
 
+    /**
+     * La ficha trae el EPUB propio del sitio (fichas raw de FuckNovelpia): la
+     * descarga es ese EPUB, así que los controles de descarga por capítulos se
+     * ocultan —descargar capítulos sueltos bajaría la versión traducida.
+     * [load] es lateinit: solo se consulta con la ficha ya cargada.
+     */
+    fun hasSiteEpub(): Boolean =
+        hasLoaded && (load as? StreamResponse)?.epubDownloadLink != null
+
     /** Botón de descarga de la barra de selección (app oficial): descarga los seleccionados. */
     fun downloadSelection() {
         if (!hasLoaded) return

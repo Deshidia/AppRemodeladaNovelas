@@ -351,9 +351,13 @@ class NovelUpdatesProvider : MainAPI() {
     override suspend fun load(url: String): LoadResponse {
         lastSeriesUrl = url
 
-        // Sin sesión NovelUpdates no sirve los enlaces de capítulo (desde septiembre de 2023): se pide
-        // iniciar sesión UNA vez, antes de gastar nada en cargar la ficha.
-        if (!isLoggedIn() && !askLogin()) throw ErrorLoadingException(LOGIN_REQUIRED_MESSAGE)
+        // Sin sesión la API de capítulos no entrega enlaces, pero la tabla pública de la ficha sí se
+        // puede leer (es lo que ve cualquier visitante). Se pregunta el login UNA vez antes de gastar
+        // nada en cargar la ficha —es el camino rápido—, pero a quien lo cancela no se le bloquea:
+        // seguirá leyendo vía la tabla, solo que más lento.
+        if (!isLoggedIn() && !askLogin()) {
+            dbg("sin sesión iniciada; los capítulos saldrán de la tabla pública")
+        }
 
         val (document, chaptersRaw) = fetchSeries(url)
         val parsed = parseChapters(document, chaptersRaw)
@@ -364,11 +368,12 @@ class NovelUpdatesProvider : MainAPI() {
 
         if (parsed.chapters.isEmpty()) {
             when {
-                !isLoggedIn() -> throw ErrorLoadingException(LOGIN_REQUIRED_MESSAGE)
-                // Con sesión y la tabla sin filas: serie sin capítulos publicados todavía
+                // Con la tabla sin filas: serie sin capítulos publicados todavía
                 parsed.rowCount == 0 -> Unit
+                // Sin sesión ni la API ni nada entrega enlaces: solo aquí el login es imprescindible
+                !isLoggedIn() -> throw ErrorLoadingException(LOGIN_REQUIRED_MESSAGE)
                 else -> throw ErrorLoadingException(
-                    "Con la sesión iniciada no se encontraron enlaces de capítulo " +
+                    "No se encontraron enlaces de capítulo en la ficha " +
                             "(filas: ${parsed.rowCount ?: "tabla no encontrada"}; muestra: ${parsed.sample ?: "-"})"
                 )
             }
@@ -451,14 +456,31 @@ class NovelUpdatesProvider : MainAPI() {
             dbg("la ficha directa no es la real; se usará el WebView")
             return null
         }
-        val postId = document.selectFirst("input#mypostid")?.attr("value")?.takeIf { it.isNotBlank() }
+        val postId = postIdFrom(document)
         if (postId == null) {
-            dbg("la ficha directa no trae mypostid")
+            dbg("la ficha directa no trae id de serie (mypostid/postid/sid)")
             return null
         }
         val list = postChapters(postId, url) ?: return null
         dbg("ficha + API directas en ${System.currentTimeMillis() - started} ms (${list.length} bytes)")
         return document to list
+    }
+
+    /**
+     * Id de la serie para `nd_getchapters`. `input#mypostid` ya no está en todas las fichas
+     * (desde 2026 desaparece con frecuencia); quedan como alternativas las que usa el plugin de
+     * LNReader: la clase `postid-<id>` del `<body>` y los enlaces con `sid=<id>`.
+     */
+    private fun postIdFrom(document: Document): String? {
+        document.selectFirst("input#mypostid")?.attr("value")?.trim()
+            ?.takeIf { it.isNotBlank() }?.let { return it }
+        document.body()?.attr("class")?.let { classes ->
+            Regex("""\bpostid-(\d+)\b""").find(classes)?.groupValues?.get(1)?.let { return it }
+        }
+        document.selectFirst("a[href*='sid=']")?.attr("href")?.let { href ->
+            Regex("""[?&]sid=(\d+)""").find(href)?.groupValues?.get(1)?.let { return it }
+        }
+        return null
     }
 
     /**
@@ -739,7 +761,7 @@ class NovelUpdatesProvider : MainAPI() {
         const val BROWSER_TIMEOUT_SECONDS = 45L
 
         /** Ficha + todas las páginas de capítulos (una serie larga tiene decenas de páginas) */
-        const val SERIES_TIMEOUT_SECONDS = 100L
+        const val SERIES_TIMEOUT_SECONDS = 150L
 
         /** Resolver /extnu/ (una redirección): no merece esperar más */
         const val EXTNU_TIMEOUT_SECONDS = 40L
@@ -755,7 +777,13 @@ class NovelUpdatesProvider : MainAPI() {
 
         /** Primera línea de la lista de capítulos que entrega el script */
         const val ROWS_HEADER = "#ROWS"
-        const val BROWSER_POLLS = 140 // consultas cada 300 ms (~42 s)
+
+        /**
+         * Consultas cada 300 ms. Con 140 (~42 s) el script dejaba de esperar la página mucho
+         * antes del timeout de la ficha (150 s): un Turnstile lento se rendía sin haber
+         * agotado el margen. ~99 s cubre la ficha entera; los timeouts cortos cortan antes.
+         */
+        const val BROWSER_POLLS = 330
 
         /** WebView desacoplado (sin pantalla): sirve solo para páginas sin desafío */
         const val DETACHED_TIMEOUT_SECONDS = 15L
@@ -833,13 +861,22 @@ class NovelUpdatesProvider : MainAPI() {
                     }
                     return [];
                 }
+                function novelId() {
+                    var el = document.querySelector('input#mypostid');
+                    if (el && el.value) return el.value;
+                    var m = /\bpostid-(\d+)\b/.exec(document.body.className || '');
+                    if (m) return m[1];
+                    var a = document.querySelector('a[href*="sid="]');
+                    if (a) { var s = /[?&]sid=(\d+)/.exec(a.getAttribute('href') || ''); if (s) return s[1]; }
+                    return null;
+                }
                 async function ajaxChapters() {
-                    var idEl = document.querySelector('input#mypostid');
-                    if (!idEl) return null;
+                    var id = novelId();
+                    if (!id) return null;
                     try {
                         var p = new URLSearchParams();
                         p.append('action', 'nd_getchapters');
-                        p.append('mypostid', idEl.value);
+                        p.append('mypostid', id);
                         var r = await fetch('/wp-admin/admin-ajax.php', {
                             method: 'POST', body: p, credentials: 'same-origin',
                             headers: { 'X-Requested-With': 'XMLHttpRequest' }

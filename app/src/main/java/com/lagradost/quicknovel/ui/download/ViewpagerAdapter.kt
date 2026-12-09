@@ -9,6 +9,7 @@ import android.view.ViewGroup
 import androidx.core.view.doOnAttach
 import androidx.fragment.app.Fragment
 import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.SimpleItemAnimator
 import com.lagradost.quicknovel.databinding.ViewpagerPageBinding
 import com.lagradost.quicknovel.ui.BaseAdapter
 import com.lagradost.quicknovel.ui.BaseDiffCallback
@@ -64,7 +65,14 @@ class ViewpagerAdapter(
     override fun onCreateContent(parent: ViewGroup): ViewHolderState<Bundle> {
         return ViewpagerAdapterViewHolderState(
             ViewpagerPageBinding.inflate(LayoutInflater.from(parent.context), parent, false)
-        )
+        ).apply {
+            // Sin esta línea, cada notifyItemRangeChanged crea un par viejo/nuevo para animar el
+            // cambio; la conciliación de esos pares por stable ID es justo la ruta donde
+            // RecyclerView lanza "Two different ViewHolders have the same stable ID" cuando las
+            // notificaciones y la lista viva se desincronizan. Igual que hacía la app original.
+            (binding.pageRecyclerview.itemAnimator as? SimpleItemAnimator)?.supportsChangeAnimations =
+                false
+        }
     }
 
     override fun onUpdateContent(
@@ -97,23 +105,25 @@ class ViewpagerAdapter(
     val collectionsOfRecyclerView = mutableMapOf<Int, WeakReference<AutofitRecyclerView>>()
     fun updateProgressOfPage(tab: Int) {
         val rv = collectionsOfRecyclerView[tab]?.get() ?: return
-        val ad = rv.adapter as? AnyAdapter ?: return
-        val layoutManager = rv.layoutManager as? LinearLayoutManager ?: return
+        // Todo se calcula DENTRO del post: entre que se programa y se ejecuta, la lista puede
+        // haber cambiado (submitList de progreso de descarga, reordenación, búsqueda...). Con
+        // posiciones calculadas antes, el notifyItemRangeChanged apuntaba a items equivocados y
+        // generaba registros de cambio sin pre-layout -> IllegalStateException de stable IDs.
+        rv.post {
+            val ad = rv.adapter as? AnyAdapter ?: return@post
+            val layoutManager = rv.layoutManager as? LinearLayoutManager ?: return@post
 
-        val firstVisible = layoutManager.findFirstVisibleItemPosition()
-        val lastVisible = layoutManager.findLastVisibleItemPosition()
+            val firstVisible = layoutManager.findFirstVisibleItemPosition()
+            val lastVisible = layoutManager.findLastVisibleItemPosition()
 
-        if (firstVisible == -1 || lastVisible == -1) return
+            if (firstVisible == -1 || lastVisible == -1) return@post
 
-        val start =  (firstVisible - 3).coerceAtLeast(0)
+            val start = (firstVisible - 3).coerceAtLeast(0)
 
-        val end =  (lastVisible + 3).coerceAtMost(ad.itemCount - 1)
+            val end = (lastVisible + 3).coerceAtMost(ad.itemCount - 1)
 
-        val count = (end - start) + 1
-
-        if (count > 0) {
-            rv.post {
-                ad.notifyItemRangeChanged(start, count, "new")
+            if (end >= start) {
+                ad.notifyItemRangeChanged(start, end - start + 1, "new")
             }
         }
     }
@@ -122,19 +132,21 @@ class ViewpagerAdapter(
      * p. ej. al alternar una selección o al cambiar de categoría con la selección activa. */
     fun refreshSelectionOfPage(tab: Int) {
         val rv = collectionsOfRecyclerView[tab]?.get() ?: return
-        val ad = rv.adapter as? AnyAdapter ?: return
-        val layoutManager = rv.layoutManager as? LinearLayoutManager ?: return
+        // Igual que updateProgressOfPage: el rango visible y el itemCount se leen al ejecutar
+        // el post, con la lista ya sincronizada, nunca con posiciones capturadas antes.
+        rv.post {
+            val ad = rv.adapter as? AnyAdapter ?: return@post
+            val layoutManager = rv.layoutManager as? LinearLayoutManager ?: return@post
 
-        val firstVisible = layoutManager.findFirstVisibleItemPosition()
-        val lastVisible = layoutManager.findLastVisibleItemPosition()
+            val firstVisible = layoutManager.findFirstVisibleItemPosition()
+            val lastVisible = layoutManager.findLastVisibleItemPosition()
 
-        if (firstVisible == -1 || lastVisible == -1) return
+            if (firstVisible == -1 || lastVisible == -1) return@post
 
-        val start = (firstVisible - 3).coerceAtLeast(0)
-        val end = (lastVisible + 3).coerceAtMost(ad.itemCount - 1)
+            val start = (firstVisible - 3).coerceAtLeast(0)
+            val end = (lastVisible + 3).coerceAtMost(ad.itemCount - 1)
 
-        if (end >= start) {
-            rv.post {
+            if (end >= start) {
                 ad.notifyItemRangeChanged(start, end - start + 1, AnyAdapter.SELECTION_PAYLOAD)
             }
         }
@@ -178,8 +190,20 @@ class ViewpagerAdapter(
                     collectionsOfRecyclerView[position] = WeakReference(binding.pageRecyclerview)
                 }
                 (adapter as? AnyAdapter)?.apply {
-                    footers = if(position == 0) 1 else 0
-                    submitList(item.items)
+                    val newFooters = if(position == 0) 1 else 0
+                    if (footers != newFooters) {
+                        // El ViewPager ha reciclado este RecyclerView y lo reutiliza para otra
+                        // página: cambiar el número de footers altera el itemCount SIN que
+                        // DiffUtil lo sepa. Si no se notifica, RecyclerView lleva posiciones
+                        // desfasadas al conciliar los stable IDs y revienta. Con un reset limpio
+                        // (notifyDataSetChanged) las ops pendientes del differ se consumen sin
+                        // tocar posiciones y todo se re-vincula desde cero.
+                        footers = newFooters
+                        notifyDataSetChanged()
+                        submitIncomparableList(item.items)
+                    } else {
+                        submitList(item.items)
+                    }
                 }
                 // scrollToPosition(0)
             }

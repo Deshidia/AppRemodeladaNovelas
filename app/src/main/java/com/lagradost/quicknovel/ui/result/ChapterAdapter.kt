@@ -89,8 +89,12 @@ class ChapterAdapter(val viewModel: ResultViewModel) :
                     progress?.pendingChapters?.get(index) == true
             val downloaded = viewModel.isChapterDownloaded(item)
 
+            // fichas con EPUB propio del sitio (raws de FuckNovelpia): sin icono de
+            // descarga por capítulo, la descarga de la ficha es el EPUB completo
+            val hasSiteEpub = viewModel.hasSiteEpub()
+
             downloadChapterProgress.isVisible = downloading
-            downloadChapter.isVisible = !downloading
+            downloadChapter.isVisible = !downloading && !hasSiteEpub
             when {
                 downloading -> {}
                 pending -> downloadChapter.setImageResource(R.drawable.not_started)

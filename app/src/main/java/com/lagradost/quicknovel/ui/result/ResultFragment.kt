@@ -526,6 +526,11 @@ class ResultFragment : BaseFragment<FragmentResultBinding>(
                 binding.apply {
                     downloadWarning.isVisible = (repo?.rateLimitTime ?: 0) > 2000
 
+                    // Fichas con EPUB propio del sitio (raws de FuckNovelpia): sin
+                    // descarga por capítulos en la barra de selección; la descarga
+                    // de la ficha es el EPUB del sitio (el raw), no capítulos sueltos
+                    chapterSelectDownload.isVisible = !viewModel.hasSiteEpub()
+
                     res.image?.let { img ->
                         // La imagen ahora se abre al clicar en la portada directamente
                         resultPoster.setOnClickListener {
