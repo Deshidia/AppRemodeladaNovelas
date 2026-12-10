@@ -297,6 +297,17 @@ class APIRepository(val api: MainAPI) {
     }
 
     /**
+     * Obras de un autor dentro del proveedor, con la URL que el propio proveedor puso en
+     * [LoadResponse.authorUrl]. Lista vacía = el autor no tiene (más) obras; error = fallo
+     * de red/bloqueo; el proveedor sin soporte no llega a llamarse (authorUrl es null).
+     */
+    suspend fun searchByAuthor(authorUrl: String): Resource<List<SearchResponse>> {
+        return safeApiCall {
+            api.searchByAuthor(authorUrl) ?: throw ErrorLoadingException("No data")
+        }
+    }
+
+    /**
      * Automatically strips adsbygoogle
      * */
     suspend fun loadHtml(url: String, forceReload: Boolean = false): String? {

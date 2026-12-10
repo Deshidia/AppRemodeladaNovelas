@@ -155,6 +155,8 @@
     <string name="scroll_type">Тип прокрутки</string>
     <string name="no_chapters_found">Главы не найдены</string>
     <string name="error_loading_novel">Ошибка загрузки новеллы</string>
+    <!-- Ficha abierta con los datos de la tarjeta guardada al fallar la carga de la web -->
+    <string name="result_cached_fallback">Не удалось подключиться: показаны сохранённые данные новеллы</string>
     <string name="error_loading_chapter">Ошибка загрузки главы</string>
 
     <string name="text_padding_top">Верхний отступ текста</string>

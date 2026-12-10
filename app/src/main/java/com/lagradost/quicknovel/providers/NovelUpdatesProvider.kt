@@ -344,6 +344,41 @@ class NovelUpdatesProvider : MainAPI() {
         }
     }
 
+    /**
+     * Obras de un autor dentro del proveedor. [authorUrl] es la página del autor que el
+     * propio sitio enlaza en la ficha (`/nauthor/<slug>/`); por seguridad solo se aceptan
+     * URLs del propio dominio. La página de autor lista las series con el mismo bloque
+     * `div.search_main_box_nu` que ranking y finder ([parseSeriesRows]); si el sitio cambiase
+     * ese layout, se recogen como respaldo los enlaces a series del contenido.
+     */
+    override suspend fun searchByAuthor(authorUrl: String): List<SearchResponse>? {
+        val base = URI(mainUrl).host?.removePrefix("www.") ?: return null
+        val host = try {
+            URI(authorUrl).host?.removePrefix("www.")
+        } catch (e: Exception) {
+            null
+        }
+        if (host != base) {
+            dbg("searchByAuthor → URL de autor de otro dominio: $authorUrl")
+            return null
+        }
+
+        dbg("searchByAuthor → $authorUrl")
+        val document = getDocument(authorUrl)
+        parseSeriesRows(document).let { if (it.isNotEmpty()) return it }
+
+        // Respaldo: la página de autor usa otro layout. Cualquier enlace a una serie del
+        // propio sitio vale (la navegación no enlaza a /series/), deduplicado por URL.
+        val seen = mutableSetOf<String>()
+        return document.select("a[href*='/series/']").mapNotNull { a ->
+            val href = a.attr("href").trim().ifBlank { return@mapNotNull null }
+            val url = fixUrl(href)
+            if (!seen.add(url)) return@mapNotNull null
+            val title = a.text().trim().ifBlank { return@mapNotNull null }
+            newSearchResponse(name = title, url = url)
+        }.ifEmpty { null }
+    }
+
     // ---------------------------------------------------------------------------------------------
     // Ficha de la serie
     // ---------------------------------------------------------------------------------------------
@@ -386,9 +421,19 @@ class NovelUpdatesProvider : MainAPI() {
                     ?: document.selectFirst(".wpb_wrapper img")?.attr("src")
                     ?: document.selectFirst("meta[property=og:image]")?.attr("content")
             )
-            author = document.select("#showauthors a, a#authtag")
+            // NovelUpdates enlaza cada autor a SU página (/nauthor/<slug>/), que lista sus
+            // series. Se guarda el nombre (todos, separados por coma) y la página del primer
+            // autor para mostrar sus obras desde la ficha.
+            val authorLinks = document.select("#showauthors a, a#authtag")
+            author = authorLinks
                 .joinToString(", ") { it.text().trim() }
                 .takeIf { it.isNotBlank() }
+            authorUrl = authorLinks.firstOrNull()
+                ?.attr("href")?.trim()?.ifBlank { null }
+                ?.let(::fixUrl)
+            // Nombres alternativos ("Associated Names"): la ficha los muestra debajo de la
+            // línea de autor, ocultos hasta pulsar "Autor:" (ver ResultFragment.setupAuthorLine).
+            alternativeNames = novelUpdatesAssociatedNames(document).ifEmpty { null }
             synopsis = document.selectFirst("#editdescription")?.text()?.trim()
                 ?.takeIf { it.isNotBlank() }
             tags = (document.select("#seriesgenre a") + document.select("#showtags a"))
@@ -946,4 +991,32 @@ class NovelUpdatesProvider : MainAPI() {
         val VOTES_RATING_REGEX = Regex("(\\d+(?:\\.\\d+)?)\\s*/\\s*5")
         val VOTES_COUNT_REGEX = Regex("(\\d[\\d,]*)\\s+votes", RegexOption.IGNORE_CASE)
     }
+}
+
+/**
+ * Nombres alternativos ("Associated Names") del widget de la ficha de NovelUpdates: el
+ * contenido de `#editassociated`, con un nombre por `<br>`. Se recorren los nodos en orden
+ * —el `.text()` del bloque entero juntaría todos los nombres sin separador— cortando en cada
+ * `<br>`, y se recorta y descarta lo que queda vacío. El texto de cada nombre se conserva tal
+ * cual (incluidas las aclaraciones que el sitio pega al nombre, p. ej. "(Web Novel)") y se
+ * deduplica. Sin widget o vacío devuelve lista vacía.
+ */
+internal fun novelUpdatesAssociatedNames(document: Document): List<String> {
+    val body = document.selectFirst("#editassociated") ?: return emptyList()
+    val names = mutableListOf<String>()
+    val current = StringBuilder()
+    fun flush() {
+        val name = current.toString().trim()
+        current.setLength(0)
+        if (name.isNotEmpty()) names.add(name)
+    }
+    for (node in body.childNodes()) {
+        when (node) {
+            is org.jsoup.nodes.TextNode -> current.append(node.text())
+            is org.jsoup.nodes.Element ->
+                if (node.tagName() == "br") flush() else current.append(node.text())
+        }
+    }
+    flush()
+    return names.distinct()
 }

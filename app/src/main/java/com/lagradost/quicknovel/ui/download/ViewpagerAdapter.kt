@@ -58,7 +58,17 @@ class ViewpagerAdapter(
             a.title == b.title
         },
         contentSame = { a, b ->
-            a.items == b.items && a.title == b.title
+            // items == items sólo compara el equals() de la data class: el progreso de lectura
+            // y el total de capítulos que pinta la portada salen de getters calculados, así que
+            // tras leer o tras el refresco automático la página parecía idéntica, no se
+            // reenviaba su lista al AnyAdapter y las tarjetas se quedaban desfasadas. La
+            // comparación por tarjeta (sameCardContent) incluye esos getters.
+            if (a.title != b.title || a.items != b.items) {
+                false
+            } else {
+                a.items.asSequence().zip(b.items.asSequence())
+                    .all { (x, y) -> sameCardContent(x, y) }
+            }
         }
     )) {
 

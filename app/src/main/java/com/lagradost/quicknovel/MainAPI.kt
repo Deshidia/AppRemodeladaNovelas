@@ -119,6 +119,14 @@ abstract class MainAPI {
         filters: Map<String, List<String>>
     ): List<SearchResponse>? = search(query)
 
+    /**
+     * Obras de un autor dentro del proveedor. [authorUrl] es la URL que el propio
+     * proveedor puso en [LoadResponse.authorUrl] (la página/búsqueda de autor de su web);
+     * solo se llama con URLs que el proveedor entregó, nunca construidas desde fuera.
+     * null = el proveedor no sabe listar las obras de un autor.
+     */
+    open suspend fun searchByAuthor(authorUrl: String): List<SearchResponse>? = null
+
     open suspend fun load(url: String): LoadResponse? {
         throw NotImplementedError()
     }
@@ -387,6 +395,21 @@ interface LoadResponse {
      */
     var originalName: String?
     var author: String?
+
+    /**
+     * URL dentro del proveedor con las obras del autor ([author]): la página de autor
+     * o la búsqueda por autor que el propio sitio enlaza en su ficha. Null si la fuente
+     * no da ese enlace; en ese caso la línea de autor de la ficha no es clicable.
+     * Se resuelve con [MainAPI.searchByAuthor].
+     */
+    var authorUrl: String?
+
+    /**
+     * Nombres alternativos de la novela que la propia fuente publica en su ficha (los
+     * "Associated Names" de NovelUpdates). Null o vacío = la fuente no los da; en ese
+     * caso la ficha no muestra nada y "Autor:" no se puede pulsar para enseñarlos.
+     */
+    var alternativeNames: List<String>?
     var posterUrl: String?
 
     //RATING IS FROM 0-1000
@@ -437,6 +460,8 @@ data class StreamResponse(
     val data: List<ChapterData>,
     override val apiName: String,
     override var author: String? = null,
+    override var authorUrl: String? = null,
+    override var alternativeNames: List<String>? = null,
     override var posterUrl: String? = null,
     override var rating: Int? = null,
     override var peopleVoted: Int? = null,
@@ -537,6 +562,8 @@ data class EpubResponse(
     override val url: String,
     override var name: String,
     override var author: String? = null,
+    override var authorUrl: String? = null,
+    override var alternativeNames: List<String>? = null,
     override var posterUrl: String? = null,
     override var rating: Int? = null,
     override var peopleVoted: Int? = null,

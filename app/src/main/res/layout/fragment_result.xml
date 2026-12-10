@@ -436,6 +436,31 @@ However, luck would soon enter his hopeless life. His character, ‘Grid’, wou
 Translator: Rainbow Turtle" />
 
 
+                            <!-- "Autor: X" (cuando la fuente da el autor). El nombre es clicable
+                                 si el proveedor tiene página/búsqueda de autor: abre sus obras. -->
+                            <TextView
+                                android:id="@+id/result_novel_author"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="8dp"
+                                android:textColor="?attr/textColor"
+                                android:textSize="14sp"
+                                android:visibility="gone"
+                                tools:text="Autor: Nombre del autor"
+                                tools:visibility="visible" />
+
+                            <!-- Nombres alternativos (solo fuentes que los dan, por ahora
+                                 NovelUpdates): ocultos hasta pulsar "Autor:" en la línea de arriba. -->
+                            <TextView
+                                android:id="@+id/result_novel_alt_names"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:textColor="?attr/textColor"
+                                android:textSize="13sp"
+                                android:visibility="gone"
+                                tools:text="Nombres alternativos: Nombre A, Nombre B" />
+
                             <com.google.android.material.chip.ChipGroup
                                 android:id="@+id/result_tag"
                                 style="@style/ChipParent"

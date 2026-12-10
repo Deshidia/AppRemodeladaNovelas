@@ -108,6 +108,7 @@ import me.ag2s.epublib.epub.EpubReader
 import me.ag2s.epublib.epub.EpubWriter
 import me.ag2s.epublib.util.zip.AndroidZipFile
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -1266,21 +1267,59 @@ object BookDownloader2 {
         }
     }
 
+    /**
+     * Refresca el total de capítulos de TODAS las novelas de la biblioteca (la unión de todas
+     * las categorías), sin depender de la pestaña que esté abierta. Es el motor del refresco
+     * automático que hace la biblioteca al abrirse: si la web añadió capítulos, las tarjetas
+     * muestran el total nuevo sin que el usuario tenga que deslizar para actualizar.
+     *
+     * Si una novela no se puede cargar (sin conexión, web caída...), [getNewTotalChapters] no
+     * escribe nada y la tarjeta conserva el último total detectado.
+     *
+     * @return cuántas tarjetas cambiaron de total (o de id, si la novela fue renombrada).
+     */
+    suspend fun getNewTotalChaptersForAllLibrary(): Int {
+        val novelIds = HashSet<Int>()
+        for (list in LibraryListManager.getLists()) {
+            novelIds += LibraryListManager.getNovelsInList(list.id)
+        }
+
+        val changed = AtomicInteger(0)
+        coroutineScope {
+            for (novelId in novelIds) {
+                val cached = getKey<ResultCached>(RESULT_BOOKMARK, novelId.toString()) ?: continue
+                launch {
+                    if (getNewTotalChapters(cached)) {
+                        changed.incrementAndGet()
+                    }
+                }
+            }
+        }
+        return changed.get()
+    }
+
 
     private val getNewTotalChaptersSemaphore = Semaphore(5)
-    suspend fun getNewTotalChapters(cached: ResultCached)
-    {
-        getNewTotalChaptersSemaphore.withPermit {
-            try
-            {
-                val api = getApiFromNameOrNull(cached.apiName) ?: return@withPermit
+
+    /**
+     * Comprueba en la web el total de capítulos de [cached] y actualiza su tarjeta.
+     *
+     * SOLO escribe cuando la carga es correcta: con la web inaccesible la tarjeta se queda
+     * como está (el último total detectado), nunca se pone a 0 ni se borra.
+     *
+     * @return true si la tarjeta cambió (total nuevo o id migrado por renombrado).
+     */
+    suspend fun getNewTotalChapters(cached: ResultCached): Boolean {
+        return getNewTotalChaptersSemaphore.withPermit {
+            try {
+                val api = getApiFromNameOrNull(cached.apiName) ?: return@withPermit false
                 val response = api.load(cached.source, true)
 
-                if (response !is com.lagradost.quicknovel.mvvm.Resource.Success) return@withPermit
-                val loaded = response.value as? StreamResponse ?: return@withPermit
+                if (response !is com.lagradost.quicknovel.mvvm.Resource.Success) return@withPermit false
+                val loaded = response.value as? StreamResponse ?: return@withPermit false
 
                 val totalChapters = loaded.data.size
-                if(totalChapters == cached.totalChapters) return@withPermit
+                if(totalChapters == cached.totalChapters) return@withPermit false
 
                 setKey(
                     RESULT_BOOKMARK,
@@ -1299,8 +1338,12 @@ object BookDownloader2 {
                             loaded.name)
                     }
                 }
+                true
             } catch (e: Throwable) {
+                // Sin conexión o web caída: NO se escribe nada y la tarjeta conserva el último
+                // total detectado (false == sin cambio).
                 if (e !is CancellationException) logError(e)
+                false
             }
         }
     }

@@ -2,13 +2,16 @@ package com.lagradost.quicknovel.ui.download
 
 import android.annotation.SuppressLint
 import android.os.Bundle
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.widget.ImageView
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.SearchView
+import androidx.core.view.doOnLayout
 import androidx.core.view.isGone
 import androidx.core.view.isVisible
+import androidx.core.view.updateLayoutParams
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.RecyclerView
@@ -40,6 +43,7 @@ import com.lagradost.quicknovel.ui.LibraryCategoriesDialog
 import com.lagradost.quicknovel.ui.SortingMethodAdapter
 import com.lagradost.quicknovel.ui.UiImage
 import com.lagradost.quicknovel.ui.img
+import com.lagradost.quicknovel.ui.result.NovelMigration
 import com.lagradost.quicknovel.util.ResultCached
 import com.lagradost.quicknovel.util.SettingsHelper.getRating
 import com.lagradost.quicknovel.util.UIHelper.colorFromAttribute
@@ -48,6 +52,7 @@ import com.lagradost.quicknovel.util.UIHelper.fixPaddingStatusbar
 import com.lagradost.quicknovel.util.UIHelper.html
 import com.lagradost.quicknovel.util.UIHelper.setImage
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
     BindingCreator.Inflate(FragmentDownloadsBinding::inflate)
@@ -185,6 +190,10 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
         // sus categorías pudo cambiar mientras el fragmento seguía en memoria (diálogos de
         // categorías, migraciones de id, etc.) y antes la pantalla se quedaba obsoleta.
         viewModel.loadAllData(false)
+        // Comprobar en la web (en silencio y con tope de tiempo) si alguna novela tiene más
+        // capítulos: así el total de las portadas se actualiza solo, sin depender del swipe.
+        // Si la web no está accesible, cada tarjeta conserva el último total detectado.
+        viewModel.refreshChapterTotalsSilently()
     }
 
     override fun onBindingCreated(binding: FragmentDownloadsBinding) {
@@ -412,11 +421,17 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
         bar.librarySelectSelectAll.setOnClickListener {
             viewModel.selectAllCurrentPage()
         }
-        bar.librarySelectInvert.setOnClickListener {
-            viewModel.invertCurrentPage()
-        }
         bar.librarySelectCategories.setOnClickListener {
             showSelectionCategoriesDialog()
+        }
+        bar.librarySelectMarkRead.setOnClickListener {
+            viewModel.markSelectionAsRead(true)
+        }
+        bar.librarySelectMarkUnread.setOnClickListener {
+            viewModel.markSelectionAsRead(false)
+        }
+        bar.librarySelectDownload.setOnClickListener {
+            viewModel.downloadSelection()
         }
         bar.librarySelectDelete.setOnClickListener {
             confirmDeleteSelection()
@@ -433,6 +448,21 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
                 .setMessage(synopsis.html())
                 .setTitle(bar.librarySelectPreviewTitle.text)
                 .show()
+        }
+
+        // Mantener pulsado el título de la ficha: busca esta novela en los demás proveedores
+        // con su título original y permite migrar (la misma entrada que tenía la ventana
+        // emergente antigua). El toque corto sigue abriendo la ficha de la novela.
+        bar.librarySelectPreviewTitle.setOnLongClickListener { titleView ->
+            val act = activity ?: return@setOnLongClickListener false
+            val item = selectionSingleItem ?: return@setOnLongClickListener false
+            val (originalTitle, source) = viewModel.singleSelectionMigration(item)
+                ?: return@setOnLongClickListener false
+            titleView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            if (NovelMigration.searchByOriginalTitle(act, originalTitle, source)) {
+                viewModel.clearSelection()
+            }
+            true
         }
 
         // "Atrás" sólo limpia la selección mientras haya selección; si no, no captura nada.
@@ -483,6 +513,71 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
         // "Establecer categorías" sólo con novelas de las listas (no con descargas)
         bar.librarySelectCategories.isVisible =
             viewModel.selectionIsAllLibraryNovels() && selection.isNotEmpty()
+
+        // "Descargar" sólo si hay alguna novela descargable (los epub/pdf importados no)
+        bar.librarySelectDownload.isVisible = viewModel.selectionHasDownloadable()
+
+        // Aniyomi: repinta las tarjetas visibles con su estado de selección. Alternar una
+        // selección no cambia los datos del item, así que sin esta llamada el contorno y
+        // el check de la tarjeta no aparecerían hasta que se reciclara. Las tarjetas de
+        // las demás páginas se repintan al cambiar de pestaña (onPageSelected) o al
+        // reenlazarse.
+        binding?.viewpager?.let { pager ->
+            (pager.adapter as? ViewpagerAdapter)?.refreshSelectionOfPage(pager.currentItem)
+        }
+
+        // Reparte la fila de acciones por todo el ancho si todos los botones caben (tamaño
+        // de la barra antigua) o la deja desplazable si no; las visibles pueden haber
+        // cambiado justo arriba.
+        updateSelectionActionWidths(bar)
+    }
+
+    /** Aniyomi (ActionToolbar): reparte los botones de la fila de acciones por todo el
+     * ancho cuando todos caben (el mismo reparto de la barra antigua) y, si no caben,
+     * deja cada botón a su tamaño fijo de 48dp para que la fila se desplace como un
+     * carrusel. Se recalcula al cambiar la selección porque puede aparecer o desaparecer
+     * algún botón ("Categorías" o "Descargar"). */
+    private fun updateSelectionActionWidths(bar: LibrarySelectionBarBinding) {
+        val scroll = bar.librarySelectActionsScroll
+        val buttons = listOf(
+            bar.librarySelectClose,
+            bar.librarySelectSelectAll,
+            bar.librarySelectCategories,
+            bar.librarySelectMarkRead,
+            bar.librarySelectMarkUnread,
+            bar.librarySelectDownload,
+            bar.librarySelectDelete,
+        )
+
+        fun apply() {
+            val visible = buttons.filter { it.isVisible }
+            if (visible.isEmpty()) return
+            // Ancho natural de cada botón: los 48dp del layout
+            val natural = (48 * resources.displayMetrics.density).roundToInt()
+            val viewport = scroll.width
+            val fits = viewport > 0 && natural * visible.size <= viewport
+            if (fits) {
+                // Todos caben: reparto uniforme por todo el ancho (los pocos píxeles
+                // sobrantes van al último botón, para que no sobre ni falte nada)
+                val base = viewport / visible.size
+                val remainder = viewport - base * visible.size
+                visible.forEachIndexed { index, button ->
+                    val newWidth = if (index == visible.lastIndex) base + remainder else base
+                    if (button.layoutParams.width != newWidth) {
+                        button.updateLayoutParams { width = newWidth }
+                    }
+                }
+            } else {
+                // No caben: tamaño fijo de 48dp y la fila se desplaza horizontalmente
+                for (button in buttons) {
+                    if (button.layoutParams.width != natural) {
+                        button.updateLayoutParams { width = natural }
+                    }
+                }
+            }
+        }
+
+        if (scroll.width > 0) apply() else scroll.doOnLayout { apply() }
     }
 
     /** Rellena la mini ficha del carrusel con los datos guardados de la novela seleccionada

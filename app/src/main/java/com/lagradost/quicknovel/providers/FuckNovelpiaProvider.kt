@@ -370,15 +370,33 @@ class FuckNovelpiaProvider : MainAPI() {
      * Valor de una fila de `dl.info-dl` (ficha actual): `<dt>Etiqueta</dt><dd>valor</dd>`.
      * Devuelve null si la fila no existe o su valor es el guion "—" que el sitio usa para vacío.
      */
-    private fun infoDlValue(document: Document, label: String): String? {
+    private fun infoDlValue(document: Document, label: String): String? =
+        infoDlValueElement(document, label)?.text()?.trim()?.ifBlank { null }
+
+    /**
+     * Igual que [infoDlValue] pero devolviendo el `<dd>` completo, para cuando su contenido
+     * importa además del texto (p. ej. el autor va como `<a href="/search.php?author=...">`).
+     */
+    private fun infoDlValueElement(document: Document, label: String): org.jsoup.nodes.Element? {
         for (dt in document.select(".info-dl dt")) {
             if (dt.text().trim().equals(label, ignoreCase = true)) {
-                val value = dt.nextElementSibling()?.text()?.trim()
-                if (!value.isNullOrBlank() && value != "—") return value
+                val dd = dt.nextElementSibling() ?: continue
+                val value = dd.text().trim()
+                if (value.isNotBlank() && value != "—") return dd
             }
         }
         return null
     }
+
+    /**
+     * URL de búsqueda por autor dentro del proveedor a partir del nombre: la búsqueda de
+     * search.php es por coincidencia parcial (medido: `author=Daoist` devuelve novelas de
+     * autores Grand_Void_Daoist, DaoistEnigma...), así que vale tanto para el nombre exacto
+     * como para el texto plano de fichas antiguas. Se usa solo como respaldo cuando la ficha
+     * no trae el enlace del autor.
+     */
+    private fun authorSearchUrl(author: String): String =
+        "$mainUrl/search.php?author=${Uri.encode(author.trim())}"
 
     /**
      * Portada del sitio (formato `div.card` antiguo; hoy solo quedaría si el sitio recuperase
@@ -652,6 +670,24 @@ class FuckNovelpiaProvider : MainAPI() {
     }
 
     /**
+     * Obras de un autor dentro del proveedor. [authorUrl] es la búsqueda de autor que el
+     * propio sitio enlaza en la ficha (`search.php?author=...`); por seguridad solo se
+     * aceptan URLs de ese formulario (con la query sin importa el valor). Sin filtro de
+     * calidad a propósito, igual que el listado: el badge se quita en [parseSearchCards].
+     */
+    override suspend fun searchByAuthor(authorUrl: String): List<SearchResponse>? {
+        if (!authorUrl.startsWith("$mainUrl/search.php") ||
+            !authorUrl.contains("author=")
+        ) {
+            logE("searchByAuthor → URL de autor no válida: $authorUrl")
+            return null
+        }
+        logD("searchByAuthor → $authorUrl")
+        val document = getDocument(authorUrl, listingCache)
+        return parseSearchCards(document)
+    }
+
+    /**
      * Lista de capítulos de una ficha de la web principal (`#chapter-list li`, con
      * fallback a enlaces directos a chapter.php). La comparten la ficha normal y la
      * ficha raw (que lee los capítulos de su novela equivalente en la web principal).
@@ -742,10 +778,18 @@ class FuckNovelpiaProvider : MainAPI() {
 
         // La ficha actual mete los datos en dl.info-dl (fila "Author"); los selectores
         // antiguos se quedan como respaldo por si el sitio retrocede.
-        val author = infoDlValue(document, "Author")
+        val authorDd = infoDlValueElement(document, "Author")
+        val author = authorDd?.text()?.trim()?.ifBlank { null }
             ?: document.selectFirst(".info-list li")?.text()
                 ?.replace(Regex("(?i)^author:\\s*"), "")?.trim()?.ifBlank { null }
             ?: document.selectFirst(".author, [rel='author']")?.text()?.trim()?.ifBlank { null }
+
+        // El sitio enlaza el autor a SU búsqueda por autor
+        // (<dd><a href="/search.php?author=...">Nombre</a></dd>): esa URL exacta es la que
+        // lista sus obras; sin enlace se construye la búsqueda a partir del nombre.
+        val authorUrl = authorDd?.selectFirst("a[href]")?.attr("href")
+            ?.trim()?.ifBlank { null }?.let(::fixUrl)
+            ?: author?.let(::authorSearchUrl)
 
         // Géneros como a.tag-genre (ficha actual); selectores antiguos de respaldo.
         val genres = document.select("a.tag-genre, .genre-pill, a[href*='genres'], a[href*='tags[']")
@@ -773,6 +817,7 @@ class FuckNovelpiaProvider : MainAPI() {
             apiName = name,
             posterUrl = poster,
             author = author,
+            authorUrl = authorUrl,
             synopsis = synopsis,
             tags = genres.ifEmpty { null },
             status = status,
@@ -834,6 +879,18 @@ class FuckNovelpiaProvider : MainAPI() {
             .filter { it.isNotBlank() }
             .distinct()
 
+        // La ficha raw lista "Author:" en ul.info-list (<li><strong>Author:</strong> Nombre</li>);
+        // a veces va vacío. La web de raws no tiene búsqueda por autor, así que el enlace apunta
+        // a la búsqueda del mismo proveedor en la web principal ([authorSearchUrl]).
+        val author = document.select(".info-list li").firstOrNull { li ->
+            li.selectFirst("strong")?.text()?.trim()
+                ?.equals("Author", ignoreCase = true) == true ||
+                li.text().trim().startsWith("Author:", ignoreCase = true)
+        }?.let { li ->
+            li.text().trim().replace(Regex("(?i)^author:\\s*"), "").trim().ifBlank { null }
+        }
+        val authorUrl = author?.let(::authorSearchUrl)
+
         val epubLink = DownloadLink(
             url = downloadUrl,
             name = title,
@@ -869,6 +926,8 @@ class FuckNovelpiaProvider : MainAPI() {
                     data = chapters,
                 ) {
                     this.posterUrl = poster
+                    this.author = author
+                    this.authorUrl = authorUrl
                     this.synopsis = synopsis
                     this.tags = genres.ifEmpty { null }
                     this.status = status
@@ -884,6 +943,8 @@ class FuckNovelpiaProvider : MainAPI() {
             links = listOf(epubLink),
         ) {
             this.posterUrl = poster
+            this.author = author
+            this.authorUrl = authorUrl
             this.synopsis = synopsis
             this.tags = genres.ifEmpty { null }
             this.status = status

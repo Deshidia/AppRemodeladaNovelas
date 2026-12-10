@@ -13,6 +13,14 @@
     <string name="tags">Etiquetas</string>
     <string name="views">Vistas</string>
     <string name="no_author">Autor desconocido</string>
+    <!-- Línea de autor encima de los tags; el nombre abre las obras del autor dentro del proveedor -->
+    <string name="author_prefix">Autor:</string>
+    <!-- Nombres alternativos debajo de la línea de autor; ocultos hasta pulsar "Autor:" -->
+    <string name="alternative_names_prefix">Nombres alternativos: %1$s</string>
+    <string name="author_works_loading">Cargando obras de %1$s…</string>
+    <string name="author_works_title">Obras de %1$s</string>
+    <string name="author_works_empty">Sin obras de %1$s</string>
+    <string name="author_works_error">No se pudieron cargar las obras del autor</string>
     <!-- Filtro de la biblioteca por proveedor ("Proveedor: X"): lo rellena la pulsación larga
          sobre el proveedor mostrado en la ficha de la novela, y se quita borrando el texto
          de "Buscar mis novelas…" -->
@@ -272,6 +280,8 @@
     <string name="loading_format" formatted="true">Cargando %s…</string>
     <string name="reload_error">Error de conexión.</string>
     <string name="error_loading_novel">Error al cargar la novela</string>
+    <!-- Ficha abierta con los datos de la tarjeta guardada al fallar la carga de la web -->
+    <string name="result_cached_fallback">No se pudo conectar: se muestran los datos guardados de esta novela</string>
     <string name="error_loading_chapter">Error al cargar el capítulo</string>
     <string name="no_chapters">Sin capítulos</string>
     <string name="no_more_chapters">No hay más capítulos</string>
@@ -347,8 +357,13 @@
     <!-- Modo selección de la biblioteca (Aniyomi): la pulsación larga selecciona y el
          carrusel inferior muestra la ficha sólo con una novela; al haber más, desaparece -->
     <string name="library_select_all">Seleccionar todo</string>
-    <string name="library_select_invert">Invertir selección</string>
     <string name="library_set_categories">Establecer categorías</string>
+    <string name="library_select_mark_read">Marcar como leídas</string>
+    <string name="library_select_mark_unread">Marcar como no leídas</string>
+    <string name="library_select_download">Descargar</string>
+    <string name="library_selection_marked_read">Novelas marcadas como leídas</string>
+    <string name="library_selection_marked_unread">Novelas marcadas como no leídas</string>
+    <string name="library_selection_download_queued">Descargando las novelas seleccionadas</string>
     <string name="library_selection_delete_confirm" formatted="true">¿Eliminar %d novelas?</string>
 
     <!-- Pestaña Sustituir -->

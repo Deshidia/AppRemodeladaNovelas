@@ -10,6 +10,7 @@ import androidx.lifecycle.viewModelScope
 import com.lagradost.quicknovel.APIRepository
 import com.lagradost.quicknovel.BaseApplication.Companion.context
 import com.lagradost.quicknovel.BaseApplication.Companion.getKey
+import com.lagradost.quicknovel.BaseApplication.Companion.getKeys
 import com.lagradost.quicknovel.BaseApplication.Companion.removeKey
 import com.lagradost.quicknovel.BaseApplication.Companion.setKey
 import com.lagradost.quicknovel.BookDownloader2
@@ -37,6 +38,7 @@ import com.lagradost.quicknovel.RESULT_CHAPTER_SORT
 import com.lagradost.quicknovel.StreamResponse
 import com.lagradost.quicknovel.UserReview
 import com.lagradost.quicknovel.mvvm.Resource
+import com.lagradost.quicknovel.fixUrl
 import com.lagradost.quicknovel.mvvm.launchSafe
 import com.lagradost.quicknovel.ui.download.DownloadFragment
 import com.lagradost.quicknovel.ui.download.REVERSE_CHAPTER_SORT
@@ -317,6 +319,20 @@ class ResultViewModel : ViewModel() {
     /** Total de capítulos de la novela (para el contador "N/M" de la app oficial). */
     fun totalChapterCount(): Int =
         if (hasLoaded) (load as? StreamResponse)?.data?.size ?: 0 else 0
+
+    /**
+     * Último total de capítulos detectado para esta novela según su tarjeta guardada
+     * (biblioteca o historial). Es lo que se muestra cuando la lista de capítulos no está
+     * cargada (ficha desde tarjeta o fallback offline): nunca un 0 engañoso. Null si no hay
+     * tarjeta guardada o el total guardado no es válido.
+     */
+    fun storedTotalChapterCount(): Int? {
+        if (!hasLoaded) return null
+        val key = loadId.toString()
+        val bookmark = getKey<ResultCached>(RESULT_BOOKMARK, key)?.totalChapters ?: 0
+        val history = getKey<ResultCached>(HISTORY_FOLDER, key)?.totalChapters ?: 0
+        return maxOf(bookmark, history).takeIf { it > 0 }
+    }
 
     /** Estado de descarga actual de esta novela (iconos por capítulo de la app oficial). */
     fun currentDownloadProgress(): DownloadProgressState? =
@@ -855,7 +871,12 @@ class ResultViewModel : ViewModel() {
         if (!isGetLoaded && getKey<ResultCached>(RESULT_BOOKMARK, loadId.toString()) != null) {
             return
         }
-        val totalChapters = (load as? StreamResponse)?.data?.size ?: 1
+        // El total nuevo nunca BAJA del que ya tenía la tarjeta: en fichas desde tarjeta o
+        // fallback offline la lista de capítulos llega vacía y, sin esta protección, se
+        // machacaba el total detectado con 0 y la portada mostraba "0/0" hasta un refresco.
+        val freshTotal = (load as? StreamResponse)?.data?.size
+        val storedTotal = getKey<ResultCached>(RESULT_BOOKMARK, loadId.toString())?.totalChapters
+        val totalChapters = maxOf(freshTotal ?: 1, storedTotal ?: 0)
         setKey(
             RESULT_BOOKMARK, loadId.toString(), ResultCached(
                 loadUrl,
@@ -1153,6 +1174,57 @@ class ResultViewModel : ViewModel() {
         }
     }
 
+    /**
+     * Busca la tarjeta guardada de esta novela (biblioteca o historial) por proveedor y URL,
+     * para el fallback offline de [initState]. Null si no hay tarjeta guardada.
+     */
+    private fun cachedCardForFallback(apiName: String, url: String): ResultCached? {
+        if (url.isBlank()) return null
+        val candidates = buildSet {
+            add(url)
+            // la tarjeta guarda la URL ya "fixed" por el proveedor: se acepta también esa forma
+            repo?.api?.let { api -> add(api.fixUrl(url)) }
+        }
+        for (folder in listOf(RESULT_BOOKMARK, HISTORY_FOLDER)) {
+            for (key in getKeys(folder).orEmpty()) {
+                val card = getKey<ResultCached>(key) ?: continue
+                if (card.apiName == apiName && card.source in candidates) {
+                    return card
+                }
+            }
+        }
+        return null
+    }
+
+    /**
+     * Igual que initState(card) pero con [loadMutex] ya tomado (se llama desde el fallback
+     * offline de initState(url)): muestra la ficha con los datos de la tarjeta guardada.
+     */
+    private fun initStateFromCardLocked(card: ResultCached) {
+        this@ResultViewModel.apiName = card.apiName
+        repo = Apis.getApiFromNameOrNull(card.apiName)
+        loadUrl = card.source
+
+        val data = StreamResponse(
+            url = card.source,
+            name = card.name,
+            data = listOf(),
+            author = card.author,
+            posterUrl = card.poster,
+            rating = card.rating,
+            synopsis = card.synopsis,
+            tags = card.tags,
+            apiName = card.apiName
+        )
+        data.originalName = card.originalName
+
+        load = data
+        // datos cacheados: sin historial ni reescrituras de tarjeta desde esta ficha
+        isGetLoaded = false
+        loadResponse.postValue(Resource.Success(data))
+        setState(card.id)
+    }
+
     fun initState(apiName: String, url: String) = viewModelScope.launch {
         isGetLoaded = true
         loadResponse.postValue(Resource.Loading(url))
@@ -1166,7 +1238,7 @@ class ResultViewModel : ViewModel() {
         // La traducción de los nombres de capítulo (miles de textos) sigue en segundo plano: la
         // ficha se muestra en cuanto están el título, la sinopsis y las etiquetas.
         val data = repo?.load(url, awaitChapterTranslation = false)
-        loadMutex.withLock {
+        val fellBackToCachedCard = loadMutex.withLock {
             when (data) {
                 is Resource.Success -> {
                     val res = data.value
@@ -1181,11 +1253,28 @@ class ResultViewModel : ViewModel() {
                     // la categoría elegida o la novela quedaba duplicada.
                     BookDownloader2.migrateLibraryEntryIfRenamed(apiName, url, res.url, tid, res.name)
                     setState(tid)
+                    loadResponse.postValue(data)
+                    false
                 }
 
-                else -> {}
+                else -> {
+                    // La web no se pudo cargar (sin conexión, web caída...): si esta novela ya
+                    // tiene tarjeta guardada se muestra con esos datos (el último estado
+                    // detectado) en vez de una pantalla de error vacía. Si tampoco hay tarjeta,
+                    // se mantiene el fallo para que el usuario pueda reintentar.
+                    val card = cachedCardForFallback(apiName, url)
+                    if (card != null) {
+                        initStateFromCardLocked(card)
+                    } else {
+                        loadResponse.postValue(data)
+                    }
+                    card != null
+                }
             }
-            loadResponse.postValue(data)
+        }
+
+        if (fellBackToCachedCard) {
+            showToast(R.string.result_cached_fallback)
         }
 
         // Cuando acaben de traducirse los capítulos, se refresca lo que ya se está mostrando.

@@ -22,6 +22,14 @@
     <string name="synopsis">Synopsis</string>
     <string name="no_data">No Data</string>
     <string name="no_author">Author not found</string>
+    <!-- Author line above the novel tags; the name opens the author\'s works within the provider -->
+    <string name="author_prefix">Author:</string>
+    <!-- Alternative names shown below the author line; hidden until "Author:" is tapped -->
+    <string name="alternative_names_prefix">Alternative names: %1$s</string>
+    <string name="author_works_loading">Loading works of %1$s…</string>
+    <string name="author_works_title">Works of %1$s</string>
+    <string name="author_works_empty">No works found for %1$s</string>
+    <string name="author_works_error">Could not load the author\'s works</string>
     <!-- Provider filter of the library ("Provider: X"): filled by long-pressing the provider
          shown in the novel page, removed by deleting the text from "Search my novels…" -->
     <string name="provider_filter_prefix">Provider:</string>
@@ -185,6 +193,8 @@
     <string name="scroll_type">Scroll Type</string>
     <string name="no_chapters_found">No chapters found</string>
     <string name="error_loading_novel">Error loading novel</string>
+    <!-- Ficha abierta con los datos de la tarjeta guardada al fallar la carga de la web -->
+    <string name="result_cached_fallback">Could not connect: showing the saved data of this novel</string>
     <string name="error_loading_chapter">Error loading chapter</string>
 
     <string name="text_padding_top">Text Top Margin</string>
@@ -382,8 +392,13 @@
     <!-- Library selection mode (Aniyomi): long-press selects, bottom carousel shows the
          single selected novel\'s card and hides it when several are selected -->
     <string name="library_select_all">Select all</string>
-    <string name="library_select_invert">Invert selection</string>
     <string name="library_set_categories">Set categories</string>
+    <string name="library_select_mark_read">Mark as read</string>
+    <string name="library_select_mark_unread">Mark as unread</string>
+    <string name="library_select_download">Download</string>
+    <string name="library_selection_marked_read">Novels marked as read</string>
+    <string name="library_selection_marked_unread">Novels marked as unread</string>
+    <string name="library_selection_download_queued">Downloading selected novels</string>
     <string name="library_selection_delete_confirm" formatted="true">Delete %d novels?</string>
 
     <!-- Replace tab -->

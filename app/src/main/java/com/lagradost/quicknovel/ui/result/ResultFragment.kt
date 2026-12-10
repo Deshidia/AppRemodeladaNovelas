@@ -6,11 +6,17 @@ import android.content.DialogInterface
 import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
+import android.text.SpannableString
+import android.text.Spanned
 import android.text.TextUtils
+import android.text.TextPaint
+import android.text.method.LinkMovementMethod
+import android.text.style.ClickableSpan
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.animation.DecelerateInterpolator
 import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.SearchView
 import androidx.coordinatorlayout.widget.CoordinatorLayout
@@ -27,6 +33,7 @@ import com.google.android.material.tabs.TabLayout
 import com.lagradost.quicknovel.CommonActivity
 import com.lagradost.quicknovel.CommonActivity.showToast
 import com.lagradost.quicknovel.DownloadState
+import com.lagradost.quicknovel.HomePageList
 import com.lagradost.quicknovel.LoadResponse
 import com.lagradost.quicknovel.MainActivity
 import com.lagradost.quicknovel.MainActivity.Companion.navigate
@@ -38,6 +45,7 @@ import com.lagradost.quicknovel.databinding.ResultReplaceItemBinding
 import com.lagradost.quicknovel.databinding.FragmentResultBinding
 import com.lagradost.quicknovel.mvvm.Resource
 import com.lagradost.quicknovel.mvvm.debugException
+import com.lagradost.quicknovel.mvvm.logError
 import com.lagradost.quicknovel.mvvm.observe
 import com.lagradost.quicknovel.mvvm.observeNullable
 import com.lagradost.quicknovel.ui.BaseFragment
@@ -46,6 +54,8 @@ import com.lagradost.quicknovel.ui.LibraryListManager
 import com.lagradost.quicknovel.ui.download.DownloadFragment
 import com.lagradost.quicknovel.ui.mainpage.MainAdapter
 import com.lagradost.quicknovel.ui.mainpage.MainPageFragment
+import com.lagradost.quicknovel.ui.search.SearchFragment
+import com.lagradost.quicknovel.ui.search.SearchViewModel
 import com.lagradost.quicknovel.ui.setRecycledViewPool
 import com.lagradost.quicknovel.util.Coroutines.ioSafe
 import com.lagradost.quicknovel.util.DownloadTranslation
@@ -74,6 +84,9 @@ class ResultFragment : BaseFragment<FragmentResultBinding>(
     BindingCreator.Inflate(FragmentResultBinding::inflate)
 ) {
     private val viewModel: ResultViewModel by viewModels()
+
+    /** ViewModel de búsqueda: solo para abrir las obras del autor (ver [openAuthorWorks]). */
+    private val searchViewModel: SearchViewModel by viewModels()
 
     /** app oficial: con capítulos seleccionados, "atrás" limpia la selección. */
     private var chapterSelectionBackCallback: OnBackPressedCallback? = null
@@ -166,6 +179,155 @@ class ResultFragment : BaseFragment<FragmentResultBinding>(
             )
         }
         activity?.navigate(R.id.navigation_download, args, MainActivity.navOptions)
+    }
+
+    /**
+     * Línea "Autor: X" encima de los tags de la ficha, cuando la fuente da el autor.
+     * El nombre es clicable si el proveedor enlaza a su página/búsqueda de autor
+     * ([LoadResponse.authorUrl]); sin enlace queda como texto informativo.
+     *
+     * Si la fuente publica nombres alternativos ([LoadResponse.alternativeNames], por
+     * ahora NovelUpdates), se colocan justo debajo de esta línea, ocultos: pulsar
+     * "Autor:" los enseña y pulsar otra vez los vuelve a ocultar. "Autor:" sigue
+     * pareciendo texto plano: el span no cambia su dibujo y el highlight es transparente.
+     */
+    private fun setupAuthorLine(binding: FragmentResultBinding, res: LoadResponse) {
+        val authorView = binding.resultNovelAuthor
+        val altView = binding.resultNovelAltNames
+        val authorName = res.author?.trim()?.takeIf { it.isNotBlank() }
+        val altNames = res.alternativeNames.orEmpty()
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+        if (authorName == null) {
+            authorView.isVisible = false
+            authorView.text = null
+            authorView.movementMethod = null
+            altView.isVisible = false
+            altView.text = null
+            return
+        }
+
+        val prefix = getString(R.string.author_prefix)
+        val text = "$prefix $authorName"
+        authorView.isVisible = true
+
+        // Los nombres alternativos se preparan ocultos; sin nombres no hay nada que
+        // abrir y "Autor:" vuelve a ser solo la etiqueta de siempre.
+        if (altNames.isEmpty()) {
+            altView.isVisible = false
+            altView.text = null
+        } else {
+            altView.text = getString(
+                R.string.alternative_names_prefix,
+                altNames.joinToString(", ")
+            )
+            altView.isVisible = false
+        }
+
+        val authorUrl = res.authorUrl?.takeIf { it.isNotBlank() }
+        if (authorUrl == null && altNames.isEmpty()) {
+            authorView.text = text
+            authorView.movementMethod = null
+            authorView.highlightColor = Color.TRANSPARENT
+            return
+        }
+
+        val spannable = SpannableString(text)
+        if (altNames.isNotEmpty()) {
+            // "Autor:" enseña/vuelve a ocultar los nombres alternativos SIN cambiar su
+            // aspecto: updateDrawState vacío (ni color ni subrayado) y highlight
+            // transparente, así que sigue pareciendo el texto plano de siempre.
+            spannable.setSpan(
+                object : ClickableSpan() {
+                    override fun onClick(widget: View) {
+                        altView.isVisible = !altView.isVisible
+                    }
+
+                    override fun updateDrawState(ds: TextPaint) {
+                        // sin cambios a propósito: "Autor:" debe seguir pareciendo texto plano
+                    }
+                },
+                0,
+                prefix.length,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        }
+        if (authorUrl != null) {
+            // el mismo color de acento que la línea de proveedor/result_author (?attr/colorAccent);
+            // el attr es de appcompat, no del R de la app
+            val accent = authorView.context
+                .colorFromAttribute(androidx.appcompat.R.attr.colorAccent)
+            spannable.setSpan(
+                object : ClickableSpan() {
+                    override fun onClick(widget: View) {
+                        openAuthorWorks(res)
+                    }
+
+                    override fun updateDrawState(ds: TextPaint) {
+                        ds.color = accent
+                        ds.isUnderlineText = false
+                    }
+                },
+                // solo el nombre es clicable: "Autor: " queda como etiqueta
+                prefix.length + 1,
+                text.length,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        }
+        authorView.text = spannable
+        authorView.movementMethod = LinkMovementMethod.getInstance()
+        authorView.highlightColor = Color.TRANSPARENT
+    }
+
+    /**
+     * Obras del autor de esta novela dentro del propio proveedor: carga la página de autor
+     * que el proveedor enlazó ([LoadResponse.authorUrl]) y muestra las novelas en la misma
+     * hoja inferior de la búsqueda avanzada; tocar una abre su ficha normal.
+     */
+    private fun openAuthorWorks(res: LoadResponse) {
+        val authorUrl = res.authorUrl?.takeIf { it.isNotBlank() } ?: return
+        val repo = this.repo ?: return
+        val authorName = res.author?.trim().orEmpty()
+        val act = activity ?: return
+
+        val loading = AlertDialog.Builder(act, R.style.AlertDialogCustom)
+            .setView(R.layout.single_loading)
+            .create()
+        loading.findViewById<TextView>(R.id.text)?.text =
+            getString(R.string.author_works_loading, authorName)
+        loading.show()
+
+        ioSafe {
+            val result = repo.searchByAuthor(authorUrl)
+            act.runOnUiThread {
+                // la ficha pudo cerrarse mientras se cargaba: nada que enseñar
+                if (act.isFinishing || act.isDestroyed) return@runOnUiThread
+                try {
+                    if (loading.isShowing) loading.dismiss()
+                } catch (t: Throwable) {
+                    logError(t)
+                }
+                when (result) {
+                    is Resource.Success -> {
+                        if (result.value.isEmpty()) {
+                            showToast(getString(R.string.author_works_empty, authorName))
+                        } else {
+                            SearchFragment.loadHomepageList(
+                                searchViewModel,
+                                HomePageList(
+                                    getString(R.string.author_works_title, authorName),
+                                    result.value
+                                )
+                            )
+                        }
+                    }
+
+                    is Resource.Failure -> showToast(getString(R.string.author_works_error))
+                    else -> Unit
+                }
+            }
+        }
     }
 
     /** Índice de la sustitución que se está editando (null = se está creando una nueva). */
@@ -694,6 +856,11 @@ class ResultFragment : BaseFragment<FragmentResultBinding>(
                             }
                         }
                     }
+
+                    // "Autor: X" encima de los tags; el nombre abre las obras del autor
+                    // en el propio proveedor cuando éste enlaza a su página de autor
+                    setupAuthorLine(binding, res)
+
                     res.synopsis?.let { synopsis ->
                         val syno = if (synopsis.length > MAX_SYNO_LENGH) {
                             synopsis.substring(0, MAX_SYNO_LENGH) + "..."
@@ -714,16 +881,26 @@ class ResultFragment : BaseFragment<FragmentResultBinding>(
 
                     if (res is StreamResponse) {
                         resultChaptersInfoHolder.isVisible = true
-                        resultChapters.text = res.data.size.toString()
+                        // Con la lista de capítulos vacía (ficha desde tarjeta o fallback offline)
+                        // se muestra el último total detectado en la tarjeta guardada, no un 0
+                        // engañoso: si la web no carga, el total se queda en el último valor.
+                        val cachedTotal = viewModel.storedTotalChapterCount() ?: 0
+                        val shownTotal = maxOf(res.data.size, cachedTotal)
+                        resultChapters.text = shownTotal.toString()
                         resultChaptersInfo.text =
-                            if (res.data.size == 1) getString(R.string.chapter) else getString(R.string.chapters)
+                            if (shownTotal == 1) getString(R.string.chapter) else getString(R.string.chapters)
                         resultQuickstream.isVisible = true
                         resultTotalChapters.isVisible = true
                         if (res.data.isNotEmpty()) {
                             resultTotalChapters.text =
                                 getString(R.string.latest_format).format(res.data.last().name)
-                        } else {
+                        } else if (cachedTotal <= 0) {
                             resultTotalChapters.text = getString(R.string.no_chapters)
+                        } else {
+                            // hay total guardado pero no se pudo cargar la lista: el nombre del
+                            // último capítulo se desconoce, así que se oculta la línea en vez de
+                            // decir "No Chapters" de una novela que sí tiene capítulos
+                            resultTotalChapters.isVisible = false
                         }
                     } else {
                         resultChaptersInfoHolder.isVisible = false

@@ -25,6 +25,14 @@ class HistoryFragment : BaseFragment<FragmentHistoryBinding>(
 ) {
     private val viewModel: HistoryViewModel by viewModels()
 
+    override fun onResume() {
+        super.onResume()
+        // Al volver del lector el progreso guardado ya cambió: se vuelve a leer el historial
+        // para que las portadas muestren el capítulo y el total actuales, no los de cuando
+        // se abrió la pantalla.
+        viewModel.reload()
+    }
+
     override fun fixLayout(view: View) {
         val compactView = true //requireContext().getDownloadIsCompact()
         val spanCountLandscape = if (compactView) 2 else 6

@@ -128,6 +128,8 @@
     <string name="scroll_type">Kaydırma Türü</string>
     <string name="no_chapters_found">Bölüm bulunamadı</string>
     <string name="error_loading_novel">Roman yüklenirken hata oluştu</string>
+    <!-- Ficha abierta con los datos de la tarjeta guardada al fallar la carga de la web -->
+    <string name="result_cached_fallback">Bağlantı kurulamadı: romanın kaydedilmiş verileri gösteriliyor</string>
     <string name="error_loading_chapter">Bölüm yüklenirken hata oluştu</string>
 
     <string name="text_padding_top">Metin Üst Boşluğu</string>

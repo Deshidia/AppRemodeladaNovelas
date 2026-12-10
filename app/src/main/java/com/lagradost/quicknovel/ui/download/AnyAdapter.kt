@@ -33,6 +33,27 @@ import com.lagradost.quicknovel.util.UIHelper.setImage
 import com.lagradost.quicknovel.widget.AutofitRecyclerView
 import kotlin.math.roundToInt
 
+/**
+ * Compara el contenido visible de dos items de la biblioteca.
+ *
+ * lastChapterRead y currentTotalChapters de [ResultCached] son getters calculados que leen el
+ * almacén en el momento del bind, así que NO forman parte del equals() de la data class: sin
+ * esta comparación extra, al volver de leer DiffUtil creía que la tarjeta era idéntica y la
+ * portada seguía mostrando un capítulo anterior (o un total de capítulos desfasado) aunque los
+ * datos ya hubieran cambiado.
+ *
+ * También lo usa [ViewpagerAdapter]: si la página entera se considerara "igual", ni siquiera
+ * reenviaría su lista al adaptador interno y ninguna tarjeta se repintaría.
+ */
+fun sameCardContent(a: Any, b: Any): Boolean {
+    if (a is ResultCached && b is ResultCached) {
+        return a == b &&
+            a.lastChapterRead == b.lastChapterRead &&
+            a.currentTotalChapters == b.currentTotalChapters
+    }
+    return a == b
+}
+
 class AnyAdapter(
     private val resView: AutofitRecyclerView,
     private val downloadViewModel: DownloadViewModel,
@@ -54,7 +75,7 @@ class AnyAdapter(
             }
         },
         contentSame = { a, b ->
-            a == b
+            sameCardContent(a, b)
         }
     )
 ) {

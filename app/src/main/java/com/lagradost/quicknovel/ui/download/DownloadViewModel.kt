@@ -9,6 +9,7 @@ import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.asLiveData
 import androidx.lifecycle.viewModelScope
+import androidx.core.content.edit
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.lagradost.quicknovel.APIRepository
 import com.lagradost.quicknovel.BaseApplication.Companion.context
@@ -23,9 +24,13 @@ import com.lagradost.quicknovel.BookDownloader2.downloadInfoMutex
 import com.lagradost.quicknovel.BookDownloader2.downloadProgress
 import com.lagradost.quicknovel.BookDownloader2.downloadProgressChanged
 import com.lagradost.quicknovel.BookDownloader2.downloadRemoved
+import com.lagradost.quicknovel.BookDownloader2Helper.IMPORT_SOURCE
 import com.lagradost.quicknovel.BookDownloader2Helper.IMPORT_SOURCE_PDF
 import com.lagradost.quicknovel.CURRENT_TAB
+import com.lagradost.quicknovel.DataStore.getFolderName
+import com.lagradost.quicknovel.DataStore.getSharedPrefs
 import com.lagradost.quicknovel.CommonActivity.activity
+import com.lagradost.quicknovel.CommonActivity.showToast
 import com.lagradost.quicknovel.DOWNLOAD_EPUB_LAST_ACCESS
 import com.lagradost.quicknovel.DOWNLOAD_NORMAL_SORTING_METHOD
 import com.lagradost.quicknovel.DOWNLOAD_SETTINGS
@@ -35,6 +40,7 @@ import com.lagradost.quicknovel.DownloadFileWorkManager
 import com.lagradost.quicknovel.DownloadFileWorkManager.Companion.viewModel
 import com.lagradost.quicknovel.DownloadProgressState
 import com.lagradost.quicknovel.DownloadState
+import com.lagradost.quicknovel.EPUB_CURRENT_POSITION_READ_AT
 import com.lagradost.quicknovel.MainActivity
 import com.lagradost.quicknovel.MainActivity.Companion.loadResult
 import com.lagradost.quicknovel.R
@@ -47,6 +53,8 @@ import com.lagradost.quicknovel.mvvm.logError
 import com.lagradost.quicknovel.ui.LibraryList
 import com.lagradost.quicknovel.ui.LibraryListManager
 import com.lagradost.quicknovel.ui.LibraryRepair
+import com.lagradost.quicknovel.ui.result.MigrationSource
+import com.lagradost.quicknovel.ui.result.NovelMigration
 import com.lagradost.quicknovel.util.Apis.Companion.getApiFromNameOrNull
 import com.lagradost.quicknovel.util.Coroutines.ioSafe
 import com.lagradost.quicknovel.util.ResultCached
@@ -94,6 +102,14 @@ data class SortingMethod(@StringRes val name: Int, val id: Int, val inverse: Int
 class DownloadViewModel : ViewModel() {
 
     companion object {
+        /** Tope entre refrescos automáticos del total de capítulos (10 minutos):
+         * abrir la biblioteca muchas veces seguidas no debe golpear a los proveedores. */
+        private const val SILENT_TOTALS_REFRESH_INTERVAL_MS = 10L * 60 * 1000
+
+        /** Última vez que se lanzó el refresco automático de totales (proceso completo). */
+        private var lastSilentTotalsRefreshMs = 0L
+        private val companionLock = Any()
+
         val sortingMethods = arrayOf(
             SortingMethod(R.string.default_sort, DEFAULT_SORT),
             SortingMethod(R.string.recently_sort, LAST_ACCES_SORT, REVERSE_LAST_ACCES_SORT),
@@ -223,12 +239,126 @@ class DownloadViewModel : ViewModel() {
         _selectedNovels.value = (_selectedNovels.value ?: emptySet()) + keys
     }
 
-    /** Aniyomi (onClickInvertSelection): invierte la selección dentro de la página abierta. */
-    fun invertCurrentPage() {
-        val pageKeys = currentPageItems().mapNotNull(::selectionKeyOf).toSet()
-        val current = _selectedNovels.value ?: emptySet()
-        _selectedNovels.value =
-            (current - pageKeys) + (pageKeys - current)
+    /** true si alguna novela seleccionada se puede descargar (los epub/pdf importados no:
+     * se omiten al descargar, así que con importaciones puras el botón se esconde). */
+    fun selectionHasDownloadable(): Boolean {
+        val sel = _selectedNovels.value ?: return false
+        if (sel.isEmpty()) return false
+        val items = allPageItems()
+        return sel.any { key ->
+            when (val item = items.firstOrNull { selectionKeyOf(it) == key }) {
+                is ResultCached -> item.apiName != IMPORT_SOURCE && item.apiName != IMPORT_SOURCE_PDF
+                is DownloadFragment.DownloadDataLoaded -> !item.isImported
+                else -> false
+            }
+        }
+    }
+
+    /** Todas las tarjetas de todas las páginas (descargas + listas). */
+    private fun allPageItems(): List<Any> =
+        _pages.value?.flatMap { it.items } ?: emptyList()
+
+    /** Título original (sin traducir) y novela de origen de [item] para la migración con la
+     * pulsación larga en el título de la ficha del carrusel; null si no se puede migrar
+     * (importaciones epub/pdf). Sin título original guardado se busca por el nombre actual. */
+    fun singleSelectionMigration(item: Any): Pair<String, MigrationSource>? {
+        val source: MigrationSource
+        val original: String?
+        when (item) {
+            is ResultCached -> {
+                if (item.apiName == IMPORT_SOURCE || item.apiName == IMPORT_SOURCE_PDF) return null
+                source = MigrationSource(item.id, item.name, item.apiName)
+                original = item.originalName
+            }
+
+            is DownloadFragment.DownloadDataLoaded -> {
+                if (item.isImported) return null
+                source = MigrationSource(item.id, item.name, item.apiName)
+                original = null
+            }
+
+            else -> return null
+        }
+        return Pair(
+            original ?: NovelMigration.savedOriginalName(source.id) ?: source.name,
+            source
+        )
+    }
+
+    /** Aniyomi (EntryBottomActionMenu, marcar como visto / no visto): marca todas las
+     * novelas seleccionadas como leídas o no leídas. Las marcas de lectura viven indexadas
+     * por el nombre de la novela ("reader_epub_position_read/NOMBRE/ÍNDICE"), así que basta
+     * escribir o borrar una clave por capítulo, todo en un único apply. La selección se
+     * mantiene, como en la app oficial. */
+    fun markSelectionAsRead(read: Boolean) {
+        val sel = _selectedNovels.value ?: return
+        if (sel.isEmpty()) return
+        val items = allPageItems()
+        val targets = sel.mapNotNull { key ->
+            when (val item = items.firstOrNull { selectionKeyOf(it) == key }) {
+                is ResultCached -> Pair(item.name, item.currentTotalChapters)
+                is DownloadFragment.DownloadDataLoaded -> Pair(item.name, item.downloadedTotal.toInt())
+                else -> null
+            }
+        }.filter { (name, total) -> total > 0 && name.isNotBlank() }
+        if (targets.isEmpty()) return
+        val prefs = context?.getSharedPrefs() ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            prefs.edit {
+                for ((name, total) in targets) {
+                    if (read) {
+                        val now = System.currentTimeMillis().toString()
+                        for (i in 0 until total) {
+                            putString(getFolderName(EPUB_CURRENT_POSITION_READ_AT, "$name/$i"), now)
+                        }
+                    } else {
+                        for (i in 0 until total) {
+                            remove(getFolderName(EPUB_CURRENT_POSITION_READ_AT, "$name/$i"))
+                        }
+                    }
+                }
+            }
+            withContext(Dispatchers.Main) {
+                showToast(if (read) R.string.library_selection_marked_read else R.string.library_selection_marked_unread)
+                loadAllData(false)
+            }
+        }
+    }
+
+    /** Aniyomi (EntryBottomActionMenu, descargar): descarga todas las novelas seleccionadas.
+     * Las de la pestaña de descargas se reanudan/actualizan con su descarga habitual; las de
+     * las listas se cargan de la web (una detrás de otra: los proveedores tienen límite de
+     * peticiones) y se encolan igual que al pulsar "Descargar" en su ficha. */
+    fun downloadSelection() {
+        val sel = _selectedNovels.value ?: return
+        if (sel.isEmpty()) return
+        val act = activity ?: return
+        val items = allPageItems()
+        val library = mutableListOf<ResultCached>()
+        for (key in sel) {
+            when (val item = items.firstOrNull { selectionKeyOf(it) == key }) {
+                is DownloadFragment.DownloadDataLoaded ->
+                    if (!item.isImported) refreshCard(item)
+
+                is ResultCached ->
+                    if (item.apiName != IMPORT_SOURCE && item.apiName != IMPORT_SOURCE_PDF) library.add(item)
+            }
+        }
+        showToast(act, R.string.library_selection_download_queued)
+        if (library.isNotEmpty()) {
+            viewModelScope.launchSafe {
+                for (card in library) {
+                    val repo = getApiFromNameOrNull(card.apiName) ?: continue
+                    val data = repo.load(card.source, awaitChapterTranslation = false)
+                    if (data is Resource.Success) {
+                        BookDownloader2.download(data.value, act)
+                    } else {
+                        showToast(act, R.string.error_loading_novel)
+                    }
+                }
+            }
+        }
+        clearSelection()
     }
 
     /** La única novela seleccionada (con su datos reales) o null si hay cero o varias. */
@@ -407,6 +537,36 @@ class DownloadViewModel : ViewModel() {
         // tab 0 is the "Downloads" page, which has no associated library list.
         val listId = if (tab <= 0) 0 else readList.getOrNull(tab - 1)?.id ?: 0
         DownloadFileWorkManager.refreshAllReadingProgress(this@DownloadViewModel, context ?: return, tab, listId)
+    }
+
+    /**
+     * Refresca en segundo plano y sin spinner el total de capítulos de todas las novelas de la
+     * biblioteca. Antes el total sólo se actualizaba con el refresco manual (deslizar en una
+     * pestaña): si la web añadía capítulos, las portadas seguían mostrando el número viejo.
+     *
+     * Si la web no carga, cada tarjeta conserva su último total detectado (la escritura sólo
+     * ocurre con una carga correcta). Al terminar, si algo cambió se recarga la biblioteca y
+     * DiffUtil repinta sólo las tarjetas afectadas.
+     *
+     * Lleva un tope de tiempo en memoria para no machacar los proveedores en cada visita.
+     */
+    fun refreshChapterTotalsSilently() {
+        val now = System.currentTimeMillis()
+        synchronized(companionLock) {
+            if (now - lastSilentTotalsRefreshMs < SILENT_TOTALS_REFRESH_INTERVAL_MS) return
+            lastSilentTotalsRefreshMs = now
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val changed = BookDownloader2.getNewTotalChaptersForAllLibrary()
+                if (changed > 0) {
+                    loadAllData(false)
+                }
+            } catch (t: Throwable) {
+                logError(t)
+            }
+        }
     }
 
     /** Reloads [readList] from disk. Call after the user edits the library

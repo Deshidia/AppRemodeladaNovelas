@@ -778,8 +778,15 @@ class MainActivity : AppCompatActivity() {
                         }
 
                         if (d is StreamResponse) {
-                            resultviewPreviewMetaChapters.text = "${d.data.size} ${getString(R.string.chapter_sort)}"
-                            resultviewPreviewMetaChapters.isVisible = d.data.isNotEmpty()
+                            // Con la lista vacía (vista previa desde tarjeta) se muestra el
+                            // último total detectado en la tarjeta guardada, no se oculta.
+                            val shownTotal = maxOf(
+                                d.data.size,
+                                viewModel.storedTotalChapterCount() ?: 0
+                            )
+                            resultviewPreviewMetaChapters.text =
+                                "$shownTotal ${getString(R.string.chapter_sort)}"
+                            resultviewPreviewMetaChapters.isVisible = shownTotal > 0
                         } else {
                             resultviewPreviewMetaChapters.isVisible = false
                         }

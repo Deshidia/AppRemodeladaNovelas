@@ -51,6 +51,16 @@ class HistoryViewModel : ViewModel() {
         updateHistory()
     }
 
+    /** Vuelve a leer el historial del almacén y repinta la lista.
+     *
+     * La lista se construye en init y el ViewModel sobrevive a la pantalla: sin esta llamada,
+     * al volver del lector la fila seguía mostrando el total/capítulo guardado al entrar
+     * (DiffUtil no repinta los getters calculados que cambiaron mientras tanto).
+     */
+    fun reload() {
+        updateHistory()
+    }
+
     val cards: MutableLiveData<ArrayList<ResultCached>> by lazy {
         MutableLiveData<ArrayList<ResultCached>>()
     }

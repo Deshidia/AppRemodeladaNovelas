@@ -38,7 +38,11 @@ class HistoryAdapter(private val viewModel: HistoryViewModel) :
 
         binding.apply {
             imageText.text = item.name
-            historyExtraText.text = "${item.totalChapters} " + root.context.getString(R.string.read_action_chapters)
+            // currentTotalChapters (getter) lee la tarjeta guardada en el momento del bind:
+            // si la web añadió capítulos y el refresco los detectó, aquí se ve el total nuevo;
+            // item.totalChapters era la instantánea con la que se escribió la tarjeta y podía
+            // quedarse desfasado para siempre.
+            historyExtraText.text = "${item.currentTotalChapters} " + root.context.getString(R.string.read_action_chapters)
             imageView.setImage(item.poster)
 
             updateBookmarkIcon(historyBookmark, item)
@@ -76,6 +80,11 @@ class HistoryAdapter(private val viewModel: HistoryViewModel) :
             oldItem.id == newItem.id
 
         override fun areContentsTheSame(oldItem: ResultCached, newItem: ResultCached): Boolean =
-            oldItem == newItem
+            // lastChapterRead y currentTotalChapters son getters calculados fuera del equals()
+            // de la data class: si no se comparan aquí, al volver del lector DiffUtil cree que
+            // la tarjeta es idéntica y la fila del historial no se repinta (capítulo viejo).
+            oldItem == newItem &&
+                oldItem.lastChapterRead == newItem.lastChapterRead &&
+                oldItem.currentTotalChapters == newItem.currentTotalChapters
     }
 }

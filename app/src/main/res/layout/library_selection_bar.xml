@@ -111,62 +111,87 @@
             tools:text="Seleccionados 2"
             tools:visibility="visible" />
 
-    <!-- Acciones del modo selección (Aniyomi): cerrar, seleccionar todo, invertir la
-         selección, establecer categorías y eliminar -->
-    <LinearLayout
+    <!-- Acciones del modo selección (Aniyomi): cerrar, seleccionar todo, establecer
+         categorías, marcar como leídas, marcar como no leídas, descargar y eliminar.
+         La fila es desplazable (carrusel) para cuando no quepan todas; si caben,
+         DownloadFragment las reparte por todo el ancho con el tamaño de la barra
+         antigua (updateSelectionActionWidths). No incluye el botón de invertir la
+         selección (icono de mano), que no existe en Aniyomi. -->
+    <HorizontalScrollView
+            android:id="@+id/library_select_actions_scroll"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:paddingBottom="6dp">
+            android:scrollbars="none">
 
-        <ImageButton
-                android:id="@+id/library_select_close"
-                android:layout_width="0dp"
-                android:layout_height="48dp"
-                android:layout_weight="1"
-                android:background="?android:attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/close"
-                android:src="@drawable/close_24px"
-                app:tint="?attr/textColor" />
+        <LinearLayout
+                android:id="@+id/library_select_actions_row"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:paddingBottom="6dp">
 
-        <ImageButton
-                android:id="@+id/library_select_select_all"
-                android:layout_width="0dp"
-                android:layout_height="48dp"
-                android:layout_weight="1"
-                android:background="?android:attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/library_select_all"
-                android:src="@drawable/done_all"
-                app:tint="?attr/textColor" />
+            <ImageButton
+                    android:id="@+id/library_select_close"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/close"
+                    android:src="@drawable/close_24px"
+                    app:tint="?attr/textColor" />
 
-        <ImageButton
-                android:id="@+id/library_select_invert"
-                android:layout_width="0dp"
-                android:layout_height="48dp"
-                android:layout_weight="1"
-                android:background="?android:attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/library_select_invert"
-                android:src="@drawable/swipe_vertical_24px"
-                app:tint="?attr/textColor" />
+            <ImageButton
+                    android:id="@+id/library_select_select_all"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/library_select_all"
+                    android:src="@drawable/select_all_24px"
+                    app:tint="?attr/textColor" />
 
-        <ImageButton
-                android:id="@+id/library_select_categories"
-                android:layout_width="0dp"
-                android:layout_height="48dp"
-                android:layout_weight="1"
-                android:background="?android:attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/library_set_categories"
-                android:src="@drawable/folder_24px"
-                app:tint="?attr/textColor" />
+            <ImageButton
+                    android:id="@+id/library_select_categories"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/library_set_categories"
+                    android:src="@drawable/folder_24px"
+                    app:tint="?attr/textColor" />
 
-        <ImageButton
-                android:id="@+id/library_select_delete"
-                android:layout_width="0dp"
-                android:layout_height="48dp"
-                android:layout_weight="1"
-                android:background="?android:attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/delete"
-                android:src="@drawable/delete_24px"
-                app:tint="?attr/textColor" />
-    </LinearLayout>
+            <ImageButton
+                    android:id="@+id/library_select_mark_read"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/library_select_mark_read"
+                    android:src="@drawable/done_all"
+                    app:tint="?attr/textColor" />
+
+            <ImageButton
+                    android:id="@+id/library_select_mark_unread"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/library_select_mark_unread"
+                    android:src="@drawable/remove_done"
+                    app:tint="?attr/textColor" />
+
+            <ImageButton
+                    android:id="@+id/library_select_download"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/library_select_download"
+                    android:src="@drawable/ic_baseline_get_app_24"
+                    app:tint="?attr/textColor" />
+
+            <ImageButton
+                    android:id="@+id/library_select_delete"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/delete"
+                    android:src="@drawable/delete_24px"
+                    app:tint="?attr/textColor" />
+        </LinearLayout>
+    </HorizontalScrollView>
 </LinearLayout>
