@@ -109,7 +109,20 @@ object EpubZipExtractor {
         }
 
         val body = out.copyOfRange(12, out.size)
-        return if (entry.method == 8) inflateRaw(body) else body
+        // Verificación del CRC completo sobre los datos ya descomprimidos: el
+        // check-byte de 12 bytes solo cubre 8 bits del CRC, y sin esta comprobación
+        // un entry corrupto (pero descifrable) se guardaría como EPUB "válido" y el
+        // lector fallaría de forma oscura. El CRC del central directory es el
+        // autoritativo (también lo verifica zipfile de referencia).
+        val plain = if (entry.method == 8) inflateRaw(body) else body
+        val crc = java.util.zip.CRC32()
+        crc.update(plain)
+        if (crc.value.toInt() != entry.crc) {
+            throw IllegalStateException(
+                "CRC del entry descifrado no coincide (leído=${crc.value.toInt()} esperado=${entry.crc})"
+            )
+        }
+        return plain
     }
 
     private fun inflateRaw(data: ByteArray): ByteArray {

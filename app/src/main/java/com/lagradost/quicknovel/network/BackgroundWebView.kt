@@ -15,7 +15,6 @@ import com.lagradost.quicknovel.util.Coroutines.main
 import com.lagradost.quicknovel.util.Coroutines.runOnMainThread
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayInputStream
 import kotlin.time.Duration.Companion.seconds
@@ -69,15 +68,27 @@ object BackgroundWebView {
         }
     }
 
-    /** Carga [url], inyecta [script] en cada página y devuelve lo que éste entregue (null si vence). */
+    /**
+     * Carga [url], inyecta [script] en cada página y devuelve lo que éste entregue (null si vence).
+     *
+     * [lockTimeoutSeconds] acota cuánto se espera por el mutex. Antes la espera era indefinida:
+     * abrir un capítulo se quedaba "cargando" minutos detrás de una ficha o de un rastreo de
+     * serie que retuvieran el WebView. Con timeout, quien llama recibe null y puede usar su
+     * propio respaldo (o fallar con un mensaje claro) en segundos.
+     */
     @SuppressLint("SetJavaScriptEnabled")
     suspend fun run(
         url: String,
         script: String,
         timeoutSeconds: Long = 45,
-        referer: String? = null
+        referer: String? = null,
+        lockTimeoutSeconds: Long = timeoutSeconds
     ): String? {
-        return mutex.withLock {
+        // mutex.lock() es cancelable: si vence el plazo, la corrutina se cancela SIN llegar a
+        // adquirir el mutex y withTimeoutOrNull devuelve null.
+        val acquired = withTimeoutOrNull(lockTimeoutSeconds.seconds) { mutex.lock() } != null
+        if (!acquired) return null
+        try {
             val deferred = CompletableDeferred<String?>()
             var webView: WebView? = null
 
@@ -151,7 +162,13 @@ object BackgroundWebView {
                 }
                 webView = null
             }
-            result
+            // return explicito: un try SIN catch no puede usarse como expresion en Kotlin
+            // (si queda como ultima sentencia el compilador lo trata como Unit y falla con
+            // "Missing return statement"). Con return dentro del try, el finally sigue
+            // garantizando que se libere el mutex incluso si la corrutina se cancela.
+            return result
+        } finally {
+            mutex.unlock()
         }
     }
 }

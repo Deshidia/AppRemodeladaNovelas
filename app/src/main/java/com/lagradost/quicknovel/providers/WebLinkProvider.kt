@@ -61,6 +61,19 @@ class WebLinkProvider : MainAPI() {
         private var prefetchedAt = 0L
         private const val PREFETCH_TTL_MS = 60_000L
 
+        /** HTML ya descargado (por un WebView que siguió una redirección, p. ej. NovelUpdates
+         *  resolviendo /extnu/) para consumir UNA vez en fetchPage y evitar una segunda
+         *  descarga — que puede tropezar con otro desafío de Cloudflare y esperar minutos. */
+        @Volatile
+        private var seededBody: Pair<String, String>? = null
+
+        /** Registra [html] como cuerpo ya descargado de [url]; lo consumirá la próxima fetchPage. */
+        fun seedBody(url: String, html: String) {
+            if (url.startsWith("http") && html.length > 500) {
+                seededBody = url to html
+            }
+        }
+
         /** Añade https:// si falta y comprueba que sea una URL válida. Devuelve null si no lo es. */
         fun normalizeUrl(raw: String): String? {
             var url = raw.trim()
@@ -114,6 +127,8 @@ class WebLinkProvider : MainAPI() {
 
             // si la acabamos de descargar al verificar un "siguiente" adivinado, no la pedimos otra vez
             val body = guessedBody?.takeIf { it.first == url }?.second?.also { guessedBody = null }
+                // ni si un proveedor ya la trajo con su WebView (redirección de /extnu/)
+                ?: seededBody?.takeIf { it.first == url }?.second?.also { seededBody = null }
                 ?: getHtml(url)
             val document = Jsoup.parse(body, url)
 
@@ -705,15 +720,17 @@ class WebLinkProvider : MainAPI() {
     }
 
     /**
-     * "Recargar capítulo": siempre va a la red. Hay que descartar antes las tres copias que
+     * "Recargar capítulo": siempre va a la red. Hay que descartar antes las cuatro copias que
      * [loadHtml] y [fetchPage] reutilizan, porque cualquiera de ellas puede ser anterior a un cambio
      * en la web (p. ej. un capítulo premium que pasa a ser gratuito): la guardada al recorrer la
-     * cadena (hasta 24 h), la última página descargada y la adivinada al buscar el siguiente.
+     * cadena (hasta 24 h), la última página descargada, la adivinada al buscar el siguiente y la
+     * sembrada por otro proveedor con su WebView.
      */
     override suspend fun reloadHtml(url: String): String? {
         PageCache.discard(url)
         if (prefetched?.first == url) prefetched = null
         if (guessedBody?.first == url) guessedBody = null
+        if (seededBody?.first == url) seededBody = null
         return fetchPage(url).html
     }
 }

@@ -1759,6 +1759,12 @@ class ReadActivityViewModel : ViewModel() {
                 val fd = context.contentResolver.openFileDescriptor(data, "r")
                     ?: throw ErrorLoadingException("Unable to open file descriptor")
                 val zipFile = AndroidZipFile(fd, "")
+                // AndroidZipFile.entries() devuelve null si el fichero no es un ZIP
+                // válido: sin esta comprobación epublib crasheaba con NPE dentro de
+                // ResourcesLoader (Enumeration nulo) en vez de mostrar un error claro.
+                if (zipFile.entries() == null) {
+                    throw ErrorLoadingException("El archivo no es un EPUB válido (ZIP corrupto o vacío)")
+                }
                 val book = EpubReader().readEpubLazy(zipFile, "utf-8")
                 RegularBook(book)
             } else {

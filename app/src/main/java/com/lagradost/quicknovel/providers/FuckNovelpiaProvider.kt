@@ -952,8 +952,17 @@ class FuckNovelpiaProvider : MainAPI() {
         val poster = document.selectFirst("meta[property='og:image']")?.attr("content")
             ?.trim()?.takeIf { it.isNotBlank() }
 
-        val synopsis = document.selectFirst("meta[name='description']")?.attr("content")
+        // La sinopsis COMPLETA está en el cuerpo de la ficha:
+        // <section class="box description-box"><div class="description">…</div></section>.
+        // Las metas description/og:description la traen TRUNCADA a ~165 caracteres con
+        // "…": medido 2026-12-11 en 8 fichas, la completa siempre gana (p. ej. 282 vs
+        // 165 chars). Se cae a la meta solo si el sitio retirase el bloque.
+        val synopsis = document.selectFirst(".description-box .description")?.text()
             ?.trim()?.takeIf { it.isNotBlank() }
+            ?: document.selectFirst(".description-box")?.text()
+                ?.trim()?.takeIf { it.isNotBlank() }
+            ?: document.selectFirst("meta[name='description']")?.attr("content")
+                ?.trim()?.takeIf { it.isNotBlank() }
             ?: document.selectFirst("meta[property='og:description']")?.attr("content")
                 ?.trim()?.takeIf { it.isNotBlank() }
 
