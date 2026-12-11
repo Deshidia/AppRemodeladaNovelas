@@ -57,6 +57,7 @@ import com.lagradost.quicknovel.ui.mainpage.MainPageFragment
 import com.lagradost.quicknovel.ui.search.SearchFragment
 import com.lagradost.quicknovel.ui.search.SearchViewModel
 import com.lagradost.quicknovel.ui.setRecycledViewPool
+import com.lagradost.quicknovel.ui.txt
 import com.lagradost.quicknovel.util.Coroutines.ioSafe
 import com.lagradost.quicknovel.util.DownloadTranslation
 import com.lagradost.quicknovel.util.DownloadTranslator
@@ -65,6 +66,7 @@ import com.lagradost.quicknovel.util.SettingsHelper.getRating
 import com.lagradost.quicknovel.util.TextReplacement
 import com.lagradost.quicknovel.util.TextReplacements
 import com.lagradost.quicknovel.util.UIHelper
+import com.lagradost.quicknovel.util.UIHelper.clipboardHelper
 import com.lagradost.quicknovel.util.UIHelper.colorFromAttribute
 import com.lagradost.quicknovel.util.UIHelper.fixPaddingStatusbar
 import com.lagradost.quicknovel.util.UIHelper.getStatusBarHeight
@@ -187,8 +189,9 @@ class ResultFragment : BaseFragment<FragmentResultBinding>(
      * ([LoadResponse.authorUrl]); sin enlace queda como texto informativo.
      *
      * Si la fuente publica nombres alternativos ([LoadResponse.alternativeNames], por
-     * ahora NovelUpdates), se colocan justo debajo de esta línea, ocultos: pulsar
-     * "Autor:" los enseña y pulsar otra vez los vuelve a ocultar. "Autor:" sigue
+     * ahora NovelUpdates), se colocan justo debajo de esta línea, ocultos y uno por
+     * línea (sus saltos originales): pulsar "Autor:" los enseña y pulsar otra vez los
+     * vuelve a ocultar, y tocar un nombre lo copia al portapapeles. "Autor:" sigue
      * pareciendo texto plano: el span no cambia su dibujo y el highlight es transparente.
      */
     private fun setupAuthorLine(binding: FragmentResultBinding, res: LoadResponse) {
@@ -212,17 +215,44 @@ class ResultFragment : BaseFragment<FragmentResultBinding>(
         val text = "$prefix $authorName"
         authorView.isVisible = true
 
-        // Los nombres alternativos se preparan ocultos; sin nombres no hay nada que
-        // abrir y "Autor:" vuelve a ser solo la etiqueta de siempre.
+        // Los nombres alternativos se preparan ocultos: cada uno en su propia línea
+        // (los saltos originales del widget) y clicable, para copiarlo al portapapeles.
+        // Sin nombres no hay nada que abrir y "Autor:" vuelve a ser solo la etiqueta.
         if (altNames.isEmpty()) {
             altView.isVisible = false
             altView.text = null
+            altView.movementMethod = null
+            altView.highlightColor = Color.TRANSPARENT
         } else {
-            altView.text = getString(
-                R.string.alternative_names_prefix,
-                altNames.joinToString(", ")
-            )
+            val altPrefix = getString(R.string.alternative_names_prefix)
+            val altText = "$altPrefix\n" + altNames.joinToString("\n")
+            val altSpannable = SpannableString(altText)
+            var spanStart = altPrefix.length + 1
+            for (name in altNames) {
+                val nameStart = spanStart
+                val nameEnd = spanStart + name.length
+                altSpannable.setSpan(
+                    object : ClickableSpan() {
+                        override fun onClick(widget: View) {
+                            // copia el nombre al portapapeles; el toast de confirmación
+                            // lo pone clipboardHelper (en Android 13+ lo hace el sistema)
+                            clipboardHelper(txt(name), name)
+                        }
+
+                        override fun updateDrawState(ds: TextPaint) {
+                            // sin cambios a propósito: cada nombre con la pinta del texto
+                        }
+                    },
+                    nameStart,
+                    nameEnd,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                )
+                spanStart = nameEnd + 1
+            }
+            altView.text = altSpannable
             altView.isVisible = false
+            altView.movementMethod = LinkMovementMethod.getInstance()
+            altView.highlightColor = Color.TRANSPARENT
         }
 
         val authorUrl = res.authorUrl?.takeIf { it.isNotBlank() }

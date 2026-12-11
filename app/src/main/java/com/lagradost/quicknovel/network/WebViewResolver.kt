@@ -367,7 +367,8 @@ class WebViewResolver(
                         } ?: run {
                             val script = """
                                 (function() {
-                                    if (window.wasClicked) return;
+                                    if (window.__cfHandled) return;
+                                    window.__cfHandled = true;
                                     var isCloudflarePage = document.querySelector('#challenge-form') ||
                                                            document.querySelector('#challenge-running') ||
                                                            document.querySelector('#cf-challenge-running') ||
@@ -378,21 +379,25 @@ class WebViewResolver(
                                     var submitButton = document.querySelector('#challenge-form button[type="submit"], .antibot-btn-success')
                                                        || document.querySelector('#challenge-form input[type="submit"]');
                                     if (cfToken && submitButton) {
-                                        window.wasClicked = true;
                                         submitButton.click();
                                         return;
                                     }
-                                    // Managed challenge moderno (dic 2025+): sin formulario ni botón;
-                                    // Turnstile corre dentro del iframe y completa solo. Si tras 14 s
-                                    // sigue el intersticial, una única recarga reintenta la validación.
-                                    window.wasClicked = true;
+                                    // Managed challenge moderno: sin formulario ni botón; Turnstile corre
+                                    // en un iframe de challenges.cloudflare.com y completa solo. La recarga
+                                    // REINICIA la prueba del challenge: antes el flag estaba en window
+                                    // (se pierde con cada reload), así que la página se recargaba sola
+                                    // cada 14 s sin dejar terminar nunca un challenge lento y el bypass
+                                    // expiraba a los 60 s. El flag vive en sessionStorage (sobrevive al
+                                    // reload) y solo se recarga una vez, tras dar margen suficiente.
+                                    try {
+                                        if (window.sessionStorage.getItem('__cfReloaded') === '1') return;
+                                    } catch (e) { return; }
                                     setTimeout(function() {
                                         var stillChallenged = document.title && document.title.toLowerCase().indexOf('just a moment') >= 0;
-                                        if (stillChallenged && !window.wasReloaded) {
-                                            window.wasReloaded = true;
-                                            location.reload();
-                                        }
-                                    }, 14000);
+                                        if (!stillChallenged) return;
+                                        try { window.sessionStorage.setItem('__cfReloaded', '1'); } catch (e) { return; }
+                                        location.reload();
+                                    }, 20000);
                                 })();
                             """.trimIndent()
                             view?.evaluateJavascript(script, null)

@@ -15,8 +15,9 @@
     <string name="no_author">Autor desconocido</string>
     <!-- Línea de autor encima de los tags; el nombre abre las obras del autor dentro del proveedor -->
     <string name="author_prefix">Autor:</string>
-    <!-- Nombres alternativos debajo de la línea de autor; ocultos hasta pulsar "Autor:" -->
-    <string name="alternative_names_prefix">Nombres alternativos: %1$s</string>
+    <!-- Nombres alternativos debajo de la línea de autor, uno por línea (como en la web);
+         ocultos hasta pulsar "Autor:"; tocar uno lo copia al portapapeles -->
+    <string name="alternative_names_prefix">Nombres alternativos:</string>
     <string name="author_works_loading">Cargando obras de %1$s…</string>
     <string name="author_works_title">Obras de %1$s</string>
     <string name="author_works_empty">Sin obras de %1$s</string>

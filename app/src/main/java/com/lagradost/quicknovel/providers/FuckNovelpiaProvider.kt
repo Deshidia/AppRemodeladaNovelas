@@ -34,14 +34,21 @@ import kotlin.random.Random
  * primeras tarjetas), fichas con #chapter-list y texto en chapter.php (detrás de
  * un managed challenge de Cloudflare desde dic 2026).
  *
- * IMPORTANTE sobre el filtro de traducciones malas: el badge "⚠ Low quality"
- * que se ve en la web NO es el filtro `quality` de search.php. Pasar
- * `quality=standard` solo oculta 185 novelas marcadas en su base de datos (un
- * subconjunto de las que llevan badge), deja escapar tarjetas con badge y ADEMÁS
- * rompe el orden `sort=newest` (el servidor las devuelve en otro orden). Así que
- * el listado NO pasa `quality` y el badge se quita en cliente
- * ([parseSearchCards] y [parseMainCards]): lo que queda es exactamente el
- * listado de la web sin las novelas con badge.
+ * CAMBIO DE LA WEB (medido 2026-12-11): el listado canónico ahora es
+ * `search.php?quality=standard&sort=newest&page=1`. Es la forma EXACTA con la que
+ * la propia web pagina (sus enlaces "Next"/"2"/"3" llevan
+ * quality=standard&sort=...&page=N) y su formulario trae radios
+ * quality= all / standard / low. Con `quality=standard` el SERVIDOR oculta las
+ * novelas de traducción de baja calidad (33.201 → 27.873 resultados), así que el
+ * listado de la app coincide con la vista "Hide low quality" de la web y no hay
+ * que filtrar nada en cliente.
+ *
+ * Sobre el badge "⚠ Low quality": alguna tarjeta puede colarse igualmente del
+ * filtro del servidor, así que NO se oculta nada en cliente y [badgedTitle]
+ * añade un sufijo visible en el título de las marcadas. Ocultarlas en cliente
+ * fue la causa de portadas del proveedor con solo 4 novelas y de búsquedas que
+ * devolvían "no encontrado" para títulos que sí están en la web: el usuario lo
+ * percibía como fallos sin motivo.
  *
  * Raws: listado en index.php (solo novelas con EPUB disponible; la web hermana
  * no tiene lectura online, es una web de descargas). La ficha raw enlaza a la
@@ -116,20 +123,55 @@ class FuckNovelpiaProvider : MainAPI() {
     private var lastMainPageTag: String? = null
 
     /**
-     * Caché en memoria con caducidad: repetir una búsqueda, volver atrás o seguir leyendo sirve
-     * las páginas de aquí en vez de repetir peticiones que, con Cloudflare, pueden tardar varios
-     * segundos o acabar en un WebView.
+     * Caché en memoria con caducidad Y tope de tamaño. Repetir una búsqueda, volver atrás
+     * o seguir leyendo sirve las páginas de aquí en vez de repetir peticiones que, con
+     * Cloudflare, pueden tardar varios segundos o acabar en un WebView.
+     *
+     * El tope importa: las fichas pesan más de 1 MB y los capítulos decenas de KB, y antes
+     * las entradas caducadas NO se borraban nunca (solo se ignoraban al leer), así que una
+     * sesión larga con varias novelas hinchaba el proceso hasta que el sistema lo mataba o
+     * el GC lo ralentizaba: fallos "sin motivo" a mitad de lectura. Al superar el tope se
+     * purgan las caducadas y, si aún sobran, las más viejas.
      */
-    private class TtlCache<T : Any>(private val ttlMs: Long) {
+    private class TtlCache<T : Any>(private val ttlMs: Long, private val maxEntries: Int = 20) {
         private val entries = ConcurrentHashMap<String, Pair<Long, T>>()
 
         fun get(key: String): T? {
-            val (savedAt, value) = entries[key] ?: return null
-            return value.takeIf { System.currentTimeMillis() - savedAt <= ttlMs }
+            val entry = entries[key] ?: return null
+            val (savedAt, value) = entry
+            if (System.currentTimeMillis() - savedAt > ttlMs) {
+                entries.remove(key)
+                return null
+            }
+            return value
         }
 
         fun put(key: String, value: T) {
-            entries[key] = System.currentTimeMillis() to value
+            val now = System.currentTimeMillis()
+            entries[key] = now to value
+            if (entries.size <= maxEntries) return
+
+            val expiredKeys = ArrayList<String>()
+            for ((k, v) in entries) {
+                if (now - v.first > ttlMs) {
+                    expiredKeys.add(k)
+                }
+            }
+            for (k in expiredKeys) entries.remove(k)
+
+            // Sin removeIf (API 24+; minSdk 21): expulsión una a una de las más viejas.
+            while (entries.size > maxEntries) {
+                var victimKey: String? = null
+                var victimAt = Long.MAX_VALUE
+                for ((k, v) in entries) {
+                    if (v.first < victimAt) {
+                        victimAt = v.first
+                        victimKey = k
+                    }
+                }
+                if (victimKey == null) break
+                entries.remove(victimKey)
+            }
         }
     }
 
@@ -172,11 +214,12 @@ class FuckNovelpiaProvider : MainAPI() {
         /** Contraseña ZipCrypto de los ZIP con EPUB raw */
         const val RAW_EPUB_PASSWORD = "taiwanandnorthkorea"
 
-        val listingCache = TtlCache<Document>(LISTING_TTL_MS)
-        val detailCache = TtlCache<Document>(DETAIL_TTL_MS)
-        val chapterCache = TtlCache<String>(CHAPTER_TTL_MS)
-        val rawsListingCache = TtlCache<Document>(LISTING_TTL_MS)
-        val rawsDetailCache = TtlCache<Document>(DETAIL_TTL_MS)
+        val listingCache = TtlCache<Document>(LISTING_TTL_MS, maxEntries = 20)
+        // Fichas de más de 1 MB: tope bajo para que la memoria no crezca sin control
+        val detailCache = TtlCache<Document>(DETAIL_TTL_MS, maxEntries = 8)
+        val chapterCache = TtlCache<String>(CHAPTER_TTL_MS, maxEntries = 60)
+        val rawsListingCache = TtlCache<Document>(LISTING_TTL_MS, maxEntries = 20)
+        val rawsDetailCache = TtlCache<Document>(DETAIL_TTL_MS, maxEntries = 8)
 
         /**
          * URLs ya servidas por listado ("main:orden" / "raws:orden"). El orden
@@ -279,7 +322,34 @@ class FuckNovelpiaProvider : MainAPI() {
     }
 
     private suspend fun fetchDocument(url: String): Document {
-        val document = app.get(url).document
+        val response = app.get(url)
+
+        // El código HTTP se comprueba ANTES de parsear: sin esto, una página de error
+        // (5xx de Cloudflare/origen, WAF 1020, límite 1015...) llega al parser y muere
+        // con errores crípticos tipo "No se encontró el título", que el usuario percibe
+        // como fallos sin motivo.
+        val code = response.code
+        if (code !in 200..299) {
+            val cfHeaders = response.okhttpResponse.header("cf-mitigated") != null ||
+                response.okhttpResponse.header("server")?.contains("cloudflare", ignoreCase = true) == true
+            logE("HTTP $code al solicitar $url (cfHeaders=$cfHeaders)")
+            if (code in listOf(403, 429, 503) && cfHeaders) {
+                // Challenge o límite del lado de Cloudflare: es el caso que gestiona
+                // getDocument con sus rondas y pausas.
+                throw ErrorLoadingException(
+                    "FuckNovelpia puso los capítulos tras una comprobación de Cloudflare y no se ha podido " +
+                        "resolver. La app lo reintenta automáticamente: vuelve a abrir el capítulo en un " +
+                        "minuto. Mantener actualizado \"Android System WebView\" desde Play Store ayuda a " +
+                        "que la comprobación pase."
+                )
+            }
+            throw ErrorLoadingException(
+                "FuckNovelpia devolvió HTTP $code${if (code in 500..599) " (error del servidor, suele ser temporal)" else ""}. " +
+                    "La app lo reintenta automáticamente; si persiste, prueba de nuevo en unos minutos."
+            )
+        }
+
+        val document = response.document
         val title = document.title().lowercase()
         val body = document.body()?.text()?.lowercase().orEmpty()
         val plainBody = body.trim()
@@ -290,6 +360,10 @@ class FuckNovelpiaProvider : MainAPI() {
             title.contains("403 forbidden") ||
             title.contains("429 too many requests") ||
             plainBody == "blocked" ||
+            // Páginas de error en texto plano del WAF/límite de Cloudflare, sin <title>:
+            // sin esta comprobación llegarían al parser y fallarían "sin motivo".
+            plainBody.startsWith("error code: 1020") ||
+            plainBody.startsWith("error code: 1015") ||
             body.contains("enable javascript and cookies to continue") ||
             body.contains("request blocked") ||
             (body.contains("cloudflare") && body.contains("ray id"))
@@ -308,35 +382,33 @@ class FuckNovelpiaProvider : MainAPI() {
     }
 
     /**
-     * Listado canónico: search.php con `sort`. SIN el parámetro `quality`:
-     * `quality=standard` ("Hide low quality" del formulario del sitio) solo quita
-     * las 185 novelas marcadas en su base de datos (no coincide con el badge ⚠
-     * que se ve en la web), deja escapar tarjetas con badge y además el servidor
-     * deja de respetar `sort=newest` y devuelve las tarjetas en otro orden (así se
-     * rompió "Newest"). El orden de search.php sin `quality` es exactamente el de
-     * la portada `?page=N` (verificado alineando 24 tarjetas), y el badge se quita
-     * en cliente en [parseSearchCards], así que el resultado es el listado de la
-     * web sin las novelas de baja calidad.
+     * Listado canónico de la web (formato nuevo, medido 2026-12-11):
+     * `search.php?quality=standard&sort=<sort>&page=<N>` — la misma forma EXACTA
+     * que usan los enlaces de paginación del propio sitio ("Next", "2", "3"...),
+     * que siempre llevan quality=standard&sort=...&page=N. `quality=standard`
+     * ("Hide low quality") oculta en el SERVIDOR las novelas de traducción de
+     * baja calidad (33.201 → 27.873 resultados), igual que la vista de la web con
+     * ese filtro activo. El parámetro `page` va SIEMPRE (también en la página 1),
+     * como en la web.
+     *
+     * En búsquedas se añade solo `q`. El resto de filtros del formulario
+     * (author/uploader/read_only/tag_mode/genre_mode...) NO se envían: vacíos no
+     * cambian el resultado (verificado en vivo) y menos parámetros es menos
+     * superficie si la web vuelve a cambiar. Verificado en vivo con esta forma
+     * exacta: páginas 1/2/3 devuelven 24 tarjetas distintas cada una, `q=healer`
+     * devuelve resultados y el `sort` se respeta.
      */
     private fun listingUrl(query: String, orderBy: String?, page: Int): String {
         val allowedSorts = setOf("newest", "popular", "oldest", "title", "year_desc", "year_asc")
         val sort = orderBy?.takeIf { it in allowedSorts } ?: "newest"
+        val safePage = if (page < 1) 1 else page
         val builder = Uri.parse("$mainUrl/search.php").buildUpon()
-            .appendQueryParameter("q", query)
-            .appendQueryParameter("author", "")
-            .appendQueryParameter("uploader", "")
-            .appendQueryParameter("translator_group", "")
-            .appendQueryParameter("country", "")
-            .appendQueryParameter("year_from", "")
-            .appendQueryParameter("year_to", "")
-            .appendQueryParameter("status", "")
-            .appendQueryParameter("language", "")
-            .appendQueryParameter("read_only", "any")
+            .appendQueryParameter("quality", "standard")
             .appendQueryParameter("sort", sort)
-            .appendQueryParameter("tag_mode", "AND")
-            .appendQueryParameter("genre_mode", "AND")
+            .appendQueryParameter("page", safePage.toString())
 
-        if (page > 1) builder.appendQueryParameter("page", page.toString())
+        val trimmedQuery = query.trim()
+        if (trimmedQuery.isNotBlank()) builder.appendQueryParameter("q", trimmedQuery)
         return builder.build().toString()
     }
 
@@ -365,6 +437,18 @@ class FuckNovelpiaProvider : MainAPI() {
             card.selectFirst(".book__badge--warn") != null ||
             card.selectFirst(".book__badge[title^='Low']") != null ||
             card.selectFirst(".low-tag") != null
+
+    /**
+     * Título para el listado, con aviso visible si el sitio señala la novela con el badge
+     * "⚠ Low quality". Antes estas novelas se OCULTABAN del listado; desde el rediseño v2 del
+     * sitio (dic 2026) el badge marca a casi todas las novedades (20 de las 24 primeras de
+     * "Newest"), así que ocultarlas dejaba la portada del proveedor con 4 tarjetas y las
+     * búsquedas devolviendo "no encontrado" para títulos que sí están en la web: el usuario
+     * lo percibía como fallos sin motivo. Ahora se muestran todas y el sufijo avisa para
+     * que decida el usuario.
+     */
+    private fun badgedTitle(card: org.jsoup.nodes.Element, title: String): String =
+        if (hasLowQualityBadge(card)) "$title [low quality]" else title
 
     /**
      * Valor de una fila de `dl.info-dl` (ficha actual): `<dt>Etiqueta</dt><dd>valor</dd>`.
@@ -400,14 +484,12 @@ class FuckNovelpiaProvider : MainAPI() {
 
     /**
      * Portada del sitio (formato `div.card` antiguo; hoy solo quedaría si el sitio recuperase
-     * su portada propia en vez de redirigir a search.php). Excluye las novelas marcadas con el
-     * badge de baja calidad de traducción (⚠ Low quality).
+     * su portada propia en vez de redirigir a search.php). Las novelas con badge "⚠ Low quality"
+     * NO se excluyen: se muestran marcadas ([badgedTitle]).
      */
     private fun parseMainCards(document: Document): List<SearchResponse> {
         val seen = mutableSetOf<String>()
         return document.select("div.card").mapNotNull { card ->
-            if (hasLowQualityBadge(card)) return@mapNotNull null
-
             val anchor = card.selectFirst("a.card-link")
                 ?: card.selectFirst("a[href*='/novel/']")
                 ?: return@mapNotNull null
@@ -429,7 +511,7 @@ class FuckNovelpiaProvider : MainAPI() {
             }
 
             SearchResponse(
-                name = title,
+                name = badgedTitle(card, title),
                 url = url,
                 apiName = name,
                 posterUrl = poster,
@@ -439,15 +521,14 @@ class FuckNovelpiaProvider : MainAPI() {
 
     /**
      * Listado de search.php (formato `card-book`: el contenido está dentro del `<a>`, título en
-     * `h3.book__title.title`). El badge ⚠ Low quality sí se renderiza aquí (4-5 de cada 24,
-     * ahora como `span.book__badge--warn` con title="Low-quality translation"), así que el
-     * chequeo del badge no es defensivo: es EL filtro de traducciones malas.
+     * `h3.book__title.title`). El badge ⚠ Low quality sí se renderiza aquí, ahora como
+     * `span.book__badge--warn` con title="Low-quality translation", y desde el rediseño v2 del
+     * sitio (dic 2026) marca a la mayoría de las novedades (20 de 24 en "Newest"): NO se ocultan,
+     * se muestran con sufijo ([badgedTitle]); ocultarlas vaciaba la portada y las búsquedas.
      */
     private fun parseSearchCards(document: Document): List<SearchResponse> {
         val seen = mutableSetOf<String>()
         return document.select(".card-book").mapNotNull { card ->
-            if (hasLowQualityBadge(card)) return@mapNotNull null
-
             val anchor = card.selectFirst("a[href]") ?: return@mapNotNull null
             val href = anchor.attr("href").trim().ifBlank { return@mapNotNull null }
             val url = fixUrl(href)
@@ -467,7 +548,7 @@ class FuckNovelpiaProvider : MainAPI() {
             }
 
             SearchResponse(
-                name = title,
+                name = badgedTitle(card, title),
                 url = url,
                 apiName = name,
                 posterUrl = poster,
@@ -497,8 +578,8 @@ class FuckNovelpiaProvider : MainAPI() {
             val download = card.selectFirst("a.download[href*='/download.php']")
                 ?: return@forEach
 
-            // La web de raws no muestra hoy el badge ⚠ Low quality; si lo estrena, se filtra igual.
-            if (hasLowQualityBadge(card)) return@forEach
+            // La web de raws no muestra hoy el badge ⚠ Low quality; si lo estrena, la novela
+            // se mostrará marcada ([badgedTitle]), igual que en la web principal.
 
             val link = card.selectFirst("a.card-title-link")
                 ?: card.selectFirst("a.card-cover-link")
@@ -525,11 +606,13 @@ class FuckNovelpiaProvider : MainAPI() {
             }
 
             val novel = SearchResponse(
-                name = title,
+                name = badgedTitle(card, title),
                 url = url,
                 apiName = name,
                 posterUrl = poster,
             )
+            // La dedupe agrupa por título SIN el sufijo del badge: re-subidas con y sin
+            // badge siguen siendo la misma novela.
             val key = title.lowercase().replace(WHITESPACE_REGEX, " ").trim()
             val rank = rawsUploadRank(url)
             val current = best[key]
@@ -553,6 +636,10 @@ class FuckNovelpiaProvider : MainAPI() {
         Regex("^raw-[0-9a-f]{8,}-(\\d+)$").find(slug)?.let {
             return 1_000_000L + (it.groupValues[1].toLongOrNull() ?: 0L)
         }
+        // Subida BASE raw-<hash> (sin -N): el hash es hexadecimal y suele terminar en
+        // dígitos; sin esta regla heredaría un rank alto (raw-457aad1ba784 → 784) que
+        // podía ganarle a re-subidas más nuevas tipo ts-719.
+        if (Regex("^raw-[0-9a-f]{8,}$").matches(slug)) return 0L
         return Regex("(\\d+)$").find(slug)?.groupValues[1]?.toLongOrNull() ?: 0L
     }
 
@@ -585,8 +672,10 @@ class FuckNovelpiaProvider : MainAPI() {
             return HeadMainPageResponse(url = url, list = novels)
         }
 
-        // El listado principal es search.php SIN quality (mismo orden que la
-        // portada de la web); las malas se quitan en cliente por badge.
+        // El listado principal es la URL canónica nueva de la web:
+        // search.php?quality=standard&sort=...&page=N (ver [listingUrl]). El
+        // servidor oculta las de baja calidad; las marcadas con badge que se
+        // cuelan se muestran con sufijo [low quality], nunca se ocultan.
         val url = listingUrl(query = "", orderBy = orderBy, page = page)
         logD("loadMainPage → $url")
         var searchError: Throwable? = null
@@ -747,6 +836,9 @@ class FuckNovelpiaProvider : MainAPI() {
 
         val title = document.selectFirst("h1")?.text()?.trim()?.takeIf { it.isNotBlank() }
             ?: document.selectFirst("meta[property='og:title']")?.attr("content")
+                // Formatos vistos en el sitio: " · Read on FUCKNOVELPIA",
+                // " — Read in English · FUCKNOVELPIA" y el genérico " · FUCKNOVELPIA"
+                ?.removeSuffix(" — Read in English · FUCKNOVELPIA")
                 ?.removeSuffix(" · Read on FUCKNOVELPIA")
                 ?.removeSuffix(" · FUCKNOVELPIA")
                 ?.trim()

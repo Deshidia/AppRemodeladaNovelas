@@ -34,6 +34,16 @@ class CloudflareKiller : Interceptor {
         /** Pausa entre intentos del bypass: arrancar otra sesión de Turnstile sin dejar
          * reposar unos instantes suele repetir el mismo resultado. */
         const val BYPASS_RETRY_DELAY_MS = 800L
+
+        /**
+         * User-Agent con el que se ganó el cf_clearance de cada host. Cloudflare LIGA la
+         * clearance al UA que resolvió el challenge: replicar con otro UA invalida la cookie
+         * y devuelve un challenge nuevo. Antes se tomaba WebViewResolver.webViewUserAgent, que
+         * cualquier otro WebView del proceso (otros proveedores) sobreescribe con su UA: el
+         * resultado era que la réplica fallaba intermitentemente "sin motivo" según qué
+         * WebView hubiera corrido último.
+         */
+        val hostUserAgent = ConcurrentHashMap<String, String>()
     }
 
     /*//this is used to testing
@@ -99,6 +109,13 @@ class CloudflareKiller : Interceptor {
             }
         }
 
+        // Último intento. Si el bypass ganó cf_clearance (aunque su réplica se hubiera
+        // seguido considerando challenge), la usamos: salir aquí SIN cookies repite el
+        // 403 del challenge y tira por tierra el WebView entero.
+        val finalCookies = savedCookies[host] ?: getAllCookiesForUrl(url)
+        if (finalCookies.containsKey("cf_clearance")) {
+            return@runBlocking proceed(cleanRequest, finalCookies)
+        }
         return@runBlocking chain.proceed(cleanRequest)
     }
 
@@ -109,20 +126,33 @@ class CloudflareKiller : Interceptor {
 
         // Cloudflare marca sus challenges explícitamente con "cf-mitigated: challenge"
         // (es como distingue chapter.php: 403 con esa cabecera, sin texto en el cuerpo).
+        // Es la señal autoritativa: decide sola, sin mirar el cuerpo.
         val isMitigatedChallenge = response.header("cf-mitigated")
             ?.contains("challenge", ignoreCase = true) == true
+        if (isMitigatedChallenge) return true
 
         // Read a small sample of the body to check for challenge scripts.
         val bodySample = runCatching {
             response.peekBody(1024 * 10).string().lowercase()
         }.getOrDefault("")
 
+        // Marcadores FUERTES: solo aparecen en intersticiales reales de Cloudflare.
         val isChallengeBody = bodySample.contains("cf-browser-verification") ||
                 bodySample.contains("checking your browser") ||
                 bodySample.contains("just a moment") ||
-                bodySample.contains("/cdn-cgi/") ||
                 bodySample.contains("one moment...") ||
                 bodySample.contains("un momento…")
+
+        // "/cdn-cgi/" NO es un marcador de challenge por sí solo: Cloudflare inyecta
+        // snippets legítimos ("/cdn-cgi/challenge-platform/scripts/jsd/main.js") al FINAL
+        // de las páginas NORMALES de los sitios que protege (medido en fucknovelpia.com:
+        // index.php, search.php y las fichas llevan ese tail; una página pequeña vista ya
+        // descomprimida puede meterlo en los primeros 10 KB de peekBody). Tratarlo como
+        // challenge en un 200 descartaba respuestas correctas tras un bypass exitoso y
+        // borraba las cf_clearance recién ganadas, forzando otro WebView en cada carga.
+        // Solo sirve como evidencia de apoyo en códigos de error, donde las cabeceras
+        // ya suelen acusar a Cloudflare.
+        val isCdnCgiBody = bodySample.contains("/cdn-cgi/")
 
         // --- Portado del oficial QuickNovel: si se pide esperar un selector, se considera
         // challenge mientras el selector no exista en el cuerpo (hasta 500 KB) ---
@@ -138,27 +168,38 @@ class CloudflareKiller : Interceptor {
 
         // Un 429 sin marca de challenge es un límite de tasa: abrir un WebView no lo
         // resuelve y solo añade espera; lo cubren los reintentos con pausa del provider.
-        if (response.code == 429) return isMitigatedChallenge || isChallengeBody
+        if (response.code == 429) return isChallengeBody || isCdnCgiBody
 
         if (response.code in listOf(403, 503)) {
-            if (hasCloudflareHeaders || isChallengeBody) return true
+            if (hasCloudflareHeaders || isChallengeBody || isCdnCgiBody) return true
         }
 
+        // Redirigir a /cdn-cgi/ sí es señal de challenge en cualquier código;
+        // en un 2xx solo cuentan los marcadores fuertes.
         return response.header("location")
             .orEmpty()
             .lowercase()
-            .contains("/cdn-cgi/") || isMitigatedChallenge || isChallengeBody
+            .contains("/cdn-cgi/") || isChallengeBody
     }
 
     /**
      * Reconstructs the request to mirror a real browser's identity
      * This clones the WebView's header order and Client Hints to bypass bot detection
      */
-    private suspend fun proceed(request: Request, cookiesMap: Map<String, String>): Response {
+    private suspend fun proceed(
+        request: Request,
+        cookiesMap: Map<String, String>,
+        uaOverride: String? = null,
+    ): Response {
         val host = request.url.host
-        val ua = WebViewResolver.webViewUserAgent
-                ?: WebViewResolver.getWebViewUserAgent()
-                ?: USER_AGENT
+        // El UA DEBE ser el mismo que resolvió el challenge (cf_clearance va ligado a él).
+        // chromeifyUserAgent es idempotente: da igual si el UA guardado viene ya presentado
+        // como Chrome (bypass de este interceptor) o es el WebView desnudo de otro proveedor.
+        val ua = uaOverride
+            ?: hostUserAgent[host]
+            ?: WebViewResolver.chromeifyUserAgent(WebViewResolver.webViewUserAgent)
+            ?: WebViewResolver.chromeifyUserAgent(WebViewResolver.getWebViewUserAgent())
+            ?: USER_AGENT
         val captured = WebViewResolver.capturedHeaders[host] ?: emptyMap()
 
         val builder = Headers.Builder()
@@ -219,6 +260,14 @@ class CloudflareKiller : Interceptor {
         // Los managed challenges de Cloudflare (Turnstile) pueden no superar la primera
         // evaluación del WebView. Se reintenta con cookies limpias: cada intento arranca
         // una sesión nueva y a menudo la segunda ronda sí emite cf_clearance.
+        // UA determinista para todo el bypass: el mismo con el que el WebView resuelve el
+        // challenge es el de la réplica OkHttp. Si getWebViewUserAgent() aún no está en caché
+        // puede devolver null y entonces userAgent=null activa el camino useChromeUserAgent
+        // de dentro del resolver, que hace el mismo chromeify sobre el UA real del WebView.
+        val bypassUa = WebViewResolver.chromeifyUserAgent(WebViewResolver.webViewUserAgent)
+            ?: WebViewResolver.chromeifyUserAgent(WebViewResolver.getWebViewUserAgent())
+            ?: USER_AGENT
+
         repeat(BYPASS_ATTEMPTS) { attempt ->
             Log.d(TAG, "Loading webview to solve cloudflare for ${request.url} (intento ${attempt + 1}/$BYPASS_ATTEMPTS)")
             clearCookiesForHost(request.url)
@@ -230,8 +279,8 @@ class CloudflareKiller : Interceptor {
                 // --- Portado del oficial QuickNovel ---
                 selectorToFinish = selectorToFinish,
                 scriptToFinish = scriptToFinish,
-                // Cloudflare needs default user agent
-                userAgent = null,
+                // UA fijo e idéntico al de la réplica: cf_clearance queda ligado a él
+                userAgent = bypassUa,
                 // Cannot use okhttp (i think intercepting cookies fails which causes the issues)
                 useOkhttp = false,
                 // Present as Chrome: the WebView UA markers make managed challenges loop
@@ -248,7 +297,17 @@ class CloudflareKiller : Interceptor {
             val cookies = getAllCookiesForUrl(url)
             if (cookies.containsKey("cf_clearance")) {
                 savedCookies[host] = cookies
-                return proceed(request, cookies)
+                hostUserAgent[host] = bypassUa
+                val replayed = proceed(request, cookies, bypassUa)
+                if (!looksLikeCloudflareChallenge(replayed, selectorToFinish)) {
+                    return replayed
+                }
+                // El clearance se ganó pero la réplica sigue en challenge (p. ej. la petición
+                // de OkHttp no es idéntica a la del WebView). Devolver esta respuesta sería
+                // devolver un challenge; se cierra y se informa de fallo para que el llamador
+                // use su último recurso con las mismas cookies/UA ya guardadas.
+                replayed.close()
+                return null
             }
 
             // Reposo entre rondas: la reevaluación tras un primer intento fallido

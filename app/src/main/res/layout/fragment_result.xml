@@ -450,7 +450,8 @@ Translator: Rainbow Turtle" />
                                 tools:visibility="visible" />
 
                             <!-- Nombres alternativos (solo fuentes que los dan, por ahora
-                                 NovelUpdates): ocultos hasta pulsar "Autor:" en la línea de arriba. -->
+                                 NovelUpdates): uno por línea, ocultos hasta pulsar "Autor:";
+                                 tocar un nombre lo copia al portapapeles. -->
                             <TextView
                                 android:id="@+id/result_novel_alt_names"
                                 android:layout_width="wrap_content"
@@ -459,7 +460,7 @@ Translator: Rainbow Turtle" />
                                 android:textColor="?attr/textColor"
                                 android:textSize="13sp"
                                 android:visibility="gone"
-                                tools:text="Nombres alternativos: Nombre A, Nombre B" />
+                                tools:text="Nombres alternativos:&#10;Nombre A&#10;Nombre B" />
 
                             <com.google.android.material.chip.ChipGroup
                                 android:id="@+id/result_tag"

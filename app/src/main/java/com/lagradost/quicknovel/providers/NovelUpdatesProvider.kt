@@ -32,6 +32,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
 import java.net.URI
 import java.net.URLEncoder
 
@@ -434,7 +435,10 @@ class NovelUpdatesProvider : MainAPI() {
             // Nombres alternativos ("Associated Names"): la ficha los muestra debajo de la
             // línea de autor, ocultos hasta pulsar "Autor:" (ver ResultFragment.setupAuthorLine).
             alternativeNames = novelUpdatesAssociatedNames(document).ifEmpty { null }
-            synopsis = document.selectFirst("#editdescription")?.text()?.trim()
+            // La sinopsis conserva los saltos de párrafo originales (br y párrafos), que
+            // luego pinta el TextView (html() los convierte a <br> para la ficha).
+            synopsis = document.selectFirst("#editdescription")
+                ?.let(::elementTextWithLineBreaks)
                 ?.takeIf { it.isNotBlank() }
             tags = (document.select("#seriesgenre a") + document.select("#showtags a"))
                 .map { it.text().trim() }
@@ -995,28 +999,83 @@ class NovelUpdatesProvider : MainAPI() {
 
 /**
  * Nombres alternativos ("Associated Names") del widget de la ficha de NovelUpdates: el
- * contenido de `#editassociated`, con un nombre por `<br>`. Se recorren los nodos en orden
- * —el `.text()` del bloque entero juntaría todos los nombres sin separador— cortando en cada
- * `<br>`, y se recorta y descarta lo que queda vacío. El texto de cada nombre se conserva tal
- * cual (incluidas las aclaraciones que el sitio pega al nombre, p. ej. "(Web Novel)") y se
- * deduplica. Sin widget o vacío devuelve lista vacía.
+ * contenido de `#editassociated`, con un nombre por línea ([elementTextWithLineBreaks]
+ * convierte cada `<br>` en salto). Se descartan las líneas vacías y se deduplica. El texto
+ * de cada nombre se conserva tal cual (incluidas las aclaraciones que el sitio pega al
+ * nombre, p. ej. "(Web Novel)"). Sin widget o vacío devuelve lista vacía.
  */
-internal fun novelUpdatesAssociatedNames(document: Document): List<String> {
-    val body = document.selectFirst("#editassociated") ?: return emptyList()
-    val names = mutableListOf<String>()
-    val current = StringBuilder()
-    fun flush() {
-        val name = current.toString().trim()
-        current.setLength(0)
-        if (name.isNotEmpty()) names.add(name)
-    }
-    for (node in body.childNodes()) {
+internal fun novelUpdatesAssociatedNames(document: Document): List<String> =
+    document.selectFirst("#editassociated")
+        ?.let(::elementTextWithLineBreaks)
+        ?.split('\n')
+        ?.map { it.trim() }
+        ?.filter { it.isNotEmpty() }
+        ?.distinct()
+        ?: emptyList()
+
+/**
+ * Texto de un bloque HTML conservando sus saltos de párrafo originales: cada `<br>` y cada
+ * cierre de una etiqueta de bloque (`<p>`, `<div>`, `<li>`, encabezados...) es un salto de
+ * línea; el resto del espacio en blanco del fuente (la indentación del HTML, los saltos
+ * dentro de un texto) se colapsa a espacio, igual que haría el navegador al renderizarlo.
+ * Las líneas se recortan y las rachas de líneas vacías se dejan en UNA sola (el hueco que
+ * separa dos párrafos), sin líneas vacías al principio ni al final.
+ */
+internal fun elementTextWithLineBreaks(element: Element): String {
+    val blockTags = setOf("p", "div", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6")
+    val whitespace = Regex("\\s+")
+    val raw = StringBuilder()
+
+    fun appendNode(node: org.jsoup.nodes.Node) {
         when (node) {
-            is org.jsoup.nodes.TextNode -> current.append(node.text())
-            is org.jsoup.nodes.Element ->
-                if (node.tagName() == "br") flush() else current.append(node.text())
+            is org.jsoup.nodes.TextNode -> {
+                // jsoup 1.22 NO normaliza el texto de un TextNode: se colapsa a mano
+                // (nbsp incluido), igual que haría el navegador al renderizarlo
+                val text = node.text()
+                    .replace('\u00A0', ' ')
+                    .trim()
+                    .replace(whitespace, " ")
+                if (text.isEmpty()) {
+                    // separador del fuente entre dos fragmentos ("Texto <b>x</b> y ...")
+                    if (raw.isNotEmpty() && !raw.endsWith('\n') && !raw.endsWith(' ')) raw.append(' ')
+                } else {
+                    if (raw.isNotEmpty() && !raw.endsWith('\n') && !raw.endsWith(' ')) raw.append(' ')
+                    raw.append(text)
+                }
+            }
+
+            is org.jsoup.nodes.Element -> when (node.tagName().lowercase()) {
+                "br" -> raw.append('\n')
+                else -> {
+                    node.childNodes().forEach { appendNode(it) }
+                    if (node.tagName().lowercase() in blockTags) raw.append('\n')
+                }
+            }
+
+            else -> Unit
         }
     }
-    flush()
-    return names.distinct()
+
+    element.childNodes().forEach { appendNode(it) }
+
+    // Recorta cada línea y deja las rachas de líneas vacías en un solo hueco de párrafo
+    val out = StringBuilder()
+    var wrote = false
+    var blanks = 0
+    for (line in raw.toString().split('\n')) {
+        val trimmed = line.trim()
+        when {
+            trimmed.isEmpty() -> if (wrote) blanks++
+            else -> {
+                if (wrote) {
+                    out.append('\n')
+                    if (blanks > 0) out.append('\n')
+                }
+                out.append(trimmed)
+                wrote = true
+                blanks = 0
+            }
+        }
+    }
+    return out.toString()
 }
