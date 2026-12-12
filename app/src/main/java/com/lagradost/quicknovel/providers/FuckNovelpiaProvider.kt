@@ -21,6 +21,12 @@ import com.lagradost.quicknovel.newStreamResponse
 import com.lagradost.quicknovel.util.Coroutines.ioSafe
 import com.lagradost.quicknovel.util.PosterUrlRepair
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import org.jsoup.nodes.Document
 import java.util.concurrent.ConcurrentHashMap
@@ -64,10 +70,9 @@ import kotlin.random.Random
  *
  * Búsqueda: la pantalla de búsqueda de la app consulta TODOS los proveedores a
  * la vez, así que el apartado de la portada ([lastMainPageTag]) solo es una
- * pista. Por eso además hay un filtro de búsqueda explícito "Origen"
- * ([searchFilters]): el usuario elige "Raws" en el embudo de la pantalla de
- * búsqueda y solo se consulta la web hermana (index.php?q=), nunca la principal.
- * Sin filtro elegido, manda el último apartado visitado.
+ * pista. El filtro "Origen" ([searchFilters]) quedó sin entrada en la pantalla
+ * de búsqueda (ahí no se filtra por proveedor); sin filtro elegido, manda el
+ * último apartado visitado.
  */
 class FuckNovelpiaProvider : MainAPI() {
 
@@ -199,6 +204,14 @@ class FuckNovelpiaProvider : MainAPI() {
         /** Pausa entre rondas tras un challenge: una petición nueva a veces pasa sola. */
         const val BLOCKED_DELAY_MS = 1_500L
 
+        /**
+         * Las páginas de challenge/WAF de Cloudflare son diminutas. Por encima de este
+         * tamaño (fichas de >1 MB, listados) NO se recorre el DOM entero con body().text()
+         * solo para buscar marcadores de bloqueo: eso copiaba y pasaba a minúsculas
+         * megabytes de texto en CADA petición.
+         */
+        const val SMALL_PAGE_CHARS = 30_000
+
         /** Valor del tag "Raws" en el selector de la portada */
         const val RAWS_TAG = "raws"
 
@@ -239,6 +252,17 @@ class FuckNovelpiaProvider : MainAPI() {
          * precargar el siguiente capítulo mientras se lee (ver [loadHtml]).
          */
         val nextChapterUrl = ConcurrentHashMap<String, String>()
+
+        /**
+         * Capítulos en descarga ahora mismo (URL → petición compartida). Sin esto, la
+         * precarga y la petición del usuario por el MISMO capítulo corrían dos veces: con el
+         * challenge de Cloudflare de chapter.php eso eran dos bypass por WebView seguidos
+         * (cada uno con mutex global y hasta 60 s), y el usuario esperaba a ambos.
+         */
+        val inflightChapters = ConcurrentHashMap<String, Deferred<String>>()
+
+        /** Ámbito propio: si quien pidió el capítulo se cancela, la descarga compartida sigue. */
+        val inflightScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 
     /**
@@ -352,7 +376,11 @@ class FuckNovelpiaProvider : MainAPI() {
 
         val document = response.document
         val title = document.title().lowercase()
-        val body = document.body()?.text()?.lowercase().orEmpty()
+        val body = if (response.text.length < SMALL_PAGE_CHARS) {
+            document.body()?.text()?.lowercase().orEmpty()
+        } else {
+            ""
+        }
         val plainBody = body.trim()
 
         val blocked = title.contains("just a moment") ||
@@ -826,7 +854,26 @@ class FuckNovelpiaProvider : MainAPI() {
     /** Descarga y extrae un capítulo guardándolo en [chapterCache]; para precargas silenciosas. */
     private suspend fun prefetchChapter(url: String) {
         if (chapterCache.get(url) != null) return
-        chapterCache.put(url, fetchChapterHtml(url))
+        fetchChapterHtmlShared(url)
+    }
+
+    /**
+     * Descarga un capítulo compartiendo la petición en curso si ya hay una para la misma
+     * URL (precarga + lector). El resultado se guarda en [chapterCache] dentro de la propia
+     * descarga, así que no se pierde aunque quien la lanzó ya se haya cancelado.
+     */
+    private suspend fun fetchChapterHtmlShared(url: String): String {
+        val created = inflightScope.async(start = CoroutineStart.LAZY) {
+            fetchChapterHtml(url).also { chapterCache.put(url, it) }
+        }
+        val existing = inflightChapters.putIfAbsent(url, created)
+        if (existing != null) {
+            created.cancel()
+            return existing.await()
+        }
+        created.invokeOnCompletion { inflightChapters.remove(url, created) }
+        created.start()
+        return created.await()
     }
 
     override suspend fun load(url: String): LoadResponse? {
@@ -846,8 +893,17 @@ class FuckNovelpiaProvider : MainAPI() {
                 ?.takeIf { it.isNotBlank() }
             ?: throw ErrorLoadingException("No se encontró el título de la novela en FuckNovelpia.")
 
-        val poster = document.selectFirst("meta[property='og:image']")?.attr("content")
-            ?.trim()?.takeIf { it.isNotBlank() }
+        // Medido 2026-12-13 en fichas reales: og:image apunta a covers/<hash>/cover.webp
+        // (404), mientras que la imagen de cabecera de la propia web ya sirve
+        // covers/<hash>/cover_thumb.jpg. La imagen que pinta la web manda; og:image
+        // (reparado) queda de respaldo.
+        val heroPoster = document.selectFirst("img.cover__img, img[alt\$=' cover']")
+            ?.let { img -> img.attr("src").ifBlank { img.attr("data-src") }.trim() }
+            ?.takeIf { it.isNotBlank() && !it.startsWith("data:") }
+            ?.let { fixUrl(it) }
+        val poster = heroPoster
+            ?: document.selectFirst("meta[property='og:image']")?.attr("content")
+                ?.trim()?.takeIf { it.isNotBlank() }
             ?: document.selectFirst(".cover img, .hero-cover img, .novel-cover img")?.let {
                 val imageUrl = it.attr("src").ifBlank { it.attr("data-src") }
                     .ifBlank { it.attr("data-lazy-src") }
@@ -1065,8 +1121,7 @@ class FuckNovelpiaProvider : MainAPI() {
             logD("loadHtml → $url (caché)")
             return it
         }
-        val html = fetchChapterHtml(url)
-        chapterCache.put(url, html)
+        val html = fetchChapterHtmlShared(url)
 
         // Precarga del siguiente capítulo en segundo plano: al pulsar "siguiente"
         // ya está en [chapterCache] y abre al instante. Silenciosa a propósito: si

@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.jsoup.Jsoup
 
 data class OnGoingSearch(
@@ -65,6 +66,9 @@ class APIRepository(val api: MainAPI) {
         // Peticiones simultáneas a Google Translate. Los metadatos son 1-2 trozos; los nombres de
         // capítulo pueden ser decenas, por eso se hacen en paralelo (y fuera de la ficha).
         private const val METADATA_TRANSLATION_PARALLELISM = 3
+
+        // Tope de espera para traducir sinopsis y etiquetas al abrir una ficha.
+        private const val METADATA_TRANSLATION_TIMEOUT_MS = 8_000L
         private const val CHAPTER_TRANSLATION_PARALLELISM = 4
 
         // Scope de aplicación: la traducción de capítulos sigue aunque se cierre la ficha, así
@@ -218,12 +222,17 @@ class APIRepository(val api: MainAPI) {
             if (tags != null) toTranslate.addAll(tags)
             if (toTranslate.isEmpty()) return
 
-            val translated = GoogleTranslateOnline.onlineTranslate(
-                toTranslate,
-                api.lang,
-                "es",
-                parallelism = METADATA_TRANSLATION_PARALLELISM
-            )
+            // Sinopsis y etiquetas son solo estética: si Google Translate va lento o está
+            // bloqueado (3 reintentos con timeouts de 15-30 s cada uno) la ficha NO debe
+            // quedarse esperando; se muestra el texto original.
+            val translated = withTimeoutOrNull(METADATA_TRANSLATION_TIMEOUT_MS) {
+                GoogleTranslateOnline.onlineTranslate(
+                    toTranslate,
+                    api.lang,
+                    "es",
+                    parallelism = METADATA_TRANSLATION_PARALLELISM
+                )
+            } ?: return
 
             if (translated.size == toTranslate.size) {
                 var index = 0
