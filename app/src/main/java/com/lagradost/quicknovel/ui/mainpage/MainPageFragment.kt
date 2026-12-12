@@ -4,6 +4,7 @@ import android.content.res.Configuration
 import android.os.Bundle
 import android.view.View
 import android.widget.ImageView
+import android.widget.TextView
 import androidx.appcompat.widget.SearchView
 import androidx.core.view.isGone
 import androidx.core.view.isInvisible
@@ -11,12 +12,14 @@ import androidx.core.view.isVisible
 import androidx.fragment.app.viewModels
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.lagradost.quicknovel.PageFilterGroup
 import com.lagradost.quicknovel.R
 import com.lagradost.quicknovel.databinding.FragmentMainpageBinding
 import com.lagradost.quicknovel.mvvm.Resource
 import com.lagradost.quicknovel.mvvm.observe
 import com.lagradost.quicknovel.mvvm.observeNullable
 import com.lagradost.quicknovel.ui.BaseFragment
+import com.lagradost.quicknovel.ui.search.SearchFiltersDialog
 import com.lagradost.quicknovel.ui.setRecycledViewPool
 import com.lagradost.quicknovel.util.SingleSelectionHelper.showDialog
 import com.lagradost.quicknovel.util.UIHelper.fixPaddingStatusbar
@@ -311,9 +314,46 @@ class MainPageFragment : BaseFragment<FragmentMainpageBinding>(
             }
         }
 
+        // Desplegables propios del proveedor (p. ej. NovelUpdates: los filtros del series-finder).
+        // En el resto de proveedores la lista está vacía y la fila no se ve: no cambia nada.
+        val pageFilterGroups = viewModel.api.pageFilterGroups
+        val pageFilterChips = ArrayList<Pair<PageFilterGroup, TextView>>()
+        for (group in pageFilterGroups) {
+            val chip = layoutInflater.inflate(
+                R.layout.view_page_filter_spinner,
+                binding.mainpageFilterHolder,
+                false
+            ) as TextView
+            chip.setOnClickListener { view ->
+                val context = view.context
+                SearchFiltersDialog.showGroup(
+                    context,
+                    viewModel.mainApi,
+                    group,
+                    viewModel.currentFilters.value.orEmpty()
+                ) { values -> viewModel.setPageFilters(values) }
+            }
+            binding.mainpageFilterHolder.addView(chip)
+            pageFilterChips.add(group to chip)
+        }
+        observe(viewModel.currentFilters) { values ->
+            for ((group, chip) in pageFilterChips) {
+                chip.text = "${group.label}: " +
+                        SearchFiltersDialog.groupSummary(chip.context, group, values)
+            }
+        }
+
+        // La fila General/Tag/Order solo tiene sentido si el proveedor trae listas que la llenen;
+        // si no, se oculta la barra vacía (la del proveedor la sustituyen los desplegables de arriba).
+        val hasLegacySpinners = viewModel.api.mainCategories.isNotEmpty() ||
+                viewModel.api.orderBys.isNotEmpty() ||
+                viewModel.api.tags.isNotEmpty()
+
         observe(viewModel.isInSearch) {
             isInSearch = it
-            binding.mainpageSortbyHolder.isGone = it // CANT USE FILTER ON A SEARCHERS
+            // CANT USE FILTER ON A SEARCHERS: ni la fila de orden ni los desplegables del proveedor
+            binding.mainpageSortbyHolder.isGone = it || !hasLegacySpinners
+            binding.mainpageFilterHolder.isGone = it || pageFilterGroups.isEmpty()
         }
     }
 }

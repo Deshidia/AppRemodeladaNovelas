@@ -7,6 +7,7 @@ import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import com.lagradost.quicknovel.MainAPI
+import com.lagradost.quicknovel.PageFilterGroup
 import com.lagradost.quicknovel.R
 import com.lagradost.quicknovel.SearchFilter
 import com.lagradost.quicknovel.SearchFilterOption
@@ -41,6 +42,81 @@ object SearchFiltersDialog {
         val working = LinkedHashMap<String, List<String>>()
         working.putAll(current)
         showMain(context, api, working, onApply)
+    }
+
+    /**
+     * Desplegable de la pestaña de inicio de un proveedor ([MainAPI.pageFilterGroups]). Con
+     * un solo filtro abre directamente su selector; con varios (p. ej. Géneros: incluir +
+     * excluir + combinación), un pequeño menú con cada uno y su valor actual más una entrada
+     * para restablecerlos. Cualquier cambio se aplica al momento por [onApply], como en los
+     * desplegables de otros proveedores; cancelar sin cambiar nada no recarga nada.
+     */
+    fun showGroup(
+        context: Context,
+        api: MainAPI,
+        group: PageFilterGroup,
+        current: Map<String, List<String>>,
+        onApply: (Map<String, List<String>>) -> Unit
+    ) {
+        val working = LinkedHashMap<String, List<String>>()
+        working.putAll(current)
+
+        // Aplica solo si la edición cambió algo (abrir y cancelar no recarga la pestaña)
+        val applyIfChanged = { snapshot: Map<String, List<String>> ->
+            if (working != snapshot) onApply(LinkedHashMap(working))
+        }
+
+        if (group.filters.size == 1) {
+            val filter = group.filters.first()
+            val snapshot = LinkedHashMap(working)
+            edit(context, api, filter, working) { applyIfChanged(snapshot) }
+            return
+        }
+
+        val items = ArrayList<String>()
+        for (filter in group.filters) {
+            items.add("${filter.label}: ${summary(context, filter, working)}")
+        }
+        items.add(context.getString(R.string.search_filters_reset))
+
+        context.showDialog(
+            items = items,
+            selectedIndex = -1,
+            name = group.label,
+            showApply = false,
+            dismissCallback = {},
+            callback = { index ->
+                val snapshot = LinkedHashMap(working)
+                val filter = group.filters.getOrNull(index)
+                if (filter == null) {
+                    // Restablecer: quita todos los valores del grupo
+                    for (f in group.filters) {
+                        working.remove(f.key)
+                        f.operatorKey?.let { working.remove(it) }
+                    }
+                    applyIfChanged(snapshot)
+                } else {
+                    edit(context, api, filter, working) { applyIfChanged(snapshot) }
+                }
+            }
+        )
+    }
+
+    /** Texto corto del desplegable de un grupo: "Cualquiera" o cuántos valores hay elegidos
+     *  (se cuentan solo las listas incluir/excluir; el Y/O es cómo se combinan, no una elección). */
+    fun groupSummary(
+        context: Context,
+        group: PageFilterGroup,
+        values: Map<String, List<String>>
+    ): String {
+        val selected = group.filters
+            .filter { it.type == SearchFilterType.MULTI }
+            .sumOf { values[it.key].orEmpty().size }
+        return if (selected == 0) {
+            context.getString(R.string.search_filters_any)
+        } else {
+            context.getString(R.string.search_filters_n_selected, selected)
+        }
     }
 
     // ---------------------------------------------------------------------------------------------

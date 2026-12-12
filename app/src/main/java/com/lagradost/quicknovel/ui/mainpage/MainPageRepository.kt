@@ -22,7 +22,23 @@ class MainPageRepository(val api: APIRepository) {
         )
     }
 
+    /** Página de inicio con los desplegables del proveedor ([MainAPI.pageFilterGroups]). */
+    suspend fun loadMainPage(
+        page: Int,
+        filters: Map<String, List<String>>,
+    ): Resource<HeadMainPageResponse> {
+        return api.loadMainPage(page, filters)
+    }
+
     suspend fun search(query: String): Resource<List<SearchResponse>> {
         return api.search(query)
+    }
+
+    /** Búsqueda dentro de la pestaña, combinada con los desplegables elegidos. */
+    suspend fun search(
+        query: String,
+        filters: Map<String, List<String>>,
+    ): Resource<List<SearchResponse>> {
+        return api.search(query, filters)
     }
 }

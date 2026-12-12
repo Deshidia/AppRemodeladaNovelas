@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.lagradost.quicknovel.APIRepository
 import com.lagradost.quicknovel.CommonActivity.activity
+import com.lagradost.quicknovel.MainAPI
 import com.lagradost.quicknovel.SearchResponse
 import com.lagradost.quicknovel.mvvm.Resource
 import com.lagradost.quicknovel.mvvm.map
@@ -16,6 +17,9 @@ import kotlinx.coroutines.launch
 class MainPageViewModel : ViewModel() {
     lateinit var repo: MainPageRepository
     val api: APIRepository get() = repo.api
+
+    /** El [MainAPI] activo, para las UI que lo necesitan directo (p. ej. SearchFiltersDialog). */
+    val mainApi: MainAPI get() = api.api
     private var hasInit = false
 
     /*private val searchCards: MutableLiveData<ArrayList<SearchResponse>> by lazy {
@@ -48,6 +52,14 @@ class MainPageViewModel : ViewModel() {
     }
     val currentTag: MutableLiveData<Int> by lazy {
         MutableLiveData<Int>(null)
+    }
+
+    /**
+     * Valores elegidos en los desplegables del proveedor ([MainAPI.pageFilterGroups]). Se
+     * aplican a la carga de la pestaña y a su búsqueda; vacío = la pestaña de siempre.
+     */
+    val currentFilters: MutableLiveData<Map<String, List<String>>> by lazy {
+        MutableLiveData<Map<String, List<String>>>(emptyMap())
     }
 
     val loadingMoreItems: MutableLiveData<Boolean> by lazy {
@@ -85,7 +97,7 @@ class MainPageViewModel : ViewModel() {
         currentPage.postValue(0)
         isInSearch.postValue(true)
         viewModelScope.launch {
-            val res = repo.search(query)
+            val res = repo.search(query, currentFilters.value.orEmpty())
             currentCards.postValue(res.map { x ->
                 SearchResponseList(
                     items = x,
@@ -144,11 +156,20 @@ class MainPageViewModel : ViewModel() {
         load(0, mainCategory = currentMainCategory.value, orderBy = to, tag = currentTag.value)
     }
 
+    /** Desplegables del proveedor cambiados: se guarda y se recarga la pestaña. */
+    fun setPageFilters(values: Map<String, List<String>>) {
+        currentFilters.postValue(values)
+        // Se pasan también por parámetro: load se ejecuta al instante (Main.immediate) y el
+        // postValue aún no habría dejado el valor nuevo en currentFilters.
+        load(0, currentMainCategory.value, currentOrderBy.value, currentTag.value, values)
+    }
+
     fun load(
         page: Int?,
         mainCategory: Int?,
         orderBy: Int?,
         tag: Int?,
+        filters: Map<String, List<String>>? = null,
     ) {
         currentTag.postValue(tag)
         currentOrderBy.postValue(orderBy)
@@ -164,9 +185,16 @@ class MainPageViewModel : ViewModel() {
         if (page != 0) {
             loadingMoreItems.postValue(true)
         }
+        val pageFilters = filters ?: currentFilters.value
         viewModelScope.launch {
             //val copy = if (cPage == 0) ArrayList() else cards.value
-            when (val res = repo.loadMainPage(cPage + 1, mainCategory, orderBy, tag)) {
+            when (val res =
+                if (pageFilters.isNullOrEmpty()) {
+                    repo.loadMainPage(cPage + 1, mainCategory, orderBy, tag)
+                } else {
+                    repo.loadMainPage(cPage + 1, pageFilters)
+                }
+            ) {
                 is Resource.Success -> {
                     val response = res.value
                     currentUrl.postValue(response.url)

@@ -621,8 +621,13 @@ class WebLinkProvider : MainAPI() {
 
         // ---------- Extracción del contenido ----------
 
+        // Los primero son los contenedores concretos de las webs a las que más enlaza NovelUpdates
+        // (mismos selectores que usa el plugin de NovelUpdates de LNReader):
+        //  .cha-words / ._content -> webnovel.com   .part-content pre -> wattpad.com
+        //  .chp_raw -> scribblehub.com            .chapter-content -> wuxiaworld.com
         private val contentSelectors = listOf(
             ".post-body", "[itemprop*=articleBody]", ".p-novel__body", "#novel_honbun", "#chr-content", "#chapter-content", ".chapter-content", ".reading-content",
+            ".cha-words", "._content", ".part-content pre", ".chp_raw",
             ".text-left", "[itemprop=articleBody]", ".entry-content", ".post-content",
             "article", "#content", ".content", "main"
         )
@@ -632,7 +637,8 @@ class WebLinkProvider : MainAPI() {
             "svg", "button", "select", "ins.adsbygoogle", ".ads", ".advertisement",
             "#comments", ".comments", "#respond", ".sidebar", ".widget", ".sharedaddy",
             ".share-buttons", ".nav-links", ".navigation", ".related-posts",
-            ".post-footer", ".post-share-buttons", "#blog-pager", ".blog-pager", ".post-labels"
+            ".post-footer", ".post-share-buttons", "#blog-pager", ".blog-pager", ".post-labels",
+            ".wi_authornotes"
         ).joinToString(",")
 
         private fun textLength(e: Element) = e.text().length

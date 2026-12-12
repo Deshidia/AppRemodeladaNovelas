@@ -120,6 +120,25 @@ abstract class MainAPI {
     ): List<SearchResponse>? = search(query)
 
     /**
+     * Desplegables de la pestaña de inicio del proveedor, como los de [mainCategories]/
+     * [orderBys]/[tags], pero para filtros que no caben en esos tres (varios valores, incluir
+     * y excluir...). Cada [PageFilterGroup] es un desplegable; al cambiarlo se recarga la
+     * pestaña con [loadMainPage] (con filtros) y la búsqueda de la pestaña los pasa a
+     * [search] (con filtros). Vacío = la pestaña no enseña desplegables nuevos.
+     */
+    open val pageFilterGroups: List<PageFilterGroup> = emptyList()
+
+    /**
+     * Página de inicio con los valores de [pageFilterGroups] (`clave -> valores`). Solo se
+     * llama con algún valor elegido; sin filtros se usa la [loadMainPage] de siempre. El
+     * valor por defecto ignora los filtros (proveedores que no los soportan).
+     */
+    open suspend fun loadMainPage(
+        page: Int,
+        filters: Map<String, List<String>>
+    ): HeadMainPageResponse = loadMainPage(page, null, null, null)
+
+    /**
      * Obras de un autor dentro del proveedor. [authorUrl] es la URL que el propio
      * proveedor puso en [LoadResponse.authorUrl] (la página/búsqueda de autor de su web);
      * solo se llama con URLs que el proveedor entregó, nunca construidas desde fuera.
@@ -189,6 +208,16 @@ data class SearchFilter(
     val defaultOperator: String = "min",
     val lazyOptions: Boolean = false,
     val emptyLabel: String? = null,
+)
+
+/**
+ * Un desplegable de la pestaña de inicio. Agrupa uno o varios [SearchFilter] relacionados
+ * bajo una etiqueta: p. ej. un desplegable "Géneros" que maneja incluir, excluir y cómo
+ * combinar. Con un solo filtro es un desplegable simple como los de siempre.
+ */
+data class PageFilterGroup(
+    val label: String,
+    val filters: List<SearchFilter>,
 )
 
 class ErrorLoadingException(message: String? = null) : Exception(message)

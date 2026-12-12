@@ -6,6 +6,7 @@ import com.lagradost.quicknovel.HeadMainPageResponse
 import com.lagradost.quicknovel.LoadResponse
 import com.lagradost.quicknovel.MainActivity
 import com.lagradost.quicknovel.MainAPI
+import com.lagradost.quicknovel.PageFilterGroup
 import com.lagradost.quicknovel.R
 import com.lagradost.quicknovel.ReleaseStatus
 import com.lagradost.quicknovel.SearchFilter
@@ -42,7 +43,10 @@ import java.net.URLEncoder
  * un enlace `/extnu/<id>/` que redirige a la web del traductor.
  *
  *  - Inicio   -> /series-ranking/?rank=<semana>   (solo el ranking semanal, "Activity (Week)")
- *  - Búsqueda -> /series-finder/?sf=1&...         (con los mismos filtros que el formulario web)
+ *                o, con los desplegables de la pestaña (los cuatro apartados del series-finder:
+ *                Novel Type, Language, Genre y Tags, con incluir/excluir como en la web),
+ *                /series-finder/?sf=1&... ordenado por lo último actualizado
+ *  - Búsqueda -> /series-finder/?sf=1&...         (los mismos cuatro apartados de filtros)
  *  - Ficha    -> HTML de /series/<slug>/ + lista de capítulos por admin-ajax.php (nd_getchapters)
  *  - Capítulo -> se sigue la redirección de /extnu/ y el texto se extrae de la web externa con el
  *                extractor genérico de [WebLinkProvider].
@@ -107,6 +111,24 @@ class NovelUpdatesProvider : MainAPI() {
         return HeadMainPageResponse(url, list)
     }
 
+    /**
+     * Pestaña con los desplegables del series-finder ([pageFilterGroups]). Sin ningún valor
+     * elegido, el ranking semanal de siempre; con alguno, los resultados del finder para esos
+     * filtros ordenados por lo último actualizado (el orden por defecto del finder, como al
+     * abrir series-finder sin tocar nada) y paginado con `?pg=N`, la paginación nativa del
+     * propio finder (la misma que ya usa la búsqueda).
+     */
+    override suspend fun loadMainPage(
+        page: Int,
+        filters: Map<String, List<String>>,
+    ): HeadMainPageResponse {
+        if (filters.values.none { values -> values.any { it.isNotBlank() } }) {
+            return loadMainPage(page, null, null, null)
+        }
+        val url = finderUrl("", filters, page)
+        return HeadMainPageResponse(url, parseSeriesRows(getDocument(url)))
+    }
+
     private fun rankingUrl(rank: String, page: Int): String {
         val pg = if (page > 1) "&pg=$page" else ""
         return "$mainUrl/series-ranking/?rank=$rank$pg"
@@ -123,10 +145,26 @@ class NovelUpdatesProvider : MainAPI() {
     }
 
     // ---------------------------------------------------------------------------------------------
-    // Búsqueda: series-finder con todos sus filtros
+    // Búsqueda: series-finder con sus filtros
     // ---------------------------------------------------------------------------------------------
 
     override val searchFilters: List<SearchFilter> by lazy { buildSearchFilters() }
+
+    /**
+     * Los desplegables de la pestaña de NovelUpdates, en el mismo sitio (y con el mismo estilo)
+     * que los desplegables de otros proveedores. Solo los cuatro apartados del series-finder:
+     * Novel Type y Language son listas múltiples; Genre y Tags son grupos con incluir, excluir
+     * y su combinación Y/O, tal cual los maneja el formulario web.
+     */
+    override val pageFilterGroups: List<PageFilterGroup> by lazy {
+        fun filterOf(key: String) = searchFilters.first { it.key == key }
+        listOf(
+            PageFilterGroup("Novel Type", listOf(filterOf("nt"))),
+            PageFilterGroup("Language", listOf(filterOf("org"))),
+            PageFilterGroup("Genre", listOf(filterOf("gi"), filterOf("ge"), filterOf("mgi"))),
+            PageFilterGroup("Tags", listOf(filterOf("tgi"), filterOf("tge"), filterOf("mtgi"))),
+        )
+    }
 
     override suspend fun search(query: String): List<SearchResponse> = search(query, emptyMap())
 
@@ -234,37 +272,21 @@ class NovelUpdatesProvider : MainAPI() {
         )
         val andOr = options("And" to "and", "Or" to "or")
 
+        // Solo los apartados pedidos: Novel Type, Language, Genre y Tags (incluir/excluir).
+        // El resto del finder (orden, estado, números y fechas) se deja fuera a propósito.
         return listOf(
-            SearchFilter(
-                "sort", "Sort by", SearchFilterType.SINGLE,
-                options(
-                    "Last updated" to "sdate", "Rank" to "srank", "Rating" to "srate",
-                    "Reviews" to "sreview", "Chapters" to "srel", "Title" to "abc",
-                    "Readers" to "sread", "Frequency" to "sfrel",
-                ),
-                emptyLabel = "Default",
-            ),
-            SearchFilter(
-                "order", "Order", SearchFilterType.SINGLE,
-                options("Descending" to "desc", "Ascending" to "asc"),
-                emptyLabel = "Default",
-            ),
-            SearchFilter(
-                "ss", "Story status", SearchFilterType.SINGLE,
-                options("Completed" to "2", "Ongoing" to "3", "Hiatus" to "4"),
-            ),
-            SearchFilter(
-                "org", "Original language", SearchFilterType.MULTI,
-                options(
-                    "Chinese" to "495", "Filipino" to "9181", "Indonesian" to "9179",
-                    "Japanese" to "496", "Khmer" to "18657", "Korean" to "497",
-                    "Malaysian" to "9183", "Thai" to "9954", "Vietnamese" to "9177",
-                ),
-            ),
             SearchFilter(
                 "nt", "Novel type", SearchFilterType.MULTI,
                 options(
                     "Light Novel" to "2443", "Published Novel" to "26874", "Web Novel" to "2444",
+                ),
+            ),
+            SearchFilter(
+                "org", "Language", SearchFilterType.MULTI,
+                options(
+                    "Chinese" to "495", "Filipino" to "9181", "Indonesian" to "9179",
+                    "Japanese" to "496", "Khmer" to "18657", "Korean" to "497",
+                    "Malaysian" to "9183", "Thai" to "9954", "Vietnamese" to "9177",
                 ),
             ),
             SearchFilter("gi", "Genres (include)", SearchFilterType.MULTI, genres),
@@ -282,38 +304,6 @@ class NovelUpdatesProvider : MainAPI() {
             SearchFilter(
                 "mtgi", "Tags: combine with", SearchFilterType.SINGLE, andOr,
                 emptyLabel = "And (default)",
-            ),
-            SearchFilter(
-                "rl", "Chapters / releases", SearchFilterType.NUMBER,
-                operatorKey = "mrl",
-            ),
-            SearchFilter(
-                "rf", "Release frequency (days)", SearchFilterType.NUMBER,
-                operatorKey = "mrf", defaultOperator = "max",
-            ),
-            SearchFilter(
-                "rt", "Rating", SearchFilterType.NUMBER,
-                operatorKey = "mrt",
-            ),
-            SearchFilter(
-                "rtc", "Number of ratings", SearchFilterType.NUMBER,
-                operatorKey = "mrtc",
-            ),
-            SearchFilter(
-                "rvc", "Number of reviews", SearchFilterType.NUMBER,
-                operatorKey = "mrvc",
-            ),
-            SearchFilter(
-                "rct", "Readers", SearchFilterType.NUMBER,
-                operatorKey = "mrct",
-            ),
-            SearchFilter(
-                "dtf", "First release date", SearchFilterType.DATE,
-                operatorKey = "mdtf",
-            ),
-            SearchFilter(
-                "dt", "Last release date", SearchFilterType.DATE,
-                operatorKey = "mdt",
             ),
         )
     }

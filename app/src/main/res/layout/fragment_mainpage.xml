@@ -178,6 +178,22 @@
                 tools:text="Tag" />
         </LinearLayout>
 
+        <!-- Desplegables propios del proveedor (MainAPI.pageFilterGroups), p. ej. NovelUpdates
+             trae aquí los filtros del series-finder. Solo se rellena si el proveedor los declara. -->
+        <com.lagradost.quicknovel.widget.FlowLayout
+            android:id="@+id/mainpage_filter_holder"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="?attr/primaryGrayBackground"
+            android:paddingStart="8dp"
+            android:paddingTop="5dp"
+            android:paddingEnd="8dp"
+            android:paddingBottom="5dp"
+            android:visibility="gone"
+            app:itemSpacing="8dp"
+            app:layout_scrollFlags="scroll|enterAlways"
+            tools:visibility="visible" />
+
     </com.google.android.material.appbar.AppBarLayout>
 
     <com.lagradost.quicknovel.widget.AutofitRecyclerView

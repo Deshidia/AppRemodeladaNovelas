@@ -83,6 +83,7 @@ class APIRepository(val api: MainAPI) {
     val mainCategories: List<Pair<String, String>> get() = api.mainCategories
     val orderBys: List<Pair<String, String>> get() = api.orderBys
     val tags: List<Pair<String, String>> get() = api.tags
+    val pageFilterGroups: List<PageFilterGroup> get() = api.pageFilterGroups
 
 
     /**
@@ -341,6 +342,19 @@ class APIRepository(val api: MainAPI) {
     ): Resource<HeadMainPageResponse> {
         return safeApiCall {
             api.loadMainPage(page, mainCategory, orderBy, tag)
+        }
+    }
+
+    /**
+     * Página de inicio con los desplegables del proveedor ([MainAPI.pageFilterGroups]);
+     * solo se llama con algún valor elegido.
+     */
+    suspend fun loadMainPage(
+        page: Int,
+        filters: Map<String, List<String>>,
+    ): Resource<HeadMainPageResponse> {
+        return safeApiCall {
+            api.loadMainPage(page, filters)
         }
     }
 
