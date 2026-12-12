@@ -24,6 +24,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
+import coil3.network.NetworkHeaders
+import coil3.network.httpHeaders
 import coil3.request.Disposable
 import coil3.request.ImageRequest
 import com.fasterxml.jackson.annotation.JsonProperty
@@ -1869,19 +1871,50 @@ class ReadActivityViewModel : ViewModel() {
 
         val coilStore = object : CoilStore {
             override fun load(drawable: AsyncDrawable): ImageRequest {
-                val newUrl = drawable.destination.substringAfter("&url=")
-                val url =
-                    book.resolveUrl(
-                        if (newUrl.length > 8) { // we assume that it is not aHub url by length > 8
-                            URLDecoder.decode(newUrl)
-                        } else {
-                            drawable.destination
-                        }
-                    )
+                val destination = drawable.destination
 
-                return ImageRequest.Builder(context)
+                // El atajo de los proxies tipo aHub (`...&url=<url codificada>`):
+                // solo se decodifica el parámetro cuando EXISTE. Antes se hacía
+                // URLDecoder.decode() a la URL entera SIEMPRE (substringAfter
+                // ("&url=") sin coincidencia devolvía la URL completa), lo que
+                // corrompía URLs legítimas con '%', '+' o espacios en el nombre
+                // (p. ej. archivos de ilustraciones): la imagen fallaba
+                // "sin motivo" y no se veía en el lector.
+                val proxyIdx = destination.indexOf("&url=")
+                val url = if (proxyIdx >= 0) {
+                    val raw = destination.substring(proxyIdx + "&url=".length)
+                    val decoded = try {
+                        URLDecoder.decode(raw, "UTF-8")
+                    } catch (t: Throwable) {
+                        logError(t)
+                        raw
+                    }
+                    book.resolveUrl(decoded)
+                } else {
+                    book.resolveUrl(destination)
+                }
+
+                val builder = ImageRequest.Builder(context)
                     .data(url)
-                    .build()
+
+                // Cabeceras del proveedor para la imagen: User-Agent de navegador
+                // (el fetcher de Coil iba con el UA por defecto de OkHttp y
+                // algunos CDNs con filtro de bots lo rechazan) y, en proveedores
+                // con Cloudflare, el flag useCloudflareKiller — el interceptor
+                // solo abre el WebView si la respuesta es un challenge; una
+                // imagen normal (200/404) pasa sin tocar nada. En EPUB y otros
+                // libros sin proveedor no se añade nada (sus imágenes son
+                // internas o se resuelven en getChapterData).
+                (book as? QuickBook)?.data?.meta?.apiName?.let { apiName ->
+                    Apis.getApiFromNameNull(apiName)
+                        ?.fixPosterHeaders(mapOf("User-Agent" to USER_AGENT))
+                }?.let { headers ->
+                    val networkHeaders = NetworkHeaders.Builder()
+                    headers.forEach { (key, value) -> networkHeaders[key] = value }
+                    builder.httpHeaders(networkHeaders.build())
+                }
+
+                return builder.build()
             }
 
             override fun cancel(disposable: Disposable) {

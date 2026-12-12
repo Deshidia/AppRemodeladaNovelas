@@ -19,11 +19,13 @@ import com.lagradost.quicknovel.util.SingleSelectionHelper.showMultiDialog
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Diálogo para elegir los [MainAPI.searchFilters] de un proveedor.
+ * Diálogo de los filtros de un proveedor.
  *
- * Funciona como un menú: una lista con cada filtro y su valor actual; al tocar uno se abre su
- * selector (lista, multiselección o número/fecha) y al cerrarlo se vuelve a la lista. Solo al
- * pulsar "Buscar con estos filtros" se aplican los cambios; cerrar el diálogo los descarta.
+ * La pantalla de búsqueda ya no ofrece filtros por proveedor (no están estandarizados entre
+ * ellos): esto solo sirve a los desplegables de la pestaña de inicio ([MainAPI.pageFilterGroups]).
+ * Un grupo con varios filtros abre un menú con cada uno y su valor actual más una entrada para
+ * restablecerlos; cualquier cambio se aplica al momento por [onApply], y cancelar sin cambiar
+ * nada no recarga nada.
  */
 object SearchFiltersDialog {
     private const val OP_MIN = "min"
@@ -32,17 +34,6 @@ object SearchFiltersDialog {
 
     /** Opciones ya descargadas (listas largas como las etiquetas), por proveedor y filtro. */
     private val optionsCache = ConcurrentHashMap<String, List<SearchFilterOption>>()
-
-    fun show(
-        context: Context,
-        api: MainAPI,
-        current: Map<String, List<String>>,
-        onApply: (Map<String, List<String>>) -> Unit
-    ) {
-        val working = LinkedHashMap<String, List<String>>()
-        working.putAll(current)
-        showMain(context, api, working, onApply)
-    }
 
     /**
      * Desplegable de la pestaña de inicio de un proveedor ([MainAPI.pageFilterGroups]). Con
@@ -103,15 +94,19 @@ object SearchFiltersDialog {
     }
 
     /** Texto corto del desplegable de un grupo: "Cualquiera" o cuántos valores hay elegidos
-     *  (se cuentan solo las listas incluir/excluir; el Y/O es cómo se combinan, no una elección). */
+     *  (se cuentan las listas incluir/excluir y también los filtros de valor único con algo
+     *  elegido, como el orden; el Y/O es cómo se combinan, no una elección). */
     fun groupSummary(
         context: Context,
         group: PageFilterGroup,
         values: Map<String, List<String>>
     ): String {
-        val selected = group.filters
+        val multi = group.filters
             .filter { it.type == SearchFilterType.MULTI }
             .sumOf { values[it.key].orEmpty().size }
+        val single = group.filters
+            .count { it.type != SearchFilterType.MULTI && !values[it.key].isNullOrEmpty() }
+        val selected = multi + single
         return if (selected == 0) {
             context.getString(R.string.search_filters_any)
         } else {

@@ -97,9 +97,10 @@ abstract class MainAPI {
     }
 
     /**
-     * Filtros de búsqueda que ofrece el proveedor (género, estado, orden...). Si está vacío el
-     * proveedor solo se busca por texto. La app los muestra en un diálogo y los pasa a
-     * [search] (con filtros) como `clave -> valores`.
+     * Filtros de búsqueda que ofrece el proveedor (género, orden...), usados por sus propios
+     * desplegables ([pageFilterGroups]) y por [search] (con filtros) como `clave -> valores`.
+     * La pantalla de búsqueda no muestra filtros por proveedor: no están estandarizados entre
+     * ellos, y ahí se piden todos los resultados.
      */
     open val searchFilters: List<SearchFilter> = emptyList()
 
