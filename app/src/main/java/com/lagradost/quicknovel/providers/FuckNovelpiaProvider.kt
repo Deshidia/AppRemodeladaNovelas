@@ -19,6 +19,7 @@ import com.lagradost.quicknovel.fixUrl
 import com.lagradost.quicknovel.newEpubResponse
 import com.lagradost.quicknovel.newStreamResponse
 import com.lagradost.quicknovel.util.Coroutines.ioSafe
+import com.lagradost.quicknovel.util.PosterUrlRepair
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import org.jsoup.nodes.Document
@@ -907,7 +908,9 @@ class FuckNovelpiaProvider : MainAPI() {
             name = title,
             data = chapters,
             apiName = name,
-            posterUrl = poster,
+            // og:image sigue apuntando a covers/<hash>/cover.webp (404 desde la migración
+            // de la CDN, dic 2026); PosterUrlRepair lo reescribe al cover_thumb.jpg vivo.
+            posterUrl = PosterUrlRepair.repair(poster),
             author = author,
             authorUrl = authorUrl,
             synopsis = synopsis,
@@ -1026,7 +1029,7 @@ class FuckNovelpiaProvider : MainAPI() {
                     url = url,
                     data = chapters,
                 ) {
-                    this.posterUrl = poster
+                    this.posterUrl = PosterUrlRepair.repair(poster)
                     this.author = author
                     this.authorUrl = authorUrl
                     this.synopsis = synopsis
@@ -1043,7 +1046,7 @@ class FuckNovelpiaProvider : MainAPI() {
             url = url,
             links = listOf(epubLink),
         ) {
-            this.posterUrl = poster
+            this.posterUrl = PosterUrlRepair.repair(poster)
             this.author = author
             this.authorUrl = authorUrl
             this.synopsis = synopsis
