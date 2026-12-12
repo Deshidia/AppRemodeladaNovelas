@@ -6,6 +6,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -14,7 +16,7 @@ import com.lagradost.quicknovel.CommonActivity
 import com.lagradost.quicknovel.util.Coroutines.main
 import com.lagradost.quicknovel.util.Coroutines.runOnMainThread
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayInputStream
 import kotlin.time.Duration.Companion.seconds
@@ -31,8 +33,12 @@ import kotlin.time.Duration.Companion.seconds
  * El script recibido debe llamar a `NativeAndroid.onElementFound(texto)` con el resultado.
  */
 object BackgroundWebView {
-    // Una página a la vez: así se comparten cookies/sesión sin carreras
-    private val mutex = Mutex()
+    // Dos páginas a la vez como mucho: una ficha larga (hasta 150 s) ya no deja esperando al
+    // ranking o a la búsqueda. Las cookies las comparte el CookieManager, que es seguro entre hilos.
+    private val slots = Semaphore(2)
+
+    /** Cada cuánto se reintenta inyectar el script sin esperar a `onPageFinished`. */
+    private const val INJECT_EVERY_MS = 700L
 
     /** Hay una pantalla a la que montar el WebView (si no, hay que usar [WebViewResolver]). */
     fun isAvailable(): Boolean {
@@ -71,7 +77,7 @@ object BackgroundWebView {
     /**
      * Carga [url], inyecta [script] en cada página y devuelve lo que éste entregue (null si vence).
      *
-     * [lockTimeoutSeconds] acota cuánto se espera por el mutex. Antes la espera era indefinida:
+     * [lockTimeoutSeconds] acota cuánto se espera por un hueco libre. Antes la espera era indefinida:
      * abrir un capítulo se quedaba "cargando" minutos detrás de una ficha o de un rastreo de
      * serie que retuvieran el WebView. Con timeout, quien llama recibe null y puede usar su
      * propio respaldo (o fallar con un mensaje claro) en segundos.
@@ -84,15 +90,19 @@ object BackgroundWebView {
         referer: String? = null,
         lockTimeoutSeconds: Long = timeoutSeconds
     ): String? {
-        // mutex.lock() es cancelable: si vence el plazo, la corrutina se cancela SIN llegar a
-        // adquirir el mutex y withTimeoutOrNull devuelve null.
-        val acquired = withTimeoutOrNull(lockTimeoutSeconds.seconds) { mutex.lock() } != null
+        // acquire() es cancelable: si vence el plazo, la corrutina se cancela SIN llegar a
+        // ocupar el hueco y withTimeoutOrNull devuelve null.
+        val acquired = withTimeoutOrNull(lockTimeoutSeconds.seconds) { slots.acquire() } != null
         if (!acquired) return null
-        try {
-            val deferred = CompletableDeferred<String?>()
-            var webView: WebView? = null
 
+        val deferred = CompletableDeferred<String?>()
+        var webView: WebView? = null // solo se toca en el hilo principal
+        // El script se instala una sola vez por documento, se inyecte cuantas veces se inyecte
+        val guarded = "if(!window.__bgInjected){window.__bgInjected=true;\n$script\n}"
+        try {
             main {
+                // Cancelado antes de llegar aquí: no crear un WebView que nadie destruiría
+                if (deferred.isCompleted) return@main
                 val activity = CommonActivity.activity
                 val host = activity?.window?.decorView as? ViewGroup
                 if (activity == null || activity.isFinishing || host == null) {
@@ -132,7 +142,25 @@ object BackgroundWebView {
 
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 super.onPageFinished(view, url)
-                                view?.evaluateJavascript(script, null)
+                                view?.evaluateJavascript(guarded, null)
+                            }
+
+                            // Sin red / DNS / conexión cortada: fallar ya, no agotar el plazo.
+                            // (El desafío de Cloudflare es un error HTTP y no pasa por aquí.)
+                            override fun onReceivedError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                error: WebResourceError?
+                            ) {
+                                if (request?.isForMainFrame == true) deferred.complete(null)
+                            }
+
+                            override fun onRenderProcessGone(
+                                view: WebView?,
+                                detail: RenderProcessGoneDetail?
+                            ): Boolean {
+                                deferred.complete(null)
+                                return true
                             }
                         }
                     }
@@ -152,8 +180,21 @@ object BackgroundWebView {
                 }
             }
 
-            val result = withTimeoutOrNull(timeoutSeconds.seconds) { deferred.await() }
-
+            // `onPageFinished` espera a todos los recursos y a veces tarda muchísimo (o no llega)
+            // aunque la página ya se pueda leer: se inyecta también periódicamente.
+            return withTimeoutOrNull(timeoutSeconds.seconds) {
+                while (!deferred.isCompleted) {
+                    withTimeoutOrNull(INJECT_EVERY_MS) { deferred.join() }
+                    runOnMainThread {
+                        if (!deferred.isCompleted) webView?.evaluateJavascript(guarded, null)
+                    }
+                }
+                deferred.await()
+            }
+        } finally {
+            // En finally: también al CANCELAR (salir de la pantalla, cambiar de filtro). Antes el
+            // WebView se quedaba vivo en la ventana, descargando páginas sin que nadie esperase.
+            deferred.cancel()
             runOnMainThread {
                 webView?.let { view ->
                     runCatching { view.stopLoading() }
@@ -162,13 +203,7 @@ object BackgroundWebView {
                 }
                 webView = null
             }
-            // return explicito: un try SIN catch no puede usarse como expresion en Kotlin
-            // (si queda como ultima sentencia el compilador lo trata como Unit y falla con
-            // "Missing return statement"). Con return dentro del try, el finally sigue
-            // garantizando que se libere el mutex incluso si la corrutina se cancela.
-            return result
-        } finally {
-            mutex.unlock()
+            slots.release()
         }
     }
 }

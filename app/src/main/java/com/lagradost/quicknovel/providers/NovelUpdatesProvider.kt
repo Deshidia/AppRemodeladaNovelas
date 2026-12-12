@@ -31,10 +31,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.withTimeoutOrNull
-import com.lagradost.quicknovel.util.GoogleTranslateOnline
-import java.text.Collator
-import java.util.Locale
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import java.net.URI
@@ -163,11 +159,10 @@ class NovelUpdatesProvider : MainAPI() {
     override val pageFilterGroups: List<PageFilterGroup> by lazy {
         fun filterOf(key: String) = searchFilters.first { it.key == key }
         listOf(
-            PageFilterGroup("Tipo de novela", listOf(filterOf("nt"))),
-            PageFilterGroup("Idioma", listOf(filterOf("org"))),
-            PageFilterGroup("Género", listOf(filterOf("gi"), filterOf("ge"), filterOf("mgi"))),
-            PageFilterGroup("Etiquetas", listOf(filterOf("tgi"), filterOf("tge"), filterOf("mtgi"))),
-            PageFilterGroup("Ordenar resultados por…", listOf(filterOf("sort"))),
+            PageFilterGroup("Novel Type", listOf(filterOf("nt"))),
+            PageFilterGroup("Language", listOf(filterOf("org"))),
+            PageFilterGroup("Genre", listOf(filterOf("gi"), filterOf("ge"), filterOf("mgi"))),
+            PageFilterGroup("Tags", listOf(filterOf("tgi"), filterOf("tge"), filterOf("mtgi"))),
         )
     }
 
@@ -240,62 +235,24 @@ class NovelUpdatesProvider : MainAPI() {
         return "$mainUrl/series-finder/?$queryString"
     }
 
-    /**
-     * Las etiquetas son cientos: se leen del propio formulario de la web (select#tags_include)
-     * y se traducen al español (solo la etiqueta que se ve; el valor que se envía a la web no
-     * cambia). Si Google Translate no responde a tiempo se devuelven en inglés, sin cachearlas
-     * como traducidas, y se vuelve a intentar la próxima vez que se abra el desplegable.
-     */
+    /** Las etiquetas son cientos: se leen del propio formulario de la web (select#tags_include). */
     override suspend fun loadSearchFilterOptions(filter: SearchFilter): List<SearchFilterOption> {
         if (!filter.lazyOptions) return filter.options
         cachedTags?.let { return it }
 
-        val original = cachedTagsOriginal ?: run {
-            val document = getDocument("$mainUrl/series-finder/?sf=1")
-            val parsed = document
-                .select("select#tags_include option, select[name=tgi] option, select#tags_exclude option")
-                .mapNotNull { option ->
-                    val value = option.attr("value").trim()
-                    val label = option.text().trim()
-                    if (value.isBlank() || label.isBlank()) null else SearchFilterOption(label, value)
-                }
-                .distinctBy { it.value }
-            if (parsed.isEmpty()) throw ErrorLoadingException("No se encontró la lista de etiquetas")
-            cachedTagsOriginal = parsed
-            parsed
-        }
-
-        val translated = translateLabelsToSpanish(original)
-        if (translated != null) {
-            cachedTags = translated
-            return translated
-        }
-        return original
-    }
-
-    /** Etiquetas en español y ordenadas alfabéticamente en español; null si no se pudo traducir. */
-    private suspend fun translateLabelsToSpanish(
-        options: List<SearchFilterOption>
-    ): List<SearchFilterOption>? {
-        val translated = withTimeoutOrNull(TAG_TRANSLATION_TIMEOUT_MS) {
-            try {
-                GoogleTranslateOnline.onlineTranslate(
-                    options.map { it.label }, "en", "es", parallelism = 4
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                null
+        val document = getDocument("$mainUrl/series-finder/?sf=1")
+        val options = document
+            .select("select#tags_include option, select[name=tgi] option, select#tags_exclude option")
+            .mapNotNull { option ->
+                val value = option.attr("value").trim()
+                val label = option.text().trim()
+                if (value.isBlank() || label.isBlank()) null else SearchFilterOption(label, value)
             }
-        }
-        if (translated == null || translated.size != options.size) return null
+            .distinctBy { it.value }
 
-        val collator = Collator.getInstance(Locale("es"))
+        if (options.isEmpty()) throw ErrorLoadingException("No se encontró la lista de etiquetas")
+        cachedTags = options
         return options
-            .mapIndexed { i, option ->
-                SearchFilterOption(translated[i].trim().ifBlank { option.label }, option.value)
-            }
-            .sortedWith(Comparator { a, b -> collator.compare(a.label, b.label) })
     }
 
     private fun buildSearchFilters(): List<SearchFilter> {
@@ -303,63 +260,50 @@ class NovelUpdatesProvider : MainAPI() {
             pairs.map { SearchFilterOption(it.first, it.second) }
 
         val genres = options(
-            "Acción" to "8", "Adulto" to "280", "Aventura" to "13", "Comedia" to "17",
-            "Drama" to "9", "Ecchi" to "292", "Fantasía" to "5", "Cambio de género" to "168",
-            "Harén" to "3", "Histórico" to "330", "Terror" to "343", "Josei" to "324",
-            "Artes marciales" to "14", "Maduro" to "4", "Mecha" to "10", "Misterio" to "245",
-            "Psicológico" to "486", "Romance" to "15", "Vida escolar" to "6",
-            "Ciencia ficción" to "11", "Seinen" to "18", "Shoujo" to "157", "Shoujo Ai" to "851",
-            "Shounen" to "12", "Shounen Ai" to "1692", "Recuentos de la vida" to "7",
-            "Smut" to "281", "Deportes" to "1357", "Sobrenatural" to "16", "Tragedia" to "132",
-            "Wuxia" to "479", "Xianxia" to "480", "Xuanhuan" to "3954", "Yaoi" to "560",
-            "Yuri" to "922",
+            "Action" to "8", "Adult" to "280", "Adventure" to "13", "Comedy" to "17",
+            "Drama" to "9", "Ecchi" to "292", "Fantasy" to "5", "Gender Bender" to "168",
+            "Harem" to "3", "Historical" to "330", "Horror" to "343", "Josei" to "324",
+            "Martial Arts" to "14", "Mature" to "4", "Mecha" to "10", "Mystery" to "245",
+            "Psychological" to "486", "Romance" to "15", "School Life" to "6", "Sci-fi" to "11",
+            "Seinen" to "18", "Shoujo" to "157", "Shoujo Ai" to "851", "Shounen" to "12",
+            "Shounen Ai" to "1692", "Slice of Life" to "7", "Smut" to "281", "Sports" to "1357",
+            "Supernatural" to "16", "Tragedy" to "132", "Wuxia" to "479", "Xianxia" to "480",
+            "Xuanhuan" to "3954", "Yaoi" to "560", "Yuri" to "922",
         )
-        val andOr = options("Y" to "and", "O" to "or")
+        val andOr = options("And" to "and", "Or" to "or")
 
-        // Apartados de la pestaña: tipo de novela, idioma, género, etiquetas (incluir/excluir)
-        // y el orden de los resultados. El resto del finder (estado, números y fechas) se deja
-        // fuera a propósito. Los valores (segundo elemento) son los de la web y no se traducen.
+        // Solo los apartados pedidos: Novel Type, Language, Genre y Tags (incluir/excluir).
+        // El resto del finder (orden, estado, números y fechas) se deja fuera a propósito.
         return listOf(
             SearchFilter(
-                "nt", "Tipo de novela", SearchFilterType.MULTI,
+                "nt", "Novel type", SearchFilterType.MULTI,
                 options(
-                    "Novela ligera" to "2443", "Novela publicada" to "26874",
-                    "Novela web" to "2444",
+                    "Light Novel" to "2443", "Published Novel" to "26874", "Web Novel" to "2444",
                 ),
             ),
             SearchFilter(
-                "org", "Idioma", SearchFilterType.MULTI,
+                "org", "Language", SearchFilterType.MULTI,
                 options(
-                    "Chino" to "495", "Filipino" to "9181", "Indonesio" to "9179",
-                    "Japonés" to "496", "Jemer" to "18657", "Coreano" to "497",
-                    "Malayo" to "9183", "Tailandés" to "9954", "Vietnamita" to "9177",
+                    "Chinese" to "495", "Filipino" to "9181", "Indonesian" to "9179",
+                    "Japanese" to "496", "Khmer" to "18657", "Korean" to "497",
+                    "Malaysian" to "9183", "Thai" to "9954", "Vietnamese" to "9177",
                 ),
             ),
-            SearchFilter("gi", "Géneros (incluir)", SearchFilterType.MULTI, genres),
-            SearchFilter("ge", "Géneros (excluir)", SearchFilterType.MULTI, genres),
+            SearchFilter("gi", "Genres (include)", SearchFilterType.MULTI, genres),
+            SearchFilter("ge", "Genres (exclude)", SearchFilterType.MULTI, genres),
             SearchFilter(
-                "mgi", "Géneros: combinar con", SearchFilterType.SINGLE, andOr,
-                emptyLabel = "Y (por defecto)",
+                "mgi", "Genres: combine with", SearchFilterType.SINGLE, andOr,
+                emptyLabel = "And (default)",
             ),
             SearchFilter(
-                "tgi", "Etiquetas (incluir)", SearchFilterType.MULTI, lazyOptions = true,
+                "tgi", "Tags (include)", SearchFilterType.MULTI, lazyOptions = true,
             ),
             SearchFilter(
-                "tge", "Etiquetas (excluir)", SearchFilterType.MULTI, lazyOptions = true,
+                "tge", "Tags (exclude)", SearchFilterType.MULTI, lazyOptions = true,
             ),
             SearchFilter(
-                "mtgi", "Etiquetas: combinar con", SearchFilterType.SINGLE, andOr,
-                emptyLabel = "Y (por defecto)",
-            ),
-            SearchFilter(
-                "sort", "Ordenar resultados por…", SearchFilterType.SINGLE,
-                options(
-                    "Última actualización" to "sdate", "Ranking" to "srank",
-                    "Valoración" to "srate", "Reseñas" to "sreview",
-                    "Capítulos" to "srel", "Título" to "abc",
-                    "Lectores" to "sread", "Frecuencia" to "sfrel",
-                ),
-                emptyLabel = "Predeterminado",
+                "mtgi", "Tags: combine with", SearchFilterType.SINGLE, andOr,
+                emptyLabel = "And (default)",
             ),
         )
     }
@@ -1024,16 +968,8 @@ class NovelUpdatesProvider : MainAPI() {
             })();
         """.trimIndent()
 
-        /** Etiquetas ya traducidas al español (solo se rellena si la traducción terminó bien). */
         @Volatile
         var cachedTags: List<SearchFilterOption>? = null
-
-        /** Etiquetas tal cual vienen de la web (inglés), para reintentar solo la traducción. */
-        @Volatile
-        var cachedTagsOriginal: List<SearchFilterOption>? = null
-
-        /** Tiempo máximo de espera para traducir la lista de etiquetas. */
-        const val TAG_TRANSLATION_TIMEOUT_MS = 15_000L
 
         // "(4.4)"
         val RATING_REGEX = Regex("(\\d+(?:\\.\\d+)?)")

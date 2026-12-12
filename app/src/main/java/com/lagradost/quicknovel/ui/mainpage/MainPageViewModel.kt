@@ -7,11 +7,13 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.lagradost.quicknovel.APIRepository
 import com.lagradost.quicknovel.CommonActivity.activity
+import com.lagradost.quicknovel.CommonActivity.showToast
 import com.lagradost.quicknovel.MainAPI
 import com.lagradost.quicknovel.SearchResponse
 import com.lagradost.quicknovel.mvvm.Resource
 import com.lagradost.quicknovel.mvvm.map
 import com.lagradost.quicknovel.util.Apis
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 class MainPageViewModel : ViewModel() {
@@ -21,6 +23,10 @@ class MainPageViewModel : ViewModel() {
     /** El [MainAPI] activo, para las UI que lo necesitan directo (p. ej. SearchFiltersDialog). */
     val mainApi: MainAPI get() = api.api
     private var hasInit = false
+
+    /** Cargas en curso: al pedir otra cosa se cancelan para que no compitan ni pisen resultados. */
+    private var loadJob: Job? = null
+    private var searchJob: Job? = null
 
     /*private val searchCards: MutableLiveData<ArrayList<SearchResponse>> by lazy {
         MutableLiveData<ArrayList<SearchResponse>>()
@@ -96,7 +102,8 @@ class MainPageViewModel : ViewModel() {
         currentCards.postValue(Resource.Loading())
         currentPage.postValue(0)
         isInSearch.postValue(true)
-        viewModelScope.launch {
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
             val res = repo.search(query, currentFilters.value.orEmpty())
             currentCards.postValue(res.map { x ->
                 SearchResponseList(
@@ -110,6 +117,7 @@ class MainPageViewModel : ViewModel() {
 
     fun switchToMain() {
         if (isInSearch.value == false) return
+        searchJob?.cancel()
 
         currentCards.postValue(
             oldResponse ?: Resource.Success(
@@ -177,6 +185,9 @@ class MainPageViewModel : ViewModel() {
 
         val cPage = page ?: ((currentPage.value ?: 0) + 1)
         if (cPage == 0) {
+            loadJob?.cancel()
+            searchJob?.cancel()
+            loadingMoreItems.postValue(false)
             infCards.clear()
             currentCards.postValue(Resource.Loading())
         }
@@ -186,7 +197,7 @@ class MainPageViewModel : ViewModel() {
             loadingMoreItems.postValue(true)
         }
         val pageFilters = filters ?: currentFilters.value
-        viewModelScope.launch {
+        loadJob = viewModelScope.launch {
             //val copy = if (cPage == 0) ArrayList() else cards.value
             when (val res =
                 if (pageFilters.isNullOrEmpty()) {
@@ -212,6 +223,15 @@ class MainPageViewModel : ViewModel() {
                 }
 
                 is Resource.Failure -> {
+                    // Falló solo "cargar más": se conserva lo que ya se veía y no se avanza
+                    // de página, así al volver a bajar se reintenta esa misma
+                    if (cPage > 0) {
+                        showToast(res.errorString)
+                        // Reemitir libera el `isLoading` del fragmento
+                        currentCards.value?.let { currentCards.postValue(it) }
+                        loadingMoreItems.postValue(false)
+                        return@launch
+                    }
                     val result: Resource<SearchResponseList> = Resource.Failure(
                         res.cause,
                         res.errorString

@@ -102,24 +102,26 @@ class APIRepository(val api: MainAPI) {
         awaitChapterTranslation: Boolean = true,
     ): Resource<LoadResponse> {
         val result = safeApiCall {
-            try {
-                if (api.hasRateLimit) {
-                    api.rateLimitMutex.lock()
-                }
-                val fixedUrl = api.fixUrl(url)
-                val lookingForHash = api.name to fixedUrl
+            val fixedUrl = api.fixUrl(url)
+            val lookingForHash = api.name to fixedUrl
 
-                if (allowCache) {
-                    synchronized(cache) {
-                        for (item in cache) {
-                            // 10 min save
-                            if (item.hash == lookingForHash && (unixTime - item.unixTime) < cacheTimeSec) {
-                                return@safeApiCall item.response
-                            }
+            // La caché se mira ANTES del rate limit: lo ya cargado no tiene que hacer cola
+            if (allowCache) {
+                synchronized(cache) {
+                    for (item in cache) {
+                        // 10 min save
+                        if (item.hash == lookingForHash && (unixTime - item.unixTime) < cacheTimeSec) {
+                            return@safeApiCall item.response
                         }
                     }
                 }
+            }
 
+            // Fuera del try: si se cancela mientras espera, no debe liberar un mutex ajeno
+            if (api.hasRateLimit) {
+                api.rateLimitMutex.lock()
+            }
+            try {
                 api.load(fixedUrl)?.also { response ->
                     // Título, sinopsis y etiquetas: una petición pequeña y necesaria ya, porque el
                     // título traducido forma parte del id de la novela.
