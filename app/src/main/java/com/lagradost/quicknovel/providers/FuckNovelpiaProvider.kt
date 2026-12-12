@@ -63,9 +63,10 @@ import kotlin.random.Random
  *
  * Búsqueda: la pantalla de búsqueda de la app consulta TODOS los proveedores a
  * la vez, así que el apartado de la portada ([lastMainPageTag]) solo es una
- * pista. El filtro "Origen" ([searchFilters]) quedó sin entrada en la pantalla
- * de búsqueda (ahí no se filtra por proveedor); sin filtro elegido, manda el
- * último apartado visitado.
+ * pista. Por eso además hay un filtro de búsqueda explícito "Origen"
+ * ([searchFilters]): el usuario elige "Raws" en el embudo de la pantalla de
+ * búsqueda y solo se consulta la web hermana (index.php?q=), nunca la principal.
+ * Sin filtro elegido, manda el último apartado visitado.
  */
 class FuckNovelpiaProvider : MainAPI() {
 

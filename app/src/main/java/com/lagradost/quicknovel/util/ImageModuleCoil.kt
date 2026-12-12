@@ -46,21 +46,19 @@ class DynamicInterceptor : Interceptor {
     private val cloudflareKiller by lazy { CloudflareKiller() }
 
     override fun intercept(chain: Interceptor.Chain): Response {
-        val request = chain.request()
+        val useIgnore500 = chain.request()
+            .header(DefaultImagesHeaders.useIgnore500Header.first) == "true"
 
-        val useCloudflare = request.header(DefaultImagesHeaders.useCloudflareKillerHeader.first) == "true"
-        val useIgnore500 = request.header(DefaultImagesHeaders.useIgnore500Header.first) == "true"
-
-        val cleanRequest = request.newBuilder()
-            .removeHeader(DefaultImagesHeaders.useCloudflareKillerHeader.first)
-            .removeHeader(DefaultImagesHeaders.useIgnore500Header.first)
-            .build()
-
-        val response = if (useCloudflare) {
-            cloudflareKiller.intercept(chain)
-        } else {
-            chain.proceed(cleanRequest)
-        }
+        // TODAS las imágenes pasan por CloudflareKiller. Para un host que
+        // no desafía es passthrough (UNA sola petición, igual que antes);
+        // para uno que desafía, se resuelve por WebView en vez de dejar
+        // la imagen muerta. Antes solo lo llevaban los proveedores con
+        // usesCloudFlareKiller=true vía fixPosterHeaders, y cualquier
+        // pantalla que pintara una portada SIN esas cabeceras (tarjetas y
+        // fichas construidas con el constructor directo, biblioteca,
+        // previews) se quedaba con el hueco vacío en cuanto la CDN ponía
+        // el challenge al dispositivo.
+        val response = cloudflareKiller.intercept(chain)
         return if (useIgnore500 && response.code == 500) {
             response.newBuilder()
                 .code(200)

@@ -22,7 +22,16 @@ data class ResultCached(
      * proveedores sin tener que cargar su ficha. Null si no se tradujo o es una entrada antigua. */
     val originalName : String? = null
 ) {
-    val image : UiImage? get() = img(poster)
+    /**
+     * La tarjeta pudo guardarse durante la migración de la CDN de FuckNovelpia con
+     * `covers/<hash>/cover.webp`, que la CDN dejó de servir (404). Reparar AQUÍ, en el
+     * getter que consumen todos los listados, sanea la biblioteca entera (grid y lista
+     * compacta de AnyAdapter, preview de selección de DownloadFragment y cualquier
+     * pantalla futura que pinte [ResultCached.image]) sin tocar cada llamador.
+     * [PosterUrlRepair] es una operación pura de texto: si la URL no es de esa CDN
+     * queda intacta.
+     */
+    val image : UiImage? get() = img(PosterUrlRepair.repair(poster))
 
     override fun hashCode(): Int {
         return id

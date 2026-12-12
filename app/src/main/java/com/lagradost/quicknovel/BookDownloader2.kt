@@ -78,6 +78,7 @@ import com.lagradost.quicknovel.util.DownloadTranslation
 import com.lagradost.quicknovel.util.DownloadTranslator
 import com.lagradost.quicknovel.util.Event
 import com.lagradost.quicknovel.util.ResultCached
+import com.lagradost.quicknovel.util.PosterUrlRepair
 import com.lagradost.quicknovel.util.EpubZipExtractor
 import com.lagradost.quicknovel.util.TextReplacements
 import com.lagradost.quicknovel.util.TranslationNotAppliedException
@@ -999,7 +1000,14 @@ object NotificationHelper {
 
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && posterUrl != null) {
-            context.getImageBitmapFromUrl(posterUrl)?.let { builder.setLargeIcon(it) }
+            // El poster guardado en el registro de descargas pudo escribirse durante la
+            // migración de la CDN de FuckNovelpia con el cover.webp muerto (404);
+            // PosterUrlRepair lo reescribe al thumb vivo, el resto queda intacto.
+            // getImageBitmapFromUrl exige String no-nulo: se desenrolla primero el
+            // resultado nullable de repair() y después el Bitmap?, como en el original.
+            PosterUrlRepair.repair(posterUrl)?.let { repaired ->
+                context.getImageBitmapFromUrl(repaired)?.let { builder.setLargeIcon(it) }
+            }
         }
 
 

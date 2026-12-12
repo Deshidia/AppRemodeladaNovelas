@@ -26,6 +26,7 @@ import com.lagradost.quicknovel.ui.BaseDiffCallback
 import com.lagradost.quicknovel.ui.NoStateAdapter
 import com.lagradost.quicknovel.ui.ViewHolderState
 import com.lagradost.quicknovel.ui.newSharedPool
+import com.lagradost.quicknovel.util.PosterUrlRepair
 import com.lagradost.quicknovel.util.ResultCached
 import com.lagradost.quicknovel.util.SettingsHelper.getDownloadIsCompact
 import com.lagradost.quicknovel.util.UIHelper.hideKeyboard
@@ -251,7 +252,11 @@ class AnyAdapter(
                             )
                         }"
 
-                    imageView.setImage(card.poster)
+                    // Pinta la URL GUARDADA de la tarjeta: las guardadas durante la
+                    // migración de la CDN de FuckNovelpia apuntan al cover.webp muerto
+                    // (PosterUrlRepair las reescribe al thumb vivo). La rama grid usa
+                    // card.image, que ya repara en ResultCached.
+                    imageView.setImage(PosterUrlRepair.repair(card.poster))
 
                     historyPlay.setOnClickListener {
                         downloadViewModel.stream(card)

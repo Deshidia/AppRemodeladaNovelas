@@ -13,6 +13,7 @@ import com.lagradost.quicknovel.RESULT_BOOKMARK
 import com.lagradost.quicknovel.RESULT_BOOKMARK_STATE
 import com.lagradost.quicknovel.mvvm.logError
 import com.lagradost.quicknovel.ui.result.NovelMigration
+import com.lagradost.quicknovel.util.PosterUrlRepair
 import com.lagradost.quicknovel.util.ResultCached
 
 /**
@@ -189,6 +190,24 @@ object LibraryRepair {
             val card = entry.card ?: continue
             if (card.id != entry.id) {
                 setKey(RESULT_BOOKMARK, entry.id.toString(), card.copy(id = entry.id))
+                changes++
+            }
+        }
+
+        // 5) Portadas guardadas durante la migración de la CDN de FuckNovelpia (dic 2026):
+        //    toda tarjeta abierta o categorizada en esa ventana guardó en su campo poster
+        //    el `covers/<hash>/cover.webp` que la CDN dejó de servir (404). Los listados
+        //    ya lo disimulan reparando al pintar (ResultCached.image y AnyAdapter), pero
+        //    aquí se cura el DATO en disco: la biblioteca deja de depender de la
+        //    reparación en caliente y cualquier pantalla futura hereda la URL viva.
+        //    PosterUrlRepair solo reescribe el patrón muerto de esa CDN; una tarjeta con
+        //    otra URL (thumb vivo, otro proveedor, portada local) se devuelve intacta y
+        //    `fixed != card` evita reescribir claves sin cambios.
+        for (entry in libraryEntries()) {
+            val card = entry.card ?: continue
+            val fixed = card.copy(poster = PosterUrlRepair.repair(card.poster))
+            if (fixed != card) {
+                setKey(RESULT_BOOKMARK, entry.id.toString(), fixed)
                 changes++
             }
         }
