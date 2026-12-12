@@ -12,6 +12,7 @@ import com.lagradost.quicknovel.ui.NoStateAdapter
 import com.lagradost.quicknovel.ui.ViewHolderState
 import com.lagradost.quicknovel.ui.newSharedPool
 import com.lagradost.quicknovel.util.ResultCached
+import com.lagradost.quicknovel.util.PosterUrlRepair
 import com.lagradost.quicknovel.util.UIHelper.setImage
 
 class HistoryAdapter(private val viewModel: HistoryViewModel) :
@@ -43,7 +44,10 @@ class HistoryAdapter(private val viewModel: HistoryViewModel) :
             // item.totalChapters era la instantánea con la que se escribió la tarjeta y podía
             // quedarse desfasado para siempre.
             historyExtraText.text = "${item.currentTotalChapters} " + root.context.getString(R.string.read_action_chapters)
-            imageView.setImage(item.poster)
+            // La tarjeta pudo guardarse con la URL de portada muerta de la
+            // migración de la CDN de FuckNovelpia (PosterUrlRepair la reescribe
+            // al thumb vivo); si no es de esa CDN queda intacta.
+            imageView.setImage(PosterUrlRepair.repair(item.poster))
 
             updateBookmarkIcon(historyBookmark, item)
             historyBookmark.setOnClickListener { view ->

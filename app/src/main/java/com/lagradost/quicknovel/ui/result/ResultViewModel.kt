@@ -47,6 +47,7 @@ import com.lagradost.quicknovel.util.Apis
 import com.lagradost.quicknovel.untranslatedName
 import com.lagradost.quicknovel.util.Coroutines.ioSafe
 import com.lagradost.quicknovel.util.DownloadTranslation
+import com.lagradost.quicknovel.util.PosterUrlRepair
 import com.lagradost.quicknovel.util.ResultCached
 import com.lagradost.quicknovel.util.ReplacementMergeResult
 import com.lagradost.quicknovel.util.TextReplacement
@@ -1116,7 +1117,10 @@ class ResultViewModel : ViewModel() {
                 name = card.name,
                 data = listOf(),
                 author = card.author,
-                posterUrl = card.poster,
+                // La tarjeta pudo guardarse durante la migración de la CDN de
+                // FuckNovelpia (cover.webp muerto, ver PosterUrlRepair): esta
+                // ficha no vuelve a llamar a load(), así que la URL se sanea aquí.
+                posterUrl = PosterUrlRepair.repair(card.poster),
                 rating = card.rating,
                 synopsis = card.synopsis,
                 tags = card.tags,
@@ -1161,7 +1165,10 @@ class ResultViewModel : ViewModel() {
                 name = card.name,
                 data = listOf(),
                 author = card.author,
-                posterUrl = card.posterUrl,
+                // Portada guardada en la base de descargas: mismo saneo que en
+                // initState(ResultCached) — la ficha abierta desde biblioteca no
+                // vuelve a consultar el proveedor (PosterUrlRepair).
+                posterUrl = PosterUrlRepair.repair(card.posterUrl),
                 rating = card.rating,
                 synopsis = card.synopsis,
                 tags = card.tags,
@@ -1210,7 +1217,9 @@ class ResultViewModel : ViewModel() {
             name = card.name,
             data = listOf(),
             author = card.author,
-            posterUrl = card.poster,
+            // Fallback offline: la tarjeta guardada pudo ser de la época de la
+            // URL de portada muerta (PosterUrlRepair la reescribe al thumb).
+            posterUrl = PosterUrlRepair.repair(card.poster),
             rating = card.rating,
             synopsis = card.synopsis,
             tags = card.tags,

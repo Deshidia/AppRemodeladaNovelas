@@ -44,6 +44,7 @@ import com.lagradost.quicknovel.ui.SortingMethodAdapter
 import com.lagradost.quicknovel.ui.UiImage
 import com.lagradost.quicknovel.ui.img
 import com.lagradost.quicknovel.ui.result.NovelMigration
+import com.lagradost.quicknovel.util.PosterUrlRepair
 import com.lagradost.quicknovel.util.ResultCached
 import com.lagradost.quicknovel.util.SettingsHelper.getRating
 import com.lagradost.quicknovel.util.UIHelper.colorFromAttribute
@@ -123,7 +124,10 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
                     return@lazy UiImage.Bitmap(bitmap)
                 }
             }
-            img(posterUrl)
+            // La biblioteca pinta la URL GUARDADA en el registro de descarga: las
+            // guardadas durante la migración de la CDN de FuckNovelpia apuntaban
+            // al cover.webp muerto (PosterUrlRepair las reescribe al thumb vivo).
+            img(PosterUrlRepair.repair(posterUrl))
         }
 
         override fun hashCode(): Int {
