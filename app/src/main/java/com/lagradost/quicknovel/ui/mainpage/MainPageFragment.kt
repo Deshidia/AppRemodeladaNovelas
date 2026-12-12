@@ -12,7 +12,6 @@ import androidx.core.view.isVisible
 import androidx.fragment.app.viewModels
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
-import com.lagradost.quicknovel.PageFilterGroup
 import com.lagradost.quicknovel.R
 import com.lagradost.quicknovel.databinding.FragmentMainpageBinding
 import com.lagradost.quicknovel.mvvm.Resource
@@ -317,29 +316,32 @@ class MainPageFragment : BaseFragment<FragmentMainpageBinding>(
         // Desplegables propios del proveedor (p. ej. NovelUpdates: los filtros del series-finder).
         // En el resto de proveedores la lista está vacía y la fila no se ve: no cambia nada.
         val pageFilterGroups = viewModel.api.pageFilterGroups
-        val pageFilterChips = ArrayList<Pair<PageFilterGroup, TextView>>()
-        for (group in pageFilterGroups) {
+        if (pageFilterGroups.isNotEmpty()) {
+            // Un único botón "Filtros de <proveedor>": en vez de un desplegable por apartado
+            // (un bloque grande sobre la lista), abre el menú de filtros, donde se elige UN apartado cada vez.
             val chip = layoutInflater.inflate(
                 R.layout.view_page_filter_spinner,
                 binding.mainpageFilterHolder,
                 false
             ) as TextView
+            chip.text = getString(R.string.search_filters_for, viewModel.api.name)
             chip.setOnClickListener { view ->
-                val context = view.context
-                SearchFiltersDialog.showGroup(
-                    context,
+                SearchFiltersDialog.showAll(
+                    view.context,
                     viewModel.mainApi,
-                    group,
                     viewModel.currentFilters.value.orEmpty()
                 ) { values -> viewModel.setPageFilters(values) }
             }
             binding.mainpageFilterHolder.addView(chip)
-            pageFilterChips.add(group to chip)
-        }
-        observe(viewModel.currentFilters) { values ->
-            for ((group, chip) in pageFilterChips) {
-                chip.text = "${group.label}: " +
-                        SearchFiltersDialog.groupSummary(chip.context, group, values)
+            observe(viewModel.currentFilters) { values ->
+                val active = SearchFiltersDialog.activeGroups(pageFilterGroups, values)
+                chip.text = if (active == 0) {
+                    chip.context.getString(R.string.search_filters_for, viewModel.api.name)
+                } else {
+                    chip.context.getString(
+                        R.string.search_filters_for_count, viewModel.api.name, active
+                    )
+                }
             }
         }
 

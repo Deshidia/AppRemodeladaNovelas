@@ -36,6 +36,31 @@ object SearchFiltersDialog {
     private val optionsCache = ConcurrentHashMap<String, List<SearchFilterOption>>()
 
     /**
+     * Botón único de la pestaña de inicio ("Filtros de NovelUpdates"): abre directamente el menú
+     * "Filtros de <proveedor>" con todos los apartados y su valor actual (tipo, idioma, géneros,
+     * etiquetas, orden...), de donde se elige UNO cada vez, más "Restablecer filtros" y "Buscar
+     * con estos filtros". Es el mismo menú al que se llegaba antes tras tocar uno de los
+     * desplegables sueltos, pero sin el bloque de desplegables sobre la lista. Aplicar sin haber
+     * cambiado nada no recarga la pestaña.
+     */
+    fun showAll(
+        context: Context,
+        api: MainAPI,
+        current: Map<String, List<String>>,
+        onApply: (Map<String, List<String>>) -> Unit
+    ) {
+        val working = LinkedHashMap<String, List<String>>()
+        working.putAll(current)
+        showMain(context, api, working) { values ->
+            if (values != current) onApply(values)
+        }
+    }
+
+    /** Cuántos apartados ([PageFilterGroup]) tienen algún valor elegido. */
+    fun activeGroups(groups: List<PageFilterGroup>, values: Map<String, List<String>>): Int =
+        groups.count { group -> group.filters.any { !values[it.key].isNullOrEmpty() } }
+
+    /**
      * Desplegable de la pestaña de inicio de un proveedor ([MainAPI.pageFilterGroups]). Con
      * un solo filtro abre directamente su selector; con varios (p. ej. Géneros: incluir +
      * excluir + combinación), un pequeño menú con cada uno y su valor actual más una entrada

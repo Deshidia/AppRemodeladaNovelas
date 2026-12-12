@@ -4,6 +4,7 @@
 <resources>
     <string name="search_filters_title">Search options</string>
     <string name="search_filters_for">%1$s filters</string>
+    <string name="search_filters_for_count">%1$s filters (%2$d)</string>
     <string name="search_filters_apply">Search with these filters</string>
     <string name="search_filters_reset">Reset filters</string>
     <string name="search_filters_any">Any</string>
