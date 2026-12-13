@@ -17,6 +17,9 @@ import com.lagradost.quicknovel.UserReview
 import com.lagradost.quicknovel.fixUrl
 import com.lagradost.quicknovel.fixUrlNull
 import com.lagradost.nicehttp.requestCreator
+import com.lagradost.quicknovel.BaseApplication.Companion.getKey
+import com.lagradost.quicknovel.BaseApplication.Companion.removeKey
+import com.lagradost.quicknovel.BaseApplication.Companion.setKey
 import com.lagradost.quicknovel.USER_AGENT
 import android.util.Log
 import android.webkit.CookieManager
@@ -61,6 +64,19 @@ import java.net.URLEncoder
  * montado en la ventana (sin verse), con el que el desafío Turnstile de las fichas se resuelve solo.
  *
  * CAPÍTULOS: `nd_getchapters` se pide SIN `mygrr`; con `mygrr=0` NovelUpdates responde "0".
+ *
+ * SEGURIDAD: el id de la serie para `nd_getchapters` sale de `input#mypostid`, de la clase
+ * `postid-<id>` del <body> o, como último recurso, del `sid=` MÁS REPETIDO entre los enlaces de la
+ * ficha; además, la lista que devuelve la API tiene que compartir /extnu/ con la tabla pública de
+ * la ficha ([listBelongsToSeries]). Sin esas dos comprobaciones, un enlace ajeno con `sid=` (una
+ * recomendación, un anuncio...) entregaba la lista de capítulos de OTRA novela y abrir un capítulo
+ * mandaba a una serie cualquiera.
+ *
+ * RENDIMIENTO: portada y búsqueda se guardan 5 min en memoria ([TtlCache]); la redirección de cada
+ * /extnu/ se recuerda una semana; el login solo se pregunta una vez por sesión; y las esperas del
+ * WebView quedan acotadas (listas 30 s, ficha 70 s —con 30 s de tope para paginar la tabla—,
+ * /extnu/ 25 s), de modo que un desafío que no resuelve falla pronto con un mensaje claro en vez
+ * de dejar la app "cargando" minutos.
  */
 class NovelUpdatesProvider : MainAPI() {
     override val name = "NovelUpdates"
@@ -78,6 +94,22 @@ class NovelUpdatesProvider : MainAPI() {
     /** Última ficha abierta: es el `Referer` natural al abrir un capítulo. */
     @Volatile
     private var lastSeriesUrl: String? = null
+
+    /**
+     * Login cancelado en esta sesión de la app. Antes el diálogo salía en CADA ficha abierta sin
+     * sesión y, si se ignoraba, la carga quedaba parada hasta su tope de 5 minutos. Ahora se
+     * pregunta una vez; si una ficha llega a necesitar el login de verdad, se rehabilita.
+     */
+    @Volatile
+    private var loginDeclinedThisSession = false
+
+    /** `rank` del ranking semanal en uso; si la web lo cambia, se descubre y se recuerda. */
+    @Volatile
+    private var weeklyRank: String = WEEKLY_RANK
+
+    /** Portada y búsqueda, 5 min en memoria: volver a la pestaña o repetir búsqueda es instantáneo. */
+    private val mainPageCache = TtlCache<List<SearchResponse>>(MAIN_CACHE_TTL_MS, 32)
+    private val searchCache = TtlCache<List<SearchResponse>>(MAIN_CACHE_TTL_MS, 16)
 
     private fun dbg(message: String) {
         Log.d(TAG, message)
@@ -97,17 +129,21 @@ class NovelUpdatesProvider : MainAPI() {
         orderBy: String?,
         tag: String?,
     ): HeadMainPageResponse {
-        val url = rankingUrl(WEEKLY_RANK, page)
+        val url = rankingUrl(weeklyRank, page)
+        mainPageCache[url]?.let { return HeadMainPageResponse(url, it) }
+
         var list = parseSeriesRows(getDocument(url))
 
         if (list.isEmpty()) {
             // Si el valor de `rank` hubiese cambiado, se lee de la propia página el que corresponde
             // a "Activity (Week)" en vez de enseñar otro ranking.
             val discovered = findWeeklyRank(getDocument("$mainUrl/series-ranking/"))
-            if (discovered != null && discovered != WEEKLY_RANK) {
-                list = parseSeriesRows(getDocument(rankingUrl(discovered, page)))
+            if (discovered != null && discovered != weeklyRank) {
+                weeklyRank = discovered
+                list = parseSeriesRows(getDocument(rankingUrl(weeklyRank, page)))
             }
         }
+        if (list.isNotEmpty()) mainPageCache[url] = list
         return HeadMainPageResponse(url, list)
     }
 
@@ -126,7 +162,10 @@ class NovelUpdatesProvider : MainAPI() {
             return loadMainPage(page, null, null, null)
         }
         val url = finderUrl("", filters, page)
-        return HeadMainPageResponse(url, parseSeriesRows(getDocument(url)))
+        mainPageCache[url]?.let { return HeadMainPageResponse(url, it) }
+        val list = parseSeriesRows(getDocument(url))
+        if (list.isNotEmpty()) mainPageCache[url] = list
+        return HeadMainPageResponse(url, list)
     }
 
     private fun rankingUrl(rank: String, page: Int): String {
@@ -172,10 +211,13 @@ class NovelUpdatesProvider : MainAPI() {
         query: String,
         filters: Map<String, List<String>>
     ): List<SearchResponse> {
+        val cacheKey = finderUrl(query, filters, 1)
+        searchCache[cacheKey]?.let { return it }
+
         // La página 1 primero (es la que puede recurrir al WebView, lento); las demás se piden
         // en paralelo y sin WebView: si una extra falla o viene vacía, no aporta nada.
         val results = LinkedHashMap<String, SearchResponse>()
-        parseSeriesRows(getDocument(finderUrl(query, filters, 1))).forEach {
+        parseSeriesRows(getDocument(cacheKey)).forEach {
             results.putIfAbsent(it.url, it)
         }
 
@@ -195,7 +237,9 @@ class NovelUpdatesProvider : MainAPI() {
             }.awaitAll()
         }.forEach { rows -> rows.forEach { results.putIfAbsent(it.url, it) } }
 
-        return results.values.toList()
+        val list = results.values.toList()
+        if (list.isNotEmpty()) searchCache[cacheKey] = list
+        return list
     }
 
     private fun finderUrl(query: String, filters: Map<String, List<String>>, page: Int): String {
@@ -377,10 +421,14 @@ class NovelUpdatesProvider : MainAPI() {
         lastSeriesUrl = url
 
         // Sin sesión la API de capítulos no entrega enlaces, pero la tabla pública de la ficha sí se
-        // puede leer (es lo que ve cualquier visitante). Se pregunta el login UNA vez antes de gastar
-        // nada en cargar la ficha —es el camino rápido—, pero a quien lo cancela no se le bloquea:
-        // seguirá leyendo vía la tabla, solo que más lento.
-        if (!isLoggedIn() && !askLogin()) {
+        // puede leer (es lo que ve cualquier visitante). Se pregunta el login UNA vez por sesión de
+        // app antes de gastar nada en cargar la ficha —es el camino rápido—; a quien lo cancela no
+        // se le vuelve a preguntar en esta sesión: seguirá leyendo vía la tabla, solo que más lento.
+        // (Antes el diálogo salía en CADA ficha y, si se ignoraba, la carga quedaba parada hasta su
+        // tope de 5 minutos.) Solo se pregunta con pantalla: una carga en segundo plano (descargas,
+        // actualización de biblioteca) no puede contestar y no debe agotar la única pregunta.
+        if (!isLoggedIn() && BackgroundWebView.isAvailable() && !loginDeclinedThisSession && !askLogin()) {
+            loginDeclinedThisSession = true
             dbg("sin sesión iniciada; los capítulos saldrán de la tabla pública")
         }
 
@@ -396,7 +444,11 @@ class NovelUpdatesProvider : MainAPI() {
                 // Con la tabla sin filas: serie sin capítulos publicados todavía
                 parsed.rowCount == 0 -> Unit
                 // Sin sesión ni la API ni nada entrega enlaces: solo aquí el login es imprescindible
-                !isLoggedIn() -> throw ErrorLoadingException(LOGIN_REQUIRED_MESSAGE)
+                !isLoggedIn() -> {
+                    // La próxima apertura volverá a ofrecer el login, que ahora sí hace falta
+                    loginDeclinedThisSession = false
+                    throw ErrorLoadingException(LOGIN_REQUIRED_MESSAGE)
+                }
                 else -> throw ErrorLoadingException(
                     "No se encontraron enlaces de capítulo en la ficha " +
                             "(filas: ${parsed.rowCount ?: "tabla no encontrada"}; muestra: ${parsed.sample ?: "-"})"
@@ -465,7 +517,9 @@ class NovelUpdatesProvider : MainAPI() {
 
         dbg("ficha por WebView: $url")
         val started = System.currentTimeMillis()
-        val combined = browserFetch(url, SERIES_TIMEOUT_SECONDS) { polls -> seriesScript(polls) }
+        val combined = browserFetch(
+            url, SERIES_TIMEOUT_SECONDS, SERIES_LOCK_SECONDS, polls = SERIES_POLLS
+        ) { polls -> seriesScript(polls) }
             ?: throw blockedError()
         dbg("WebView devolvió ${combined.length} bytes en ${System.currentTimeMillis() - started} ms")
         val page = Jsoup.parse(combined.substringBefore(CHAPTERS_MARKER), url)
@@ -497,14 +551,21 @@ class NovelUpdatesProvider : MainAPI() {
             return null
         }
         val list = postChapters(postId, url) ?: return null
+        if (!listBelongsToSeries(document, list)) {
+            dbg("la lista de la API no es de esta serie (id ajeno); se leerá la tabla")
+            return null
+        }
         dbg("ficha + API directas en ${System.currentTimeMillis() - started} ms (${list.length} bytes)")
         return document to list
     }
 
     /**
      * Id de la serie para `nd_getchapters`. `input#mypostid` ya no está en todas las fichas
-     * (desde 2026 desaparece con frecuencia); quedan como alternativas las que usa el plugin de
-     * LNReader: la clase `postid-<id>` del `<body>` y los enlaces con `sid=<id>`.
+     * (desde 2026 desaparece con frecuencia); quedan como alternativas la clase `postid-<id>` del
+     * `<body>` y, como último recurso, los enlaces con `sid=<id>`: de entre ellos se toma el sid
+     * MÁS REPETIDO, que es el de los enlaces "añadir a la lista de lectura" de ESTA ficha (uno por
+     * lista). El PRIMER enlace con sid= podía ser de otra novela y traer su lista de capítulos;
+     * por si aun así fallase, [listBelongsToSeries] comprueba el resultado.
      */
     private fun postIdFrom(document: Document): String? {
         document.selectFirst("input#mypostid")?.attr("value")?.trim()
@@ -512,10 +573,38 @@ class NovelUpdatesProvider : MainAPI() {
         document.body()?.attr("class")?.let { classes ->
             Regex("""\bpostid-(\d+)\b""").find(classes)?.groupValues?.get(1)?.let { return it }
         }
-        document.selectFirst("a[href*='sid=']")?.attr("href")?.let { href ->
-            Regex("""[?&]sid=(\d+)""").find(href)?.groupValues?.get(1)?.let { return it }
+        val counts = HashMap<String, Int>()
+        document.select("a[href*='sid=']").forEach { a ->
+            Regex("""[?&]sid=(\d+)""").find(a.attr("href"))?.groupValues?.get(1)
+                ?.let { sid -> counts[sid] = (counts[sid] ?: 0) + 1 }
         }
-        return null
+        return counts.maxByOrNull { it.value }?.key
+    }
+
+    /** Id /extnu/<id>/ de un href, o null si el enlace no es de un capítulo. */
+    private fun extnuIdFrom(href: String): String? =
+        Regex("""/extnu/(\d+)""").find(href)?.groupValues?.get(1)
+
+    /**
+     * Comprueba que [listHtml] (la lista de `nd_getchapters`) es de la serie de [page]: alguno de
+     * sus enlaces /extnu/ tiene que estar también en la tabla pública de la ficha, que solo puede
+     * contener capítulos de esta serie. Si la tabla tiene filas y NINGUNO coincide, el id de la
+     * petición era de otra novela y la lista entera sería ajena (abrir un capítulo mandaría a una
+     * novela cualquiera): se devuelve false para rechazarla y leer la tabla a mano. Con la tabla
+     * vacía o sin encontrar no hay nada que contrastar y no se rechaza.
+     */
+    private fun listBelongsToSeries(page: Document, listHtml: String): Boolean {
+        val tableIds = HashSet<String>()
+        page.select("table#myTable a").forEach { a ->
+            tableIds.add(extnuIdFrom(a.attr("href")) ?: a.attr("data-id").trim().takeIf { it.isNotEmpty() } ?: return@forEach)
+        }
+        if (tableIds.isEmpty()) return true
+        val matches = Regex("""/extnu/(\d+)/""").findAll(listHtml)
+        if (matches.none { it.groupValues[1] in tableIds }) {
+            dbg("ningún /extnu/ de la lista coincide con la tabla de la ficha")
+            return false
+        }
+        return true
     }
 
     /**
@@ -573,6 +662,14 @@ class NovelUpdatesProvider : MainAPI() {
                     sample = parts.getOrNull(2)
                     return@mapNotNull null
                 }
+                if (line.startsWith("#PARTIAL\t")) {
+                    // La paginación de la tabla llegó a su tope de tiempo: se muestra lo leído
+                    val parts = line.split('\t')
+                    dbg("tabla paginada antes del tope: ${parts.getOrNull(1)} de ${parts.getOrNull(2)} páginas")
+                    return@mapNotNull null
+                }
+                // Cualquier otra línea de control que se añada en el futuro nunca será un capítulo
+                if (line.startsWith("#")) return@mapNotNull null
                 val parts = line.split('\t')
                 val href = parts.getOrNull(0)?.trim().orEmpty()
                 if (href.isBlank()) return@mapNotNull null
@@ -660,15 +757,21 @@ class NovelUpdatesProvider : MainAPI() {
      * resuelve solo. Sin pantalla disponible se recurre a [WebViewResolver] (WebView desacoplado,
      * que no pasa Turnstile pero sirve para las páginas sin desafío). NO se usa
      * `resolveUsingWebView(url: String)` porque borra las cookies del dominio.
+     *
+     * [lockTimeoutSeconds] acota la espera por un hueco libre del WebView de fondo (solo hay dos):
+     * antes valía lo mismo que el timeout de la página y una ficha larga podía dejar otra carga
+     * en cola minutos; ahora, pasado el plazo, la carga falla enseguida con un mensaje claro.
      */
     private suspend fun browserFetch(
         url: String,
-        timeoutSeconds: Long = BROWSER_TIMEOUT_SECONDS,
+        timeoutSeconds: Long,
+        lockTimeoutSeconds: Long,
         referer: String? = null,
+        polls: Int,
         script: (Int) -> String
     ): String? {
         if (BackgroundWebView.isAvailable()) {
-            return BackgroundWebView.run(url, script(BROWSER_POLLS), timeoutSeconds, referer)
+            return BackgroundWebView.run(url, script(polls), timeoutSeconds, referer, lockTimeoutSeconds)
         }
         return WebViewResolver(
             scriptToFinish = script(DETACHED_POLLS),
@@ -681,7 +784,9 @@ class NovelUpdatesProvider : MainAPI() {
         directDocument(url)?.let { if (isRealPage(it)) return it }
         if (!allowWebView) throw blockedError()
 
-        val html = browserFetch(url) { polls -> pageScript(polls) }
+        val html = browserFetch(url, LIST_TIMEOUT_SECONDS, LIST_LOCK_SECONDS, polls = LIST_POLLS) { polls ->
+            pageScript(polls)
+        }
         val document = html?.let { Jsoup.parse(it, url) }
         if (document == null || !isRealPage(document)) throw blockedError()
         return document
@@ -704,23 +809,43 @@ class NovelUpdatesProvider : MainAPI() {
     // ---------------------------------------------------------------------------------------------
 
     override suspend fun loadHtml(url: String): String? {
-        val target = if (url.contains("/extnu/")) resolveExternalUrl(url) else url
+        val isExtnu = url.contains("/extnu/")
+        val target = if (isExtnu) resolveExternalUrl(url) else url
         val host = hostOf(target) ?: "web externa"
 
         return try {
             WebLinkProvider.fetchPage(target).html
         } catch (e: ErrorLoadingException) {
+            // La redirección recordada puede haber caducado (la web del traductor cambió el
+            // capítulo de sitio): se borra para que el próximo intento la resuelva de nuevo
+            if (isExtnu) forgetExternalTarget(url)
             throw ErrorLoadingException("No se pudo leer el capítulo en $host: ${e.message}")
         }
     }
 
     /**
-     * `/extnu/<id>/` redirige a la web del traductor. Se sigue la redirección con una petición
+     * `/extnu/<id>/` redirige a la web del traductor. El resultado se recuerda una semana en
+     * disco: reabrir el mismo capítulo —o descargar la misma lista— no repite la redirección,
+     * que cuando la petición directa está bloqueada cuesta un WebView de decenas de segundos.
+     * Si la página destino falla, [loadHtml] borra la entrada para resolverla de nuevo.
+     */
+    private suspend fun resolveExternalUrl(extnuUrl: String): String {
+        cachedExternalTarget(extnuUrl)?.let {
+            dbg("extnu resuelto en caché")
+            return it
+        }
+        val target = resolveExternalUrlOnline(extnuUrl)
+        rememberExternalTarget(extnuUrl, target)
+        return target
+    }
+
+    /**
+     * Resuelve [extnuUrl] sin mirar la caché. Se sigue la redirección con una petición
      * normal (como hace LNReader) y se toma la URL final; si seguimos en novelupdates.com, la
      * redirección es por meta refresh o JavaScript y se lee del HTML. Si todo eso falla (bloqueo),
      * un navegador ([browserFetch]) llega hasta la web externa y devuelve su URL.
      */
-    private suspend fun resolveExternalUrl(extnuUrl: String): String {
+    private suspend fun resolveExternalUrlOnline(extnuUrl: String): String {
         val referer = lastSeriesUrl ?: "$mainUrl/"
         try {
             // Sin seguir la redirección: basta la cabecera Location y no se descarga la web externa
@@ -757,12 +882,33 @@ class NovelUpdatesProvider : MainAPI() {
         }
 
         dbg("extnu por WebView")
-        val href = browserFetch(extnuUrl, EXTNU_TIMEOUT_SECONDS, referer) { polls -> extnuScript(polls) }
+        val href = browserFetch(
+            extnuUrl, EXTNU_TIMEOUT_SECONDS, EXTNU_LOCK_SECONDS, referer, polls = EXTNU_POLLS
+        ) { polls -> extnuScript(polls) }
         return href?.takeIf { it.startsWith("http") && !it.contains("novelupdates.com", true) }
             ?: throw ErrorLoadingException(
                 "No se pudo abrir el enlace del capítulo (Cloudflare o sesión caducada). " +
                         "Inténtalo de nuevo; si persiste, vuelve a abrir la novela"
             )
+    }
+
+    // Caché persistente de redirecciones /extnu/: "<timestamp>|<url destino>"
+
+    private fun cachedExternalTarget(extnuUrl: String): String? {
+        val raw = getKey<String>(EXTNU_CACHE_FOLDER, extnuUrl.hashCode().toString()) ?: return null
+        val sep = raw.indexOf('|')
+        if (sep <= 0) return null
+        val at = raw.substring(0, sep).toLongOrNull() ?: return null
+        if (System.currentTimeMillis() - at > EXTNU_CACHE_TTL_MS) return null
+        return raw.substring(sep + 1).takeIf { it.startsWith("http") }
+    }
+
+    private fun rememberExternalTarget(extnuUrl: String, target: String) {
+        setKey(EXTNU_CACHE_FOLDER, extnuUrl.hashCode().toString(), "${System.currentTimeMillis()}|$target")
+    }
+
+    private fun forgetExternalTarget(extnuUrl: String) {
+        removeKey(EXTNU_CACHE_FOLDER, extnuUrl.hashCode().toString())
     }
 
     private fun absolutize(location: String, base: String): String {
@@ -792,14 +938,49 @@ class NovelUpdatesProvider : MainAPI() {
         /** Separa la ficha de la lista de capítulos en lo que devuelve el navegador. */
         const val CHAPTERS_MARKER = "<!--NU_CHAPTERS_MARKER-->"
 
-        /** WebView de fondo: da margen para que Turnstile se resuelva solo (suele tardar unos segundos). */
-        const val BROWSER_TIMEOUT_SECONDS = 45L
+        /*
+         * --- Timeouts del WebView ---
+         *
+         * Antes: listas 45 s, ficha 150 s y /extnu/ 40 s; si Turnstile no resolvía, la app se
+         * quedaba "cargando" hasta el tope y con la ficha eran DOS minutos y medio. Turnstile
+         * se resuelve solo en segundos cuando va a resolverse (el WebView de fondo está montado
+         * en la ventana): los topes se acortan para fallar pronto con un mensaje claro.
+         *
+         * La ficha reparte su tope así: margen para Turnstile (hasta ~35 s) + paginación de la
+         * tabla (tope propio de 30 s, [TABLE_PAGE_DEADLINE_MS]) + margen.
+         */
 
-        /** Ficha + todas las páginas de capítulos (una serie larga tiene decenas de páginas) */
-        const val SERIES_TIMEOUT_SECONDS = 150L
+        /** Ranking y series-finder (portada y búsqueda). */
+        const val LIST_TIMEOUT_SECONDS = 30L
+        const val LIST_POLLS = 100 // consultas del script cada 300 ms (~30 s)
 
-        /** Resolver /extnu/ (una redirección): no merece esperar más */
-        const val EXTNU_TIMEOUT_SECONDS = 40L
+        /** Ficha de la serie (Turnstile + todas las páginas de la tabla). */
+        const val SERIES_TIMEOUT_SECONDS = 70L
+        const val SERIES_POLLS = 233 // ~70 s
+
+        /** Resolver /extnu/ (una redirección): no merece esperar más. */
+        const val EXTNU_TIMEOUT_SECONDS = 25L
+        const val EXTNU_POLLS = 84 // ~25 s
+
+        /**
+         * Espera máxima por un hueco libre del WebView de fondo (solo hay dos). Antes valía lo
+         * mismo que el timeout de la página y una ficha larga dejaba otra carga en cola minutos;
+         * ahora quien espera demasiado recibe null enseguida y falla con su propio respaldo.
+         */
+        const val LIST_LOCK_SECONDS = 12L
+        const val SERIES_LOCK_SECONDS = 20L
+        const val EXTNU_LOCK_SECONDS = 12L
+
+        /** Tabla paginada de la ficha (sin sesión): descargas a la vez y tope de tiempo. */
+        const val TABLE_WORKERS = 10
+        const val TABLE_PAGE_DEADLINE_MS = 30_000
+
+        /** TTL de las cachés en memoria de portada y búsqueda. */
+        const val MAIN_CACHE_TTL_MS = 5 * 60_000L
+
+        /** TTL y carpeta de la redirección /extnu/ recordada en disco. */
+        const val EXTNU_CACHE_TTL_MS = 7 * 24 * 60 * 60_000L
+        const val EXTNU_CACHE_FOLDER = "nu_extnu_redirects"
 
         /** Tras un rechazo de la petición directa, minutos sin reintentarla */
         const val DIRECT_RETRY_MS = 120_000L
@@ -812,13 +993,6 @@ class NovelUpdatesProvider : MainAPI() {
 
         /** Primera línea de la lista de capítulos que entrega el script */
         const val ROWS_HEADER = "#ROWS"
-
-        /**
-         * Consultas cada 300 ms. Con 140 (~42 s) el script dejaba de esperar la página mucho
-         * antes del timeout de la ficha (150 s): un Turnstile lento se rendía sin haber
-         * agotado el margen. ~99 s cubre la ficha entera; los timeouts cortos cortan antes.
-         */
-        const val BROWSER_POLLS = 330
 
         /** WebView desacoplado (sin pantalla): sirve solo para páginas sin desafío */
         const val DETACHED_TIMEOUT_SECONDS = 15L
@@ -839,10 +1013,16 @@ class NovelUpdatesProvider : MainAPI() {
         """.trimIndent()
 
         /**
-         * Espera a que la ficha sea la real, lee su tabla de capítulos (`table#myTable`), recorre las
-         * demás páginas (`?pg=N`, 4 a la vez) con `fetch` del mismo origen y devuelve la ficha + la
-         * lista. Si la tabla no da filas, prueba la API AJAX (sin `mygrr`; solo funciona con sesión) y,
-         * si tampoco, devuelve una línea `#DIAG` con el nº de filas y una muestra para depurar.
+         * Espera a que la ficha sea la real y devuelve la ficha + la lista de capítulos:
+         *
+         *  1. API AJAX `nd_getchapters` (sin `mygrr`; solo funciona con sesión), UNA petición con
+         *     la lista completa. Se usa solo si algún /extnu/ de la respuesta está también en la
+         *     tabla de la ficha: si el id resultara ajeno, la lista sería de otra novela.
+         *  2. Si no, tabla de la ficha (`table#myTable`) + las demás páginas (`?pg=N`),
+         *     [TABLE_WORKERS] a la vez con `fetch` del mismo origen y con un tope de tiempo
+         *     ([TABLE_PAGE_DEADLINE_MS]); si el tope llega antes que la última página, se añade
+         *     una línea `#PARTIAL` para que Kotlin lo registre.
+         *  3. Si la tabla no da filas, una línea `#DIAG` con el nº de filas y una muestra para depurar.
          */
         fun seriesScript(maxPolls: Int) = """
             (function() {
@@ -896,14 +1076,34 @@ class NovelUpdatesProvider : MainAPI() {
                     }
                     return [];
                 }
+                function tableIds(doc) {
+                    var ids = {};
+                    var as = doc.querySelectorAll('table#myTable a');
+                    for (var i = 0; i < as.length; i++) {
+                        var m = /\/extnu\/(\d+)/.exec(as[i].getAttribute('href') || '');
+                        if (m) { ids[m[1]] = 1; continue; }
+                        var d = as[i].getAttribute('data-id');
+                        if (d) ids[d] = 1;
+                    }
+                    return ids;
+                }
                 function novelId() {
                     var el = document.querySelector('input#mypostid');
                     if (el && el.value) return el.value;
                     var m = /\bpostid-(\d+)\b/.exec(document.body.className || '');
                     if (m) return m[1];
-                    var a = document.querySelector('a[href*="sid="]');
-                    if (a) { var s = /[?&]sid=(\d+)/.exec(a.getAttribute('href') || ''); if (s) return s[1]; }
-                    return null;
+                    // Último recurso: el sid MÁS REPETIDO entre los enlaces de la ficha (los de
+                    // "añadir a la lista de lectura" repiten el sid de ESTA serie). El primer
+                    // enlace con sid= podía ser de otra novela y traer su lista de capítulos.
+                    var counts = {}, best = null, bestN = 0;
+                    var as = document.querySelectorAll('a[href*="sid="]');
+                    for (var i = 0; i < as.length; i++) {
+                        var s = /[?&]sid=(\d+)/.exec(as[i].getAttribute('href') || '');
+                        if (!s) continue;
+                        counts[s[1]] = (counts[s[1]] || 0) + 1;
+                        if (counts[s[1]] > bestN) { bestN = counts[s[1]]; best = s[1]; }
+                    }
+                    return best;
                 }
                 async function ajaxChapters() {
                     var id = novelId();
@@ -917,7 +1117,18 @@ class NovelUpdatesProvider : MainAPI() {
                             headers: { 'X-Requested-With': 'XMLHttpRequest' }
                         });
                         var x = await r.text();
-                        return x.indexOf('/extnu/') >= 0 ? x : null;
+                        if (x.indexOf('/extnu/') < 0) return null;
+                        // La lista tiene que ser de ESTA serie: alguno de sus /extnu/ ha de
+                        // estar también en la tabla de la ficha. Si no, el id era ajeno y la
+                        // lista entera sería de otra novela: se rechaza y se lee la tabla.
+                        var tids = tableIds(document);
+                        for (var k in tids) {
+                            var re = /\/extnu\/(\d+)/g, mm, hit = false;
+                            while ((mm = re.exec(x)) !== null) { if (tids[mm[1]]) { hit = true; break; } }
+                            if (!hit) return null;
+                            break;
+                        }
+                        return x;
                     } catch (e) { return null; }
                 }
                 async function run() {
@@ -926,20 +1137,27 @@ class NovelUpdatesProvider : MainAPI() {
                         // 1) Una sola petición con la lista completa (solo con sesión iniciada)
                         var chapters = await ajaxChapters();
                         if (chapters === null) {
-                            // 2) Tabla de la ficha + las demás páginas, 4 a la vez
+                            // 2) Tabla de la ficha + las demás páginas, varias a la vez, con tope de tiempo
                             var lines = rowsFrom(document);
                             var max = maxPage(document);
                             var results = {};
                             var next = 2;
+                            var deadline = Date.now() + $TABLE_PAGE_DEADLINE_MS;
                             var worker = async function() {
-                                while (next <= max) { var p = next++; results[p] = await loadPage(p); }
+                                while (next <= max && Date.now() < deadline) {
+                                    var p = next++;
+                                    results[p] = await loadPage(p);
+                                }
                             };
                             var workers = [];
-                            for (var k = 0; k < 6; k++) workers.push(worker());
+                            for (var k = 0; k < $TABLE_WORKERS; k++) workers.push(worker());
                             await Promise.all(workers);
                             for (var q = 2; q <= max; q++) { if (results[q]) lines = lines.concat(results[q]); }
                             if (lines.length > 0) {
                                 chapters = '$ROWS_HEADER\n' + lines.join('\n');
+                                if (next <= max) {
+                                    chapters += '\n#PARTIAL\t' + (next - 1) + '\t' + max;
+                                }
                             } else {
                                 var all = document.querySelectorAll('table#myTable > tbody > tr');
                                 var sample = all.length > 0 ? all[0].outerHTML.replace(/\s+/g, ' ').slice(0, 400) : '';
@@ -1010,3 +1228,35 @@ internal fun novelUpdatesAssociatedNames(document: Document): List<String> {
     flush()
     return names.distinct()
 }
+
+/**
+ * Caché en memoria con TTL y tamaño máximo (expulsa lo más antiguo), para lo que la app no guarda
+ * por su cuenta: la portada del proveedor y los resultados de búsqueda. Con ella, volver a la
+ * pestaña o repetir la misma búsqueda dentro del TTL es instantáneo; la [apiName] de las
+ * [SearchResponse] no cambia y la UI no muta esos objetos, así que reutilizarlos es seguro.
+ */
+private class TtlCache<V>(private val ttlMs: Long, private val maxSize: Int = 16) {
+    private val map = LinkedHashMap<String, Pair<Long, V>>()
+
+    operator fun get(key: String): V? = synchronized(map) {
+        val entry = map[key] ?: return null
+        if (System.currentTimeMillis() - entry.first <= ttlMs) {
+            map.remove(key)
+            map[key] = entry // refresca el orden de expulsión
+            entry.second
+        } else {
+            map.remove(key)
+            null
+        }
+    }
+
+    operator fun set(key: String, value: V) {
+        synchronized(map) {
+            map.remove(key)
+            map[key] = System.currentTimeMillis() to value
+            while (map.size > maxSize) {
+                map.remove(map.keys.first())
+            }
+        }
+    }
+} 
