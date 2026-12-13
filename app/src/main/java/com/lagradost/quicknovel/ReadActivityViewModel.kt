@@ -875,7 +875,11 @@ class ReadActivityViewModel : ViewModel() {
             if(!notify) (index - initPaddingBottom..index + initPaddingTop)
             else (index - chapterPaddingBottom..index + chapterPaddingTop)
 
-        for (idx in range) {
+        // El capítulo actual va PRIMERO: los proveedores con límite de peticiones (NovelUpdates)
+        // serializan las cargas, y si una precarga de un capítulo vecino se atasca detrás de un
+        // desafío de Cloudflare, el que el usuario quiere leer ahora no debe esperar su cola.
+        val ordered = listOf(index) + range.filter { it != index }
+        for (idx in ordered) {
             requested += idx
             loadIndividualChapter(idx, notify = notify, postLoading = postLoading)
         }

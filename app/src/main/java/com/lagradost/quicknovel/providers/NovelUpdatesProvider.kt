@@ -86,11 +86,15 @@ import java.net.URLEncoder
  * capítulos se nombran igual venga la lista de la API o de la tabla, para que el nombre siga
  * casando en adelante.
  *
- * RENDIMIENTO: portada y búsqueda se guardan 5 min en memoria ([TtlCache]); la redirección de cada
- * /extnu/ se recuerda una semana; el login solo se pregunta una vez por sesión; y las esperas del
+ * RENDIMIENTO: portada, búsqueda y FICHAS se guardan 5 min en memoria ([TtlCache]) —reabrir una
+ * novela o refrescar la biblioteca no repite la carga—; la redirección de cada /extnu/ se recuerda
+ * una semana; el login cancelado se recuerda en disco (no solo en la sesión); y las esperas del
  * WebView quedan acotadas (listas 30 s, ficha 70 s —con 30 s de tope para paginar la tabla—,
- * /extnu/ 25 s), de modo que un desafío que no resuelve falla pronto con un mensaje claro en vez
- * de dejar la app "cargando" minutos.
+ * /extnu/ 15 s). Cuando Cloudflare retiene el WebView y un /extnu/ agota su tope, los demás
+ * capítulos de la cola fallan AL INSTANTE durante una pausa ([EXTNU_BACKOFF_MS]) en vez de
+ * esperar su tope uno tras otro —esa cola era la que dejaba sin hueco al WebView y hacía que
+ * abrir una novela tardase lo que quedase de ella—; en cuanto una ficha o una redirección SÍ
+ * carga, la pausa se levanta.
  */
 class NovelUpdatesProvider : MainAPI() {
     override val name = "NovelUpdates"
@@ -105,17 +109,36 @@ class NovelUpdatesProvider : MainAPI() {
     @Volatile
     private var directBlockedUntil = 0L
 
+    /**
+     * Hasta cuándo no se vuelve a resolver /extnu/ en línea. Cuando Cloudflare desafía al WebView
+     * y el desafío no resuelve, cada capítulo de la cola del lector (el actual y los que precarga)
+     * esperaba su tope de WebView uno detrás de otro: los dos huecos del WebView quedaban ocupados
+     * en ello y abrir una novela esperaba tras esa cola hasta su propio tope. Ahora el primer
+     * fallo real abre una pausa ([EXTNU_BACKOFF_MS]) en la que los capítulos fallan al instante
+     * con un mensaje claro; una ficha o una redirección que SÍ cargan levantan la pausa.
+     */
+    @Volatile
+    private var extnuBlockedUntil = 0L
+
     /** Última ficha abierta: es el `Referer` natural al abrir un capítulo. */
     @Volatile
     private var lastSeriesUrl: String? = null
 
     /**
-     * Login cancelado en esta sesión de la app. Antes el diálogo salía en CADA ficha abierta sin
-     * sesión y, si se ignoraba, la carga quedaba parada hasta su tope de 5 minutos. Ahora se
-     * pregunta una vez; si una ficha llega a necesitar el login de verdad, se rehabilita.
+     * Login cancelado. Antes se recordaba solo durante la sesión: al arrancar la app, la PRIMERA
+     * ficha de cada sesión volvía a sacar el diálogo y la carga no seguía hasta cerrarlo. Ahora
+     * la cancelación se recuerda también en disco; si una ficha llega a necesitar el login de
+     * verdad (tabla sin filas), se rehabilita como antes.
      */
     @Volatile
     private var loginDeclinedThisSession = false
+
+    private var loginDeclined: Boolean
+        get() = loginDeclinedThisSession || getKey<Boolean>(NU_SETTINGS, LOGIN_DECLINED_KEY) == true
+        set(value) {
+            loginDeclinedThisSession = value
+            setKey(NU_SETTINGS, LOGIN_DECLINED_KEY, value)
+        }
 
     /** `rank` del ranking semanal en uso; si la web lo cambia, se descubre y se recuerda. */
     @Volatile
@@ -124,6 +147,13 @@ class NovelUpdatesProvider : MainAPI() {
     /** Portada y búsqueda, 5 min en memoria: volver a la pestaña o repetir búsqueda es instantáneo. */
     private val mainPageCache = TtlCache<List<SearchResponse>>(MAIN_CACHE_TTL_MS, 32)
     private val searchCache = TtlCache<List<SearchResponse>>(MAIN_CACHE_TTL_MS, 16)
+
+    /**
+     * Fichas recientes (HTML + lista sin parsear), también 5 min: reabrir la misma novela, volver
+     * de leer o refrescar la biblioteca no repiten la petición —y con Cloudflare bloqueando el
+     * camino directo, cada ficha es un WebView de varios segundos—.
+     */
+    private val seriesCache = TtlCache<Pair<Document, String?>>(MAIN_CACHE_TTL_MS, SERIES_CACHE_SIZE)
 
     private fun dbg(message: String) {
         Log.d(TAG, message)
@@ -435,14 +465,13 @@ class NovelUpdatesProvider : MainAPI() {
         lastSeriesUrl = url
 
         // Sin sesión la API de capítulos no entrega enlaces, pero la tabla pública de la ficha sí se
-        // puede leer (es lo que ve cualquier visitante). Se pregunta el login UNA vez por sesión de
-        // app antes de gastar nada en cargar la ficha —es el camino rápido—; a quien lo cancela no
-        // se le vuelve a preguntar en esta sesión: seguirá leyendo vía la tabla, solo que más lento.
-        // (Antes el diálogo salía en CADA ficha y, si se ignoraba, la carga quedaba parada hasta su
-        // tope de 5 minutos.) Solo se pregunta con pantalla: una carga en segundo plano (descargas,
+        // puede leer (es lo que ve cualquier visitante). Se pregunta el login UNA vez —y la
+        // cancelación se recuerda en disco: antes la primera ficha de CADA sesión volvía a sacar
+        // el diálogo y la carga no seguía hasta cerrarlo—; a quien lo cancela no se le vuelve a
+        // preguntar. Solo se pregunta con pantalla: una carga en segundo plano (descargas,
         // actualización de biblioteca) no puede contestar y no debe agotar la única pregunta.
-        if (!isLoggedIn() && BackgroundWebView.isAvailable() && !loginDeclinedThisSession && !askLogin()) {
-            loginDeclinedThisSession = true
+        if (!isLoggedIn() && BackgroundWebView.isAvailable() && !loginDeclined && !askLogin()) {
+            loginDeclined = true
             dbg("sin sesión iniciada; los capítulos saldrán de la tabla pública")
         }
 
@@ -460,7 +489,7 @@ class NovelUpdatesProvider : MainAPI() {
                 // Sin sesión ni la API ni nada entrega enlaces: solo aquí el login es imprescindible
                 !isLoggedIn() -> {
                     // La próxima apertura volverá a ofrecer el login, que ahora sí hace falta
-                    loginDeclinedThisSession = false
+                    loginDeclined = false
                     throw ErrorLoadingException(LOGIN_REQUIRED_MESSAGE)
                 }
                 else -> throw ErrorLoadingException(
@@ -588,7 +617,20 @@ class NovelUpdatesProvider : MainAPI() {
      * ha iniciado sesión (responde "0" o una página HTML), así que solo se usa como último recurso.
      */
     private suspend fun fetchSeries(url: String): Pair<Document, String?> {
-        fetchSeriesDirect(url)?.let { return it }
+        // Ficha reciente: reabrir la novela, volver del lector o refrescar la biblioteca no repite
+        // la carga (con Cloudflare bloqueando el camino directo, cada ficha es un WebView entero).
+        seriesCache[url]?.let {
+            dbg("ficha en caché")
+            return it
+        }
+
+        fetchSeriesDirect(url)?.let {
+            // El camino directo ha pasado: Cloudflare está tranquilo y se levantan las pausas
+            directBlockedUntil = 0L
+            extnuBlockedUntil = 0L
+            seriesCache[url] = it
+            return it
+        }
 
         dbg("ficha por WebView: $url")
         val started = System.currentTimeMillis()
@@ -599,7 +641,11 @@ class NovelUpdatesProvider : MainAPI() {
         dbg("WebView devolvió ${combined.length} bytes en ${System.currentTimeMillis() - started} ms")
         val page = Jsoup.parse(combined.substringBefore(CHAPTERS_MARKER), url)
         if (!isRealPage(page)) throw blockedError()
-        return page to combined.substringAfter(CHAPTERS_MARKER, "").takeIf { it.isNotBlank() }
+        // La ficha ha pasado el desafío: los capítulos tienen otra oportunidad
+        extnuBlockedUntil = 0L
+        val pair = page to combined.substringAfter(CHAPTERS_MARKER, "").takeIf { it.isNotBlank() }
+        seriesCache[url] = pair
+        return pair
     }
 
     /**
@@ -972,6 +1018,8 @@ class NovelUpdatesProvider : MainAPI() {
             return it
         }
         val target = resolveExternalUrlOnline(extnuUrl)
+        // Un /extnu/ que resuelve (directo o WebView) levanta la pausa: Cloudflare está dejando pasar
+        extnuBlockedUntil = 0L
         rememberExternalTarget(extnuUrl, target)
         return target
     }
@@ -983,6 +1031,13 @@ class NovelUpdatesProvider : MainAPI() {
      * un navegador ([browserFetch]) llega hasta la web externa y devuelve su URL.
      */
     private suspend fun resolveExternalUrlOnline(extnuUrl: String): String {
+        // Pausa activa: el último /extnu/ agotó su WebView sin pasar el desafío. Reintentar ahora
+        // solo repetiría tope tras tope (y retendría los huecos del WebView que necesita la ficha
+        // para abrir): se falla al instante con un mensaje claro hasta que un éxito levante la pausa.
+        if (System.currentTimeMillis() < extnuBlockedUntil) {
+            dbg("extnu en pausa: los últimos intentos no pasaron Cloudflare")
+            throw extnuBlockedError()
+        }
         val referer = lastSeriesUrl ?: "$mainUrl/"
         try {
             // Sin seguir la redirección: basta la cabecera Location y no se descarga la web externa
@@ -1019,15 +1074,25 @@ class NovelUpdatesProvider : MainAPI() {
         }
 
         dbg("extnu por WebView")
+        val started = System.currentTimeMillis()
         val href = browserFetch(
             extnuUrl, EXTNU_TIMEOUT_SECONDS, EXTNU_LOCK_SECONDS, referer, polls = EXTNU_POLLS
         ) { polls -> extnuScript(polls) }
-        return href?.takeIf { it.startsWith("http") && !it.contains("novelupdates.com", true) }
-            ?: throw ErrorLoadingException(
-                "No se pudo abrir el enlace del capítulo (Cloudflare o sesión caducada). " +
-                        "Inténtalo de nuevo; si persiste, vuelve a abrir la novela"
-            )
+        val target = href?.takeIf { it.startsWith("http") && !it.contains("novelupdates.com", true) }
+        if (target != null) return target
+        // Sólo abre la pausa si el WebView llegó a correr y agotó su plazo: si se quedó sin hueco
+        // (tope del lock), el fallo no dice nada de Cloudflare y no debe bloquear a los demás.
+        if (System.currentTimeMillis() - started >= (EXTNU_TIMEOUT_SECONDS - 2) * 1000) {
+            extnuBlockedUntil = System.currentTimeMillis() + EXTNU_BACKOFF_MS
+            dbg("extnu no pasó el desafío; pausa de ${EXTNU_BACKOFF_MS / 1000} s")
+        }
+        throw extnuBlockedError()
     }
+
+    private fun extnuBlockedError() = ErrorLoadingException(
+        "NovelUpdates está reteniendo los enlaces de capítulo (Cloudflare). " +
+                "Espera un momento y reinténtalo; si sigue igual, abre la novela de nuevo"
+    )
 
     // Caché persistente de redirecciones /extnu/: "<timestamp>|<url destino>"
 
@@ -1095,9 +1160,16 @@ class NovelUpdatesProvider : MainAPI() {
         const val SERIES_TIMEOUT_SECONDS = 70L
         const val SERIES_POLLS = 233 // ~70 s
 
-        /** Resolver /extnu/ (una redirección): no merece esperar más. */
-        const val EXTNU_TIMEOUT_SECONDS = 25L
-        const val EXTNU_POLLS = 84 // ~25 s
+        /** Resolver /extnu/ (una redirección): no merece esperar más. Cuando va a resolver,
+         * resuelve en pocos segundos; 15 s de tope bastan y liberan antes el hueco del WebView. */
+        const val EXTNU_TIMEOUT_SECONDS = 15L
+        const val EXTNU_POLLS = 50 // ~15 s
+
+        /** Pausa tras un /extnu/ que agota su tope sin pasar el desafío (ver [extnuBlockedUntil]). */
+        const val EXTNU_BACKOFF_MS = 75_000L
+
+        /** Fichas en memoria ([seriesCache]). */
+        const val SERIES_CACHE_SIZE = 12
 
         /**
          * Espera máxima por un hueco libre del WebView de fondo (solo hay dos). Antes valía lo
@@ -1118,6 +1190,10 @@ class NovelUpdatesProvider : MainAPI() {
         /** TTL y carpeta de la redirección /extnu/ recordada en disco. */
         const val EXTNU_CACHE_TTL_MS = 7 * 24 * 60 * 60_000L
         const val EXTNU_CACHE_FOLDER = "nu_extnu_redirects"
+
+        /** Ajustes del proveedor en disco (ahora mismo: login cancelado). */
+        const val NU_SETTINGS = "nu_settings"
+        const val LOGIN_DECLINED_KEY = "login_declined"
 
         /** Tras un rechazo de la petición directa, minutos sin reintentarla */
         const val DIRECT_RETRY_MS = 120_000L

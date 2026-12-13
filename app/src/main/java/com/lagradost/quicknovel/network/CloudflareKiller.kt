@@ -62,9 +62,15 @@ class CloudflareKiller : Interceptor {
         // --- Portado del oficial QuickNovel: selector/script opcional para esperar el contenido ---
         val selectorToWait = request.header(CommonHeaders.cloudflareKillerWaitSelectorHeader)
         val scriptToWait = request.header(CommonHeaders.cloudflareKillerWaitScriptHeader)
+        // Sonda sin bypass (FuckNovelpia chapter.php): el llamador tiene un respaldo mejor
+        // (WebView montado en ventana, donde Turnstile sí se completa) y solo quiere saber
+        // si la petición pasa con las cookies actuales. Si llega un challenge, se devuelve
+        // tal cual, SIN arrancar el WebView desacoplado (60 s por intento, a menudo atascado).
+        val noBypass = request.header(CommonHeaders.cloudflareKillerNoBypassHeader) == "true"
         val cleanRequest = request.newBuilder()
             .removeHeader(CommonHeaders.cloudflareKillerWaitSelectorHeader)
             .removeHeader(CommonHeaders.cloudflareKillerWaitScriptHeader)
+            .removeHeader(CommonHeaders.cloudflareKillerNoBypassHeader)
             .build()
 
         // If we already have cookies in CookieManager, use them
@@ -83,6 +89,9 @@ class CloudflareKiller : Interceptor {
         // the response actually looks like a Cloudflare challenge
         val initialResponse = chain.proceed(cleanRequest)
         if (!looksLikeCloudflareChallenge(initialResponse, selectorToWait)) return@runBlocking initialResponse
+        // Con la sonda activa se devuelve el challenge sin consumirlo: quien llamó decide
+        // (el cuerpo solo se miró con peekBody, así que la respuesta sigue legible).
+        if (noBypass) return@runBlocking initialResponse
         initialResponse.close()
 
         // Bypass needed. Locked section to prevent multiple WebViews from opening

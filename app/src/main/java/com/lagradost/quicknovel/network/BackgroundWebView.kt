@@ -26,11 +26,14 @@ import kotlin.time.Duration.Companion.seconds
  * y sin capturar toques: la persona no ve ni toca nada.
  *
  * Por qué no vale [WebViewResolver]: su WebView nunca se añade a la ventana. Cloudflare Turnstile (el
- * desafío que NovelUpdates pone en las fichas de serie) no se completa en un WebView desacoplado, y
- * en el log aparece como un timeout; en cuanto el WebView está en pantalla, el desafío se resuelve
- * solo y las cookies quedan en el CookieManager del sistema.
+ * desafío que NovelUpdates pone en las fichas de serie, y FuckNovelpia en chapter.php) no se completa
+ * en un WebView desacoplado, y en el log aparece como un timeout; en cuanto el WebView está en
+ * pantalla, el desafío se resuelve solo y las cookies quedan en el CookieManager del sistema.
  *
  * El script recibido debe llamar a `NativeAndroid.onElementFound(texto)` con el resultado.
+ *
+ * El host permitido se deriva de la URL cargada (antes estaba fijado a novelupdates.com), así que
+ * cualquier proveedor detrás de un managed challenge de Cloudflare puede usarlo.
  */
 object BackgroundWebView {
     // Dos páginas a la vez como mucho: una ficha larga (hasta 150 s) ya no deja esperando al
@@ -51,14 +54,23 @@ object BackgroundWebView {
         ".woff", ".woff2", ".ttf", ".otf", ".mp4", ".webm", ".mp3"
     )
 
+    /** Host base (sin "www.") de la URL que se va a cargar: sus peticiones se permiten. */
+    private fun baseHost(url: String): String? =
+        Uri.parse(url).host?.lowercase()?.removePrefix("www.")
+
     /**
-     * Solo se permite NovelUpdates (menos sus recursos estáticos) y Cloudflare, que necesita para
-     * el desafío Turnstile. Todo lo demás (anuncios, analítica, fuentes de terceros) se bloquea.
+     * Solo se permite el host del propio destino (y sus subdominios; el desafío Turnstile corre
+     * en un iframe de cloudflare.com, que también se permite) menos sus recursos estáticos.
+     * Todo lo demás (anuncios, analítica, CDNs de terceros) se bloquea. Antes el destino estaba
+     * fijado a novelupdates.com; ahora se deriva de la URL cargada para que otros proveedores
+     * (p. ej. FuckNovelpia en chapter.php) puedan usar este mismo WebView en ventana.
      */
-    private fun shouldBlock(uri: Uri): Boolean {
+    private fun shouldBlock(uri: Uri, targetBase: String?): Boolean {
         val host = uri.host?.lowercase() ?: return true
         if (host == "cloudflare.com" || host.endsWith(".cloudflare.com")) return false
-        if (host != "novelupdates.com" && !host.endsWith(".novelupdates.com")) return true
+        val isTarget = targetBase != null &&
+            (host == targetBase || host.endsWith(".$targetBase"))
+        if (!isTarget) return true
         val path = uri.path?.lowercase().orEmpty()
         return STATIC_EXTENSIONS.any { path.endsWith(it) }
     }
@@ -97,6 +109,8 @@ object BackgroundWebView {
 
         val deferred = CompletableDeferred<String?>()
         var webView: WebView? = null // solo se toca en el hilo principal
+        // Host permitido además de Cloudflare: el del propio destino (ver shouldBlock).
+        val targetBase = baseHost(url)
         // El script se instala una sola vez por documento, se inyecte cuantas veces se inyecte
         val guarded = "if(!window.__bgInjected){window.__bgInjected=true;\n$script\n}"
         try {
@@ -137,7 +151,7 @@ object BackgroundWebView {
                             ): WebResourceResponse? {
                                 val req = request ?: return null
                                 if (req.isForMainFrame) return null
-                                return if (shouldBlock(req.url)) blockedResponse() else null
+                                return if (shouldBlock(req.url, targetBase)) blockedResponse() else null
                             }
 
                             override fun onPageFinished(view: WebView?, url: String?) {
