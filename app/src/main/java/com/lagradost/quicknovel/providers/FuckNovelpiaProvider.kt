@@ -57,11 +57,12 @@ import kotlin.random.Random
  * devolvían "no encontrado" para títulos que sí están en la web: el usuario lo
  * percibía como fallos sin motivo.
  *
- * Raws: listado en index.php (solo novelas con EPUB disponible; la web hermana
- * no tiene lectura online, es una web de descargas). La ficha raw enlaza a la
- * novela equivalente de la web principal ("Read on Fucknovelpia") y de ahí salen
- * los capítulos para leer online, que es el comportamiento POR DEFECTO de la
- * ficha (StreamResponse); el artefacto de "Descargar" es el EPUB del sitio:
+ * Raws: listado en browse.php (desde el rediseño v2 de la web hermana, dic 2026,
+ * index.php solo redirige; medido 2026-12-13: el 301 conserva la query pero el
+ * HTML es otro). La ficha raw (/novel/<ID>) traía un enlace a la novela equivalente
+ * de la web principal ("Read on Fucknovelpia") del que salían los capítulos para
+ * leer online; el rediseño lo retiró, así que las fichas nuevas caen al flujo de
+ * solo descarga: el artefacto de "Descargar" es el EPUB del sitio:
  * download.php → ZIP con un .epub cifrado dentro (ZipCrypto). El EPUB se
  * descifra al descargar y se guarda en Descargas. La descarga SIEMPRE es ese
  * EPUB raw —nunca capítulos sueltos de la principal, que serían la versión
@@ -221,6 +222,10 @@ class FuckNovelpiaProvider : MainAPI() {
 
         /** Normalización de títulos para el dedupe de re-subidas de raws */
         private val WHITESPACE_REGEX = Regex("\\s+")
+
+        /** ID numérico de Novelpia que la web de raws pega al final de los títulos
+         * (fichas y filas del listado, medido 2026-12-13: «버려진 성녀… 471656»). */
+        private val NOVELPIA_ID_SUFFIX = Regex("\\s+\\d+$")
 
         /** Web hermana para descargar raws */
         const val RAWS_URL = "https://raw-fucknovelpia.com"
@@ -480,7 +485,8 @@ class FuckNovelpiaProvider : MainAPI() {
         if (hasLowQualityBadge(card)) "$title [low quality]" else title
 
     /**
-     * Valor de una fila de `dl.info-dl` (ficha actual): `<dt>Etiqueta</dt><dd>valor</dd>`.
+     * Valor de una fila de `dl.info-dl` (ficha de la web principal) o `dl.dl-table`
+     * (ficha raw rediseñada, dic 2026): `<dt>Etiqueta</dt><dd>valor</dd>`.
      * Devuelve null si la fila no existe o su valor es el guion "—" que el sitio usa para vacío.
      */
     private fun infoDlValue(document: Document, label: String): String? =
@@ -489,9 +495,11 @@ class FuckNovelpiaProvider : MainAPI() {
     /**
      * Igual que [infoDlValue] pero devolviendo el `<dd>` completo, para cuando su contenido
      * importa además del texto (p. ej. el autor va como `<a href="/search.php?author=...">`).
+     * Recorre los `dt` de CUALQUIER `dl` de la ficha (`.info-dl` en la principal y
+     * `.dl-table` en raws comparten el formato dt/dd).
      */
     private fun infoDlValueElement(document: Document, label: String): org.jsoup.nodes.Element? {
-        for (dt in document.select(".info-dl dt")) {
+        for (dt in document.select("dl dt")) {
             if (dt.text().trim().equals(label, ignoreCase = true)) {
                 val dd = dt.nextElementSibling() ?: continue
                 val value = dd.text().trim()
@@ -585,63 +593,56 @@ class FuckNovelpiaProvider : MainAPI() {
         }.also { logD("parseSearchCards → ${it.size} novelas") }
     }
 
-    /** Listado de la web hermana raws: solo incluye novelas con EPUB descargable. */
+    /**
+     * Listado de la web hermana raws: `browse.php` desde el rediseño v2 (medido
+     * 2026-12-13): index.php ya no lista, solo redirige (301) a browse.php
+     * conservando la query; el sitio solo ofrece sort=new (popular/oldest ya no
+     * existen en sus enlaces) y pagina con page=N (24 filas por página).
+     */
     private fun rawsListingUrl(query: String, orderBy: String?, page: Int): String {
-        val sort = orderBy?.takeIf { it in setOf("newest", "popular", "oldest") } ?: "newest"
-        val builder = Uri.parse("$RAWS_URL/index.php").buildUpon()
+        val builder = Uri.parse("$RAWS_URL/browse.php").buildUpon()
             .appendQueryParameter("q", query)
-            .appendQueryParameter("sort", sort)
+            .appendQueryParameter("sort", "new")
         if (page > 1) builder.appendQueryParameter("page", page.toString())
         return builder.build().toString()
     }
 
+    /**
+     * Listado de la web hermana raws (formato v2 medido 2026-12-13: filas `article.row`
+     * con el título en `h2.row__title > a[href='/novel/<ID>']` y la portada en
+     * `img.cover__img`; la fila ya NO trae el enlace de descarga, la ficha es la que
+     * lo tiene). El sitio pega el ID numérico de Novelpia al final del título: se
+     * quita para mostrar y para el dedupe (una misma novela puede re-subirse con
+     * otro ID; gana el ID más alto, [rawsUploadRank]).
+     */
     private fun parseRawsNovels(document: Document): List<SearchResponse> {
         val seenUrls = mutableSetOf<String>()
-        // El sitio lista la misma novela varias veces: además del slug base lista las
-        // re-subidas (raw-<hash>-2, ts-657/ts-719, 4-7/4-9…), con el mismo título y la
-        // misma portada. Se agrupa por título y se conserva la subida más nueva
-        // ([rawsUploadRank]); en empate gana la primera del listado del sitio.
         val best = LinkedHashMap<String, Pair<Long, SearchResponse>>()
-        document.select("div.card").forEach { card ->
-            // Sin enlace de descarga no hay nada que hacer con la novela en raws
-            val download = card.selectFirst("a.download[href*='/download.php']")
-                ?: return@forEach
-
-            // La web de raws no muestra hoy el badge ⚠ Low quality; si lo estrena, la novela
-            // se mostrará marcada ([badgedTitle]), igual que en la web principal.
-
-            val link = card.selectFirst("a.card-title-link")
-                ?: card.selectFirst("a.card-cover-link")
+        document.select("article.row").forEach { row ->
+            val link = row.selectFirst("h2.row__title a[href]")
+                ?: row.selectFirst("a[href^='/novel/']")
                 ?: return@forEach
             val href = link.attr("href").trim().ifBlank { return@forEach }
             val url = fixRawsUrl(href)
             if (!seenUrls.add(url)) return@forEach
 
-            val image = card.selectFirst("img")
-            val title = card.selectFirst("strong.book-title")?.text()?.trim()
-                ?.takeIf { it.isNotBlank() }
-                ?: image?.attr("alt")?.trim()?.takeIf { it.isNotBlank() }
-                ?: card.selectFirst("span.book-subtitle")?.text()?.trim()
+            val rawTitle = link.text().trim().takeIf { it.isNotBlank() }
+                ?: row.selectFirst(".cover__ko")?.text()?.trim()
                     ?.takeIf { it.isNotBlank() }
-                ?: link.text().trim().takeIf { it.isNotBlank() }
-                // Sin título ni alternativas: tarjeta fantasma (portada sin texto); se
+                // Sin título ni alternativas: fila fantasma (portada sin texto); se
                 // descarta para no pintar huecos en la lista.
                 ?: return@forEach
+            val title = rawTitle.replace(NOVELPIA_ID_SUFFIX, "").trim().ifBlank { rawTitle }
 
-            val poster = image?.let {
-                val imageUrl = it.attr("src").ifBlank { it.attr("data-src") }
-                    .ifBlank { it.attr("data-lazy-src") }
-                imageUrl.takeIf { value -> value.isNotBlank() }?.let { value -> fixRawsUrl(value) }
-            }
+            val poster = row.selectFirst("img.cover__img")?.attr("src")?.trim()
+                ?.takeIf { it.isNotBlank() && !it.startsWith("data:") }?.let { fixRawsUrl(it) }
 
             val novel = SearchResponse(
-                name = badgedTitle(card, title),
+                name = title,
                 url = url,
                 apiName = name,
                 posterUrl = poster,
             )
-            // La dedupe agrupa por título SIN el sufijo del badge: re-subidas con y sin
-            // badge siguen siendo la misma novela.
             val key = title.lowercase().replace(WHITESPACE_REGEX, " ").trim()
             val rank = rawsUploadRank(url)
             val current = best[key]
@@ -654,11 +655,11 @@ class FuckNovelpiaProvider : MainAPI() {
     }
 
     /**
-     * Ranking de subida de una novela raws por su slug, para elegir entre re-subidas
-     * con el mismo título: `raw-<hash>-N` es la subida N (la mayor gana); en el resto
-     * (ts-657, 4-9, x-x-8…) el número final crece con las subidas nuevas. Sin número,
-     * 0. Verificado descifrando los EPUB: la subida -2 de un par es la de 2026, la base
-     * la de 2025, con el mismo contenido por dentro.
+     * Ranking de subida de una novela raws por su URL, para elegir entre re-subidas
+     * con el mismo título. Desde el rediseño v2 (dic 2026) las fichas son
+     * `/novel/<ID>`: el ID de Novelpia crece con las altas nuevas, así que el número
+     * final sigue valiendo de rank. Los antiguos `raw-<hash>-N` quedan por si el
+     * sitio los reutiliza en fichas sin rediseñar.
      */
     private fun rawsUploadRank(url: String): Long {
         val slug = url.substringAfterLast('/')
@@ -976,30 +977,32 @@ class FuckNovelpiaProvider : MainAPI() {
     }
 
     /**
-     * Ficha de una novela raw. El comportamiento POR DEFECTO es la lectura
-     * online: la ficha raw enlaza a la novela equivalente de la web principal
-     * ("Read on Fucknovelpia") y de ahí salen los capítulos; se devuelve un
-     * [StreamResponse] con [StreamResponse.epubDownloadLink] relleno, así el
-     * lector muestra los capítulos y "Descargar" baja el EPUB del sitio (ZIP con
-     * ZipCrypto en [DownloadLink.zipPassword]) a Descargas.
+     * Ficha de una novela raw. Con el rediseño v2 (dic 2026) el enlace de descarga
+     * sigue siendo `download.php?slug=<ID>&token=<hex>` (va dentro de un <noscript>
+     * que Jsoup parsea igual) y la ficha ya NO enlaza a la web principal, así que el
+     * flujo de las fichas nuevas es la descarga del EPUB del sitio (ZIP con ZipCrypto
+     * en [DownloadLink.zipPassword]) a Descargas.
      *
-     * Si la novela no existe (todavía) en la web principal (sin enlace o sin
-     * capítulos), se cae al flujo de solo descarga de antes (EpubResponse). Si el
-     * enlace está y falla la carga (red/Cloudflare), el error se PROPAGA en vez de
-     * degradar: abrir de nuevo la ficha lo reintenta; degradar a solo descarga
-     * escondería la lectura online, que es justo lo que la ficha debe ofrecer.
+     * Las fichas que aún conserven el enlace "Read on Fucknovelpia" mantienen la
+     * lectura online: capítulos de la web principal en un [StreamResponse] con
+     * [StreamResponse.epubDownloadLink] relleno. Si el enlace está y falla la carga
+     * (red/Cloudflare), el error se PROPAGA en vez de degradar: abrir de nuevo la
+     * ficha lo reintenta.
      */
     private suspend fun loadRaws(url: String): LoadResponse {
         logD("loadRaws → $url")
         val document = getDocument(url, rawsDetailCache)
 
-        val title = document.selectFirst("h1")?.text()?.trim()?.takeIf { it.isNotBlank() }
+        val rawTitle = document.selectFirst("h1")?.text()?.trim()?.takeIf { it.isNotBlank() }
             ?: document.selectFirst("meta[property='og:title']")?.attr("content")
                 ?.removeSuffix(" | RAW Download | FUCKNOVELPIA RAWS")
                 ?.removeSuffix(" | FUCKNOVELPIA RAWS")
                 ?.trim()
                 ?.takeIf { it.isNotBlank() }
             ?: throw ErrorLoadingException("No se encontró el título de la novela en FuckNovelpia Raws.")
+        // El título trae el ID de Novelpia pegado al final («… 471656», medido 2026-12-13
+        // en listado y ficha); no es parte del nombre.
+        val title = rawTitle.replace(NOVELPIA_ID_SUFFIX, "").trim().ifBlank { rawTitle }
 
         val downloadHref = document.selectFirst("a.novel-download-link[href*='/download.php']")?.attr("href")
             ?: document.selectFirst("a[href*='/download.php?slug=']")?.attr("href")
@@ -1011,13 +1014,15 @@ class FuckNovelpiaProvider : MainAPI() {
         val poster = document.selectFirst("meta[property='og:image']")?.attr("content")
             ?.trim()?.takeIf { it.isNotBlank() }
 
-        // La sinopsis COMPLETA está en el cuerpo de la ficha:
-        // <section class="box description-box"><div class="description">…</div></section>.
-        // Las metas description/og:description la traen TRUNCADA a ~165 caracteres con
-        // "…": medido 2026-12-11 en 8 fichas, la completa siempre gana (p. ej. 282 vs
-        // 165 chars). Se cae a la meta solo si el sitio retirase el bloque.
-        val synopsis = document.selectFirst(".description-box .description")?.text()
-            ?.trim()?.takeIf { it.isNotBlank() }
+        // Sinopsis: `section.synopsis` de la ficha v2 (dic 2026). Cuando la novela no
+        // tiene sinopsis EN, la web pone el placeholder "Synopsis not available…": se
+        // ignora y se cae a los respaldos (el bloque antiguo `.description-box` o las
+        // metas, truncadas a ~165 caracteres). Se cae a la meta solo si el sitio
+        // retirase el bloque.
+        val synopsis = document.selectFirst("section.synopsis p")?.text()
+            ?.trim()?.takeIf { it.isNotBlank() && !it.contains("not available", ignoreCase = true) }
+            ?: document.selectFirst(".description-box .description")?.text()
+                ?.trim()?.takeIf { it.isNotBlank() }
             ?: document.selectFirst(".description-box")?.text()
                 ?.trim()?.takeIf { it.isNotBlank() }
             ?: document.selectFirst("meta[name='description']")?.attr("content")
@@ -1025,7 +1030,11 @@ class FuckNovelpiaProvider : MainAPI() {
             ?: document.selectFirst("meta[property='og:description']")?.attr("content")
                 ?.trim()?.takeIf { it.isNotBlank() }
 
-        val statusText = document.selectFirst(".status-badge")?.text()?.lowercase()?.trim().orEmpty()
+        // Estado: badge antiguo o fila Status del dl-table v2 (recorrido por
+        // [infoDlValue], que mira los dt de CUALQUIER dl de la ficha).
+        val statusText = (document.selectFirst(".status-badge")?.text()
+            ?: infoDlValue(document, "Status"))
+            .orEmpty().lowercase().trim()
         val status: ReleaseStatus? = when {
             statusText.contains("completed") -> ReleaseStatus.Completed
             statusText.contains("ongoing") -> ReleaseStatus.Ongoing
@@ -1039,16 +1048,18 @@ class FuckNovelpiaProvider : MainAPI() {
             .filter { it.isNotBlank() }
             .distinct()
 
-        // La ficha raw lista "Author:" en ul.info-list (<li><strong>Author:</strong> Nombre</li>);
-        // a veces va vacío. La web de raws no tiene búsqueda por autor, así que el enlace apunta
-        // a la búsqueda del mismo proveedor en la web principal ([authorSearchUrl]).
-        val author = document.select(".info-list li").firstOrNull { li ->
-            li.selectFirst("strong")?.text()?.trim()
-                ?.equals("Author", ignoreCase = true) == true ||
-                li.text().trim().startsWith("Author:", ignoreCase = true)
-        }?.let { li ->
-            li.text().trim().replace(Regex("(?i)^author:\\s*"), "").trim().ifBlank { null }
-        }
+        // Autor: ficha v2 → dl.dl-table (dt "Author", dd "Unknown" cuando el sitio no
+        // lo sabe → null); respaldo del bloque antiguo ul.info-list para fichas sin
+        // rediseñar.
+        val author = infoDlValueElement(document, "Author")?.text()?.trim()?.ifBlank { null }
+            ?.takeUnless { it.equals("unknown", ignoreCase = true) }
+            ?: document.select(".info-list li").firstOrNull { li ->
+                li.selectFirst("strong")?.text()?.trim()
+                    ?.equals("Author", ignoreCase = true) == true ||
+                    li.text().trim().startsWith("Author:", ignoreCase = true)
+            }?.let { li ->
+                li.text().trim().replace(Regex("(?i)^author:\\s*"), "").trim().ifBlank { null }
+            }
         val authorUrl = author?.let(::authorSearchUrl)
 
         val epubLink = DownloadLink(
@@ -1059,10 +1070,11 @@ class FuckNovelpiaProvider : MainAPI() {
             zipPassword = RAW_EPUB_PASSWORD,
         )
 
-        // Lectura online (por defecto): la ficha raw enlaza a su novela en la web
-        // principal ("Read on Fucknovelpia"), que es la que tiene el lector de
-        // capítulos; la web de raws no tiene lector, solo EPUB.
-        val mainNovelUrl = document.selectFirst("a[href^='$mainUrl/novel/']")?.attr("href")
+        // Enlace a la novela equivalente de la web principal ("Read on Fucknovelpia").
+        // El rediseño v2 (dic 2026) lo retiró: el "More on FNP" actual va a la portada
+        // de la principal, no a la novela, así que solo fichas sin rediseñar pueden
+        // traer lectura online; el resto cae al flujo de solo-EPUB de más abajo.
+        val mainNovelUrl = document.selectFirst("a[href^='https://fucknovelpia.com/novel/']")?.attr("href")
             ?.substringBefore('?')
             ?.trim()
             ?.takeIf { it.isNotBlank() }

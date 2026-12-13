@@ -1,6 +1,8 @@
 package com.lagradost.quicknovel.providers
 
 import com.lagradost.quicknovel.ChapterData
+import com.lagradost.quicknovel.EPUB_CURRENT_POSITION
+import com.lagradost.quicknovel.EPUB_CURRENT_POSITION_CHAPTER
 import com.lagradost.quicknovel.ErrorLoadingException
 import com.lagradost.quicknovel.HeadMainPageResponse
 import com.lagradost.quicknovel.LoadResponse
@@ -63,7 +65,10 @@ import java.net.URLEncoder
  * página pedida no es la real (título sin "Novel Updates"), se usa [BackgroundWebView]: un WebView
  * montado en la ventana (sin verse), con el que el desafío Turnstile de las fichas se resuelve solo.
  *
- * CAPÍTULOS: `nd_getchapters` se pide SIN `mygrr`; con `mygrr=0` NovelUpdates responde "0".
+ * CAPÍTULOS: `nd_getchapters` se pide SIN `mygrr`; con `mygrr=0` NovelUpdates responde "0". La
+ * lista que se entrega al usuario tiene UN enlace por capítulo y sin el grupo en el título:
+ * así la da la API cuando hay sesión y, sin ella, la tabla pública se reduce a lo mismo en
+ * [parseChapters] (el release elegido es el del grupo con más capítulos de la serie).
  *
  * SEGURIDAD: el id de la serie para `nd_getchapters` sale de `input#mypostid`, de la clase
  * `postid-<id>` del <body> o, como último recurso, del `sid=` MÁS REPETIDO entre los enlaces de la
@@ -71,6 +76,15 @@ import java.net.URLEncoder
  * la ficha ([listBelongsToSeries]). Sin esas dos comprobaciones, un enlace ajeno con `sid=` (una
  * recomendación, un anuncio...) entregaba la lista de capítulos de OTRA novela y abrir un capítulo
  * mandaba a una serie cualquiera.
+ *
+ * POSICIÓN DE LECTURA: el lector reanuda por NOMBRE de capítulo y, si no lo encuentra en la
+ * lista, por el índice guardado —índice de la lista con la que se leyó—. Al cambiar el formato
+ * de los títulos (las listas antiguas añadían " [grupo]" a cada capítulo; la API usa el nombre
+ * completo y la tabla el código), el nombre guardado desaparecía de la lista nueva y el índice
+ * suelto abría "varios capítulos atrás" del real. [repairStoredReadingPosition] recoloca el
+ * índice a partir del nombre guardado cada vez que se abre o actualiza la ficha, y los
+ * capítulos se nombran igual venga la lista de la API o de la tabla, para que el nombre siga
+ * casando en adelante.
  *
  * RENDIMIENTO: portada y búsqueda se guardan 5 min en memoria ([TtlCache]); la redirección de cada
  * /extnu/ se recuerda una semana; el login solo se pregunta una vez por sesión; y las esperas del
@@ -456,6 +470,10 @@ class NovelUpdatesProvider : MainAPI() {
             }
         }
         val chapters = parsed.chapters
+        // La posición de lectura se reanuda por nombre de capítulo y, si el nombre ya no está
+        // en la lista, por el índice guardado —que era de la lista con la que se leyó—: se
+        // recoloca a partir del nombre antes de devolver la ficha
+        if (chapters.isNotEmpty()) repairStoredReadingPosition(title, chapters)
 
         return newStreamResponse(name = title, url = url, data = chapters) {
             posterUrl = fixUrlNull(
@@ -491,6 +509,63 @@ class NovelUpdatesProvider : MainAPI() {
 
             status = parseStatus(document.selectFirst("#editstatus")?.text())
         }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Posición de lectura: índice + nombre de capítulo, y el lector reanuda por nombre
+    // ---------------------------------------------------------------------------------------------
+
+    /**
+     * Recoloca el índice de lectura guardado de la novela a partir del NOMBRE del capítulo.
+     *
+     * El lector reanuda así: abre el capítulo que se llame EXACTAMENTE como el guardado
+     * ([EPUB_CURRENT_POSITION_CHAPTER]) y, si no existe en la lista, el índice guardado tal cual
+     * ([EPUB_CURRENT_POSITION]). Al cambiar el formato de los títulos —las listas antiguas
+     * añadían " [grupo]" a cada capítulo y la API nombra con "Volume V Chapter N" lo que la
+     * tabla llama "vNcN"— el nombre guardado deja de estar en la lista nueva y el índice, que
+     * era de OTRA lista, abre varios capítulos antes o después del real. Aquí, al abrir o
+     * actualizar la ficha, se buscan puentes entre el nombre guardado y los nombres actuales
+     * y, con UNA coincidencia única, se recoloca el índice. El NOMBRE no se toca: las descargas
+     * hechas con listas antiguas siguen reanudando por él.
+     */
+    private fun repairStoredReadingPosition(title: String, chapters: List<ChapterData>) {
+        try {
+            val savedIndex = getKey<Int>(EPUB_CURRENT_POSITION, title) ?: return
+            val savedName = getKey<String>(EPUB_CURRENT_POSITION_CHAPTER, title) ?: return
+            if (savedName.isBlank()) return
+
+            val names = chapters.map { it.name }
+            val repaired = candidateNames(savedName).firstNotNullOfOrNull { candidate ->
+                names.withIndex().filter { it.value == candidate }.singleOrNull()?.index
+            } ?: return
+            if (repaired == savedIndex) return
+
+            setKey(EPUB_CURRENT_POSITION, title, repaired)
+            dbg("posición recolocada por nombre: '$savedName' -> '${names[repaired]}' ($savedIndex -> $repaired)")
+        } catch (e: Exception) {
+            dbg("recolocar la posición de lectura falló: ${e.message}")
+        }
+    }
+
+    /**
+     * Nombres actuales posibles para [savedName], de más a menos específico: tal cual; sin el
+     * sufijo " [grupo]" que añadían las listas antiguas; y el código de los nombres completos de
+     * la API ("Volume 1, Chapter 5" -> "v1c5" y también "c5", por si el código real no lleva
+     * tomo). Todos exigen luego coincidencia ÚNICA, así que un puente que no casa no hace nada.
+     */
+    private fun candidateNames(savedName: String): List<String> {
+        val out = mutableListOf(savedName)
+        val stripped = savedName.replace(LEGACY_GROUP_SUFFIX, "").trim()
+        if (stripped.isNotBlank() && stripped != savedName) out.add(stripped)
+        val base = stripped.takeIf { it.isNotBlank() } ?: savedName
+        LEGACY_FULL_NAME.find(base)?.let { match ->
+            val chapter = match.groupValues[2].replace(',', '.')
+            out.add("v${match.groupValues[1]}c$chapter")
+            out.add("c$chapter")
+        } ?: LEGACY_CHAPTER_NAME.find(base)?.let { match ->
+            out.add("c${match.groupValues[1].replace(',', '.')}")
+        }
+        return out.distinct()
     }
 
     private fun parseStatus(raw: String?): ReleaseStatus? {
@@ -645,9 +720,24 @@ class NovelUpdatesProvider : MainAPI() {
     )
 
     /**
+     * Fila de la tabla de la ficha: enlace del release, código del capítulo ("v1c5") y grupo.
+     * [key] es la clave de deduplicación: el código si la fila lo trae y, si no, el propio
+     * enlace, para que dos releases sin código nunca se fundan bajo el mismo "Chapter".
+     */
+    private class ChapterRow(val href: String, val name: String, val group: String, val key: String)
+
+    /**
      * [raw] es la tabla leída por el script (primera línea [ROWS_HEADER], luego
      * `href<TAB>capítulo<TAB>grupo` por fila y, si no hubo filas, una línea `#DIAG<TAB>filas<TAB>muestra`)
      * o, como último recurso, el HTML de la API AJAX.
+     *
+     * La tabla lista TODOS los releases de TODOS los grupos (el mismo capítulo, una vez por grupo
+     * que lo haya traducido): de ahí sale la lista con un grupo distinto colgado de cada título.
+     * Aquí se deja UN solo enlace por capítulo y el título limpio, como la lista que entrega la
+     * API: para cada código de capítulo se toma el release del grupo con más capítulos en la
+     * serie (el grupo "principal"); si ese grupo se saltó el capítulo, el release pasa al
+     * siguiente grupo por cantidad, y así hasta haber uno. El nombre del grupo NO se añade al
+     * título. Las filas SIN código se deduplican por su propio enlace: nunca se funden entre sí.
      */
     private fun parseChapters(page: Document, raw: String?): ParsedChapters {
         val text = raw?.trim().orEmpty()
@@ -655,7 +745,7 @@ class NovelUpdatesProvider : MainAPI() {
         var sample: String? = null
 
         if (text.startsWith(ROWS_HEADER)) {
-            val chapters = text.lineSequence().drop(1).mapNotNull { line ->
+            val rows = text.lineSequence().drop(1).mapNotNull { line ->
                 if (line.startsWith("#DIAG\t")) {
                     val parts = line.split('\t')
                     rowCount = parts.getOrNull(1)?.toIntOrNull()
@@ -673,17 +763,51 @@ class NovelUpdatesProvider : MainAPI() {
                 val parts = line.split('\t')
                 val href = parts.getOrNull(0)?.trim().orEmpty()
                 if (href.isBlank()) return@mapNotNull null
-                val name = parts.getOrNull(1)?.trim()?.takeIf { it.isNotBlank() } ?: "Chapter"
-                val group = parts.getOrNull(2)?.trim()?.takeIf { it.isNotBlank() }
-                newChapterData(
-                    name = if (group != null) "$name [$group]" else name,
-                    url = absoluteUrl(href)
+                val code = parts.getOrNull(1)?.trim().orEmpty()
+                ChapterRow(
+                    href = href,
+                    name = code.ifBlank { "Chapter" },
+                    group = parts.getOrNull(2)?.trim().orEmpty(),
+                    key = code.ifBlank { href }
                 )
-            }.distinctBy { it.url }.toList().reversed() // la web lista del más nuevo al más antiguo
+            }.toList()
+
+            // Grupos ordenados por cuántos capítulos tienen en la serie; a igualdad, por nombre,
+            // para que la elección sea siempre la misma
+            val rankByGroup = rows.groupBy { it.group }
+                .map { (group, groupRows) -> group to groupRows.size }
+                .sortedWith(compareByDescending<Pair<String, Int>> { it.second }.thenBy { it.first })
+                .mapIndexed { index, (group, _) -> group to index }
+                .toMap()
+
+            // Un release por código de capítulo, prefiriendo el mejor situado en el ranking;
+            // del grupo elegido, el release más reciente (la tabla va del más nuevo al más antiguo)
+            val chosen = LinkedHashMap<String, ChapterRow>()
+            for (row in rows) {
+                val current = chosen[row.key]
+                if (current == null ||
+                    (rankByGroup[row.group] ?: Int.MAX_VALUE) < (rankByGroup[current.group] ?: Int.MAX_VALUE)
+                ) {
+                    chosen[row.key] = row
+                }
+            }
+            dbg("${chosen.size} capítulos de ${rows.size} releases en ${rankByGroup.size} grupos")
+
+            // Orden: por la posición de la última fila de cada capítulo —la de su release más
+            // antiguo—, que es la fecha real de su estreno. La tabla va del más nuevo al más
+            // antiguo, así que sale la lista del más antiguo al más nuevo; y un re-release
+            // reciente de un capítulo viejo no lo coloca por encima de capítulos posteriores.
+            val lastIndexOf = HashMap<String, Int>()
+            rows.forEachIndexed { index, row -> lastIndexOf[row.key] = index }
+            val chapters = chosen.entries
+                .sortedByDescending { lastIndexOf[it.key] ?: 0 }
+                .map { newChapterData(name = it.value.name, url = absoluteUrl(it.value.href)) }
             return ParsedChapters(chapters, rowCount, sample)
         }
 
-        val anchors = Jsoup.parse(text, mainUrl).select("a[href*=/extnu/]")
+        // HTML de la API AJAX: el enlace /extnu/ puede venir en `href` o en `hid`
+        val anchors = Jsoup.parse(text, mainUrl)
+            .select("a[href*=/extnu/], a[hid*=/extnu/], a[data-id]")
         if (anchors.isNotEmpty()) return ParsedChapters(parseChapterItems(anchors), null, null)
 
         val table = page.selectFirst("table#myTable")
@@ -792,13 +916,26 @@ class NovelUpdatesProvider : MainAPI() {
         return document
     }
 
-    /** Respuesta de la API AJAX: cada capítulo es un `<a data-id href="//www.novelupdates.com/extnu/<id>/">`. */
+    /**
+     * Respuesta de la API AJAX (el "Chapter Listing" de la web): UN enlace por capítulo. El
+     * nombre es el texto visible —el código abreviado ("v1c5"), el MISMO con el que se llama a
+     * cada capítulo cuando la lista sale de la tabla pública: la posición de lectura se reanuda
+     * por nombre y una novela tiene que llamar igual a sus capítulos venga la lista de donde
+     * venga—; el `title` con el nombre completo queda de respaldo si no hubiera texto. Según el
+     * formato de la respuesta, el enlace /extnu/ viene en `href` o en `hid`; a falta de ambos,
+     * el `data-id` del release identifica el capítulo. Los títulos no llevan el grupo.
+     */
     private fun parseChapterItems(anchors: List<org.jsoup.nodes.Element>): List<ChapterData> {
         return anchors.mapNotNull { a ->
-            val href = a.attr("href").takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            // El texto visible es abreviado ("v1c5"); el atributo title, si existe, trae el completo.
-            val chapterName = a.selectFirst("[title]")?.attr("title")?.takeIf { it.isNotBlank() }
-                ?: a.text().trim().takeIf { it.isNotBlank() }
+            val href = a.attr("href").takeIf { it.contains("/extnu/") }
+                ?: a.attr("hid").takeIf { it.contains("/extnu/") }
+                ?: a.attr("data-id").takeIf { it.isNotBlank() }?.let { "/extnu/$it/" }
+                ?: return@mapNotNull null
+            // El texto visible es el código abreviado ("v1c5"), igual que en la tabla pública.
+            // El title="Go to chapter page" de los enlaces internos no es el nombre del capítulo.
+            val chapterName = a.text().trim().takeIf { it.isNotBlank() && it != "Go to chapter page" }
+                ?: listOf(a.attr("title"), a.selectFirst("[title]")?.attr("title"))
+                    .firstOrNull { !it.isNullOrBlank() && it != "Go to chapter page" }
                 ?: "Chapter"
             newChapterData(name = chapterName, url = absoluteUrl(href))
         }.distinctBy { it.url }.reversed()
@@ -1021,7 +1158,8 @@ class NovelUpdatesProvider : MainAPI() {
          *  2. Si no, tabla de la ficha (`table#myTable`) + las demás páginas (`?pg=N`),
          *     [TABLE_WORKERS] a la vez con `fetch` del mismo origen y con un tope de tiempo
          *     ([TABLE_PAGE_DEADLINE_MS]); si el tope llega antes que la última página, se añade
-         *     una línea `#PARTIAL` para que Kotlin lo registre.
+         *     una línea `#PARTIAL` para que Kotlin lo registre. Kotlin deja luego un solo enlace
+         *     por capítulo (el del grupo principal), sin nombres de grupo en los títulos.
          *  3. Si la tabla no da filas, una línea `#DIAG` con el nº de filas y una muestra para depurar.
          */
         fun seriesScript(maxPolls: Int) = """
@@ -1198,6 +1336,21 @@ class NovelUpdatesProvider : MainAPI() {
         // "(4.4 / 5.0, 1234 votes)"
         val VOTES_RATING_REGEX = Regex("(\\d+(?:\\.\\d+)?)\\s*/\\s*5")
         val VOTES_COUNT_REGEX = Regex("(\\d[\\d,]*)\\s+votes", RegexOption.IGNORE_CASE)
+
+        /** Sufijo " [grupo]" con el que las listas antiguas renombraban cada capítulo. */
+        val LEGACY_GROUP_SUFFIX = Regex("""\s*\[[^\[\]]*\]$""")
+
+        /** "Volume 2 Chapter 15,5": tomo y capítulo de un nombre completo de la API antigua. */
+        val LEGACY_FULL_NAME = Regex(
+            """\b(?:volume|vol\.?|tomo)\D*?(\d+)\D*?(?:chapter|chap\.?|chp\.?|cap[ií]tulo)\D*?(\d+(?:[.,]\d+)?)""",
+            RegexOption.IGNORE_CASE
+        )
+
+        /** "Chapter 15,5" / "Capítulo 15.5": capítulo sin tomo, del nombre completo de la API. */
+        val LEGACY_CHAPTER_NAME = Regex(
+            """\b(?:chapter|chap\.?|chp\.?|cap[ií]tulo)\D*?(\d+(?:[.,]\d+)?)""",
+            RegexOption.IGNORE_CASE
+        )
     }
 }
 
