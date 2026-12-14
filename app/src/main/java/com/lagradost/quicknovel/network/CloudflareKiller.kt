@@ -2,8 +2,10 @@ package com.lagradost.quicknovel.network
 
 import android.util.Log
 import android.webkit.CookieManager
+import android.webkit.WebSettings
 import androidx.annotation.AnyThread
 import com.lagradost.nicehttp.Requests.Companion.await
+import com.lagradost.quicknovel.BaseApplication.Companion.context
 import com.lagradost.quicknovel.MainActivity.Companion.app
 import com.lagradost.quicknovel.USER_AGENT
 import com.lagradost.quicknovel.network.utils.CookiesUtils.clearCookiesForHost
@@ -16,6 +18,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.*
+import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -44,6 +47,14 @@ class CloudflareKiller : Interceptor {
          * WebView hubiera corrido último.
          */
         val hostUserAgent = ConcurrentHashMap<String, String>()
+
+        /**
+         * Hosts (sin "www.") cuyo proveedor resuelve las verificaciones en su propio WebView.
+         * Para ellos este interceptor solo adjunta la sesión del navegador: nunca borra
+         * cookies ni abre otro WebView, o destruiría la clearance que la persona acaba de ganar.
+         */
+        val browserSessionHosts: MutableSet<String> =
+            Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     }
 
     /*//this is used to testing
@@ -62,16 +73,18 @@ class CloudflareKiller : Interceptor {
         // --- Portado del oficial QuickNovel: selector/script opcional para esperar el contenido ---
         val selectorToWait = request.header(CommonHeaders.cloudflareKillerWaitSelectorHeader)
         val scriptToWait = request.header(CommonHeaders.cloudflareKillerWaitScriptHeader)
-        // Sonda sin bypass (FuckNovelpia chapter.php): el llamador tiene un respaldo mejor
-        // (WebView montado en ventana, donde Turnstile sí se completa) y solo quiere saber
-        // si la petición pasa con las cookies actuales. Si llega un challenge, se devuelve
-        // tal cual, SIN arrancar el WebView desacoplado (60 s por intento, a menudo atascado).
-        val noBypass = request.header(CommonHeaders.cloudflareKillerNoBypassHeader) == "true"
         val cleanRequest = request.newBuilder()
             .removeHeader(CommonHeaders.cloudflareKillerWaitSelectorHeader)
             .removeHeader(CommonHeaders.cloudflareKillerWaitScriptHeader)
-            .removeHeader(CommonHeaders.cloudflareKillerNoBypassHeader)
             .build()
+
+        if (host.removePrefix("www.") in browserSessionHosts) {
+            val builder = cleanRequest.newBuilder()
+            // El mismo UA que usa el WebView: la clearance va ligada a él
+            context?.let { builder.header("User-Agent", WebSettings.getDefaultUserAgent(it)) }
+            CookieManager.getInstance().getCookie(url)?.let { builder.header("Cookie", it) }
+            return@runBlocking chain.proceed(builder.build())
+        }
 
         // If we already have cookies in CookieManager, use them
         val initialCookies = savedCookies[host] ?: getAllCookiesForUrl(url)
@@ -89,9 +102,6 @@ class CloudflareKiller : Interceptor {
         // the response actually looks like a Cloudflare challenge
         val initialResponse = chain.proceed(cleanRequest)
         if (!looksLikeCloudflareChallenge(initialResponse, selectorToWait)) return@runBlocking initialResponse
-        // Con la sonda activa se devuelve el challenge sin consumirlo: quien llamó decide
-        // (el cuerpo solo se miró con peekBody, así que la respuesta sigue legible).
-        if (noBypass) return@runBlocking initialResponse
         initialResponse.close()
 
         // Bypass needed. Locked section to prevent multiple WebViews from opening

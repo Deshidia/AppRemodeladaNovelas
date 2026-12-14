@@ -509,4 +509,5 @@
     <string name="untranslated_search_prev">Previous match</string>
     <string name="untranslated_search_next">Next match</string>
     <string name="untranslated_search_close">Close search</string>
+    <string name="site_verification_title">Complete the site verification</string>
 </resources>

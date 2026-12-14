@@ -2,8 +2,7 @@ package com.lagradost.quicknovel.providers
 
 import android.net.Uri
 import android.util.Log
-import android.webkit.WebSettings
-import com.lagradost.quicknovel.BaseApplication.Companion.context
+import android.webkit.CookieManager
 import com.lagradost.quicknovel.ChapterData
 import com.lagradost.quicknovel.ErrorLoadingException
 import com.lagradost.quicknovel.HeadMainPageResponse
@@ -22,17 +21,14 @@ import com.lagradost.quicknovel.newEpubResponse
 import com.lagradost.quicknovel.newStreamResponse
 import com.lagradost.quicknovel.network.BackgroundWebView
 import com.lagradost.quicknovel.network.CloudflareKiller
-import com.lagradost.quicknovel.util.CommonHeaders
+import com.lagradost.quicknovel.network.VerificationWebView
 import com.lagradost.quicknovel.util.Coroutines.ioSafe
 import com.lagradost.quicknovel.util.PosterUrlRepair
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
@@ -43,15 +39,12 @@ import kotlin.random.Random
  *
  * Sitio principal: listados en search.php (el orden `sort` de search.php coincide
  * 1:1 con el de la portada `?page=N`; medido el 2026-12-04 alineando las 24
- * primeras tarjetas), fichas con #chapter-list y texto en chapter.php (detrás de
- * un managed challenge de Cloudflare desde dic 2026).
+ * primeras tarjetas), fichas con #chapter-list y texto en chapter.php.
  *
- * Capítulos (chapter.php): el endpoint ENTERO está tras el managed challenge
- * (403 + cf-mitigated en todas las peticiones, medido 2026-12-13) mientras que
- * listados y fichas sirven 200 sin desafío. Por eso los capítulos usan la
- * estrategia en tres pasos de [fetchChapterHtml]: sonda OkHttp sin bypass →
- * WebView montado en ventana (donde Turnstile sí se completa) → bypass
- * desacoplado de CloudflareKiller como último recurso.
+ * Cloudflare: cualquier página puede llegar con verificación. Todas pasan por [fetchPage]:
+ * petición directa con la sesión del navegador, WebView oculto y, si la verificación pide
+ * intervención, un diálogo visible donde la completa la persona. El interceptor general no
+ * borra ni renueva cookies de estos hosts ([CloudflareKiller.browserSessionHosts]).
  *
  * CAMBIO DE LA WEB (medido 2026-12-11): el listado canónico ahora es
  * `search.php?quality=standard&sort=newest&page=1`. Es la forma EXACTA con la que
@@ -127,6 +120,14 @@ class FuckNovelpiaProvider : MainAPI() {
             ),
         )
     )
+
+    init {
+        CloudflareKiller.browserSessionHosts.addAll(listOf("fucknovelpia.com", "raw-fucknovelpia.com"))
+    }
+
+    /** La persona ha abierto este proveedor: sus búsquedas pueden pedirle la verificación. */
+    @Volatile
+    private var userBrowsing = false
 
     private fun logD(message: String) = Log.d("FuckNovelpia", message)
     private fun logE(message: String, error: Throwable? = null) =
@@ -205,25 +206,29 @@ class FuckNovelpiaProvider : MainAPI() {
         /** Texto de capítulos: es inmutable */
         const val CHAPTER_TTL_MS = 30 * 60_000L
 
-        /** Segundos de página del WebView en ventana para un capítulo: el challenge de
-         * Cloudflare suele completarse en pocos segundos una vez el WebView está montado
-         * en la ventana (en el desacoplado no se completa nunca y expira a los 60 s). */
-        const val CHAPTER_WEBVIEW_TIMEOUT_S = 40L
+        /** Margen del WebView oculto antes de pedir ayuda a la persona. */
+        const val HIDDEN_TIMEOUT_S = 15L
 
-        /** Segundos máximos de espera por un hueco libre del WebView en ventana (solo hay dos). */
-        const val CHAPTER_WEBVIEW_LOCK_S = 15L
+        /** Tras cancelar la verificación no se vuelve a mostrar durante este tiempo. */
+        const val DIALOG_COOLDOWN_MS = 60_000L
+
+        /** Elementos que demuestran que la página real del sitio ya cargó */
+        const val PAGE_SELECTOR = ".card-book, article.row, #chapter-list, a[href*=\"chapter.php\"], " +
+            "a[href*=\"download.php\"], input[name=\"q\"], input[name=\"quality\"], " +
+            "dl.info-dl, dl.dl-table"
+        const val READER_SELECTOR = ".reader, #chapter-content, .chapter-content"
+
+        /** Una sola verificación a la vez */
+        val browserMutex = Mutex()
+
+        @Volatile
+        var dialogDismissedAt = 0L
 
         /** Reintentos ante fallos de red puros (timeout, conexión reiniciada, DNS). */
         const val NETWORK_ATTEMPTS = 3
 
         /** Pausa base entre reintentos de red: se duplica en cada intento (más jitter). */
         const val NETWORK_RETRY_DELAY_MS = 400L
-
-        /** Rondas ante un challenge de Cloudflare que sobrevive al bypass del interceptor. */
-        const val BLOCKED_ROUNDS = 2
-
-        /** Pausa entre rondas tras un challenge: una petición nueva a veces pasa sola. */
-        const val BLOCKED_DELAY_MS = 1_500L
 
         /**
          * Las páginas de challenge/WAF de Cloudflare son diminutas. Por encima de este
@@ -246,41 +251,6 @@ class FuckNovelpiaProvider : MainAPI() {
         /** ID numérico de Novelpia que la web de raws pega al final de los títulos
          * (fichas y filas del listado, medido 2026-12-13: «버려진 성녀… 471656»). */
         private val NOVELPIA_ID_SUFFIX = Regex("\\s+\\d+$")
-
-        /**
-         * Script del WebView en ventana para chapter.php: el desafío de Cloudflare puede
-         * redirigir un par de veces antes de servir la página real, así que se sondea el
-         * contenedor del lector (los mismos selectores que la ruta OkHttp). Al aparecer, se
-         * limpia (navegación, scripts, estilos — igual que Jsoup en [readerHtmlFrom]) y se
-         * entrega su innerHTML por NativeAndroid.onElementFound.
-         */
-        val CHAPTER_EXTRACT_SCRIPT = """
-            (function () {
-                function deliver(el) {
-                    var junk = el.querySelectorAll('.reader-nav, script, style');
-                    for (var i = 0; i < junk.length; i++) {
-                        if (junk[i].parentNode) junk[i].parentNode.removeChild(junk[i]);
-                    }
-                    var html = el.innerHTML;
-                    if (html && html.trim()) NativeAndroid.onElementFound(html);
-                }
-                if (window.__fnpReaderPoll) return;
-                window.__fnpReaderPoll = setInterval(function () {
-                    var el = document.querySelector('.reader, #chapter-content, .chapter-content');
-                    if (el) {
-                        clearInterval(window.__fnpReaderPoll);
-                        window.__fnpReaderPoll = null;
-                        deliver(el);
-                    }
-                }, 400);
-                setTimeout(function () {
-                    if (window.__fnpReaderPoll) {
-                        clearInterval(window.__fnpReaderPoll);
-                        window.__fnpReaderPoll = null;
-                    }
-                }, 40000);
-            })();
-        """.trimIndent()
 
         /** Web hermana para descargar raws */
         const val RAWS_URL = "https://raw-fucknovelpia.com"
@@ -313,24 +283,11 @@ class FuckNovelpiaProvider : MainAPI() {
          */
         val nextChapterUrl = ConcurrentHashMap<String, String>()
 
-        /**
-         * Capítulos en descarga ahora mismo (URL → petición compartida). Sin esto, la
-         * precarga y la petición del usuario por el MISMO capítulo corrían dos veces: con el
-         * challenge de Cloudflare de chapter.php eso eran dos bypass por WebView seguidos
-         * (cada uno con mutex global y hasta 60 s), y el usuario esperaba a ambos.
-         */
-        val inflightChapters = ConcurrentHashMap<String, Deferred<String>>()
-
-        /** Ámbito propio: si quien pidió el capítulo se cancela, la descarga compartida sigue. */
-        val inflightScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 
     /**
      * Reintenta [block] ante fallos de red puros (timeout, conexión reiniciada,
-     * DNS) con retardo exponencial y jitter. Un [ErrorLoadingException] (los
-     * challenges de Cloudflare detectados en [fetchDocument]) NO se reintenta
-     * aquí: lo gestiona [getDocument] con pausas más largas, porque cada
-     * reintento puede arrancar otro bypass por WebView (caro, con mutex global).
+     * DNS) con retardo exponencial y jitter.
      */
     private suspend fun <T> withNetworkRetries(tag: String, block: suspend () -> T): T {
         var lastError: Throwable? = null
@@ -353,40 +310,6 @@ class FuckNovelpiaProvider : MainAPI() {
     }
 
     /**
-     * GET con reintentos y caché opcional. Dos capas:
-     * 1. Fallos de red: hasta [NETWORK_ATTEMPTS] intentos rápidos ([withNetworkRetries]).
-     * 2. Respuesta bloqueada (challenge que sobrevivió al bypass del interceptor):
-     *    hasta [BLOCKED_ROUNDS] rondas con pausa de [BLOCKED_DELAY_MS]; el clearance
-     *    a veces llega justo después del primer intento fallido.
-     */
-    private suspend fun getDocument(url: String, cache: TtlCache<Document>? = null): Document {
-        cache?.get(url)?.let {
-            logD("caché → $url")
-            return it
-        }
-        var lastError: Throwable? = null
-        repeat(BLOCKED_ROUNDS) { round ->
-            try {
-                val document = withNetworkRetries("GET $url") { fetchDocument(url) }
-                cache?.put(url, document)
-                return document
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: ErrorLoadingException) {
-                lastError = e
-                if (round + 1 < BLOCKED_ROUNDS) {
-                    logE(
-                        "GET $url sigue bloqueado por Cloudflare; pausa de ${BLOCKED_DELAY_MS}ms y " +
-                            "reintentamos (ronda ${round + 1}/$BLOCKED_ROUNDS)"
-                    )
-                    delay(BLOCKED_DELAY_MS)
-                }
-            }
-        }
-        throw lastError ?: IllegalStateException("GET $url falló sin excepción")
-    }
-
-    /**
      * Quita de [novels] las que ya se sirvieron antes en este listado ([context]),
      * para que las tandas de actualizaciones del sitio no metan repetidos al
      * hacer scroll. Al pedir la página 1 se reinicia la memoria del listado.
@@ -406,53 +329,105 @@ class FuckNovelpiaProvider : MainAPI() {
         return novels.filter { seen.add(it.url) }
     }
 
-    private suspend fun fetchDocument(url: String): Document {
-        val response = app.get(url)
+    /**
+     * Punto único de descarga de páginas. Primero OkHttp; si hay verificación, el navegador.
+     * La caché se vuelve a mirar dentro del mutex para que la precarga y el lector no
+     * descarguen dos veces la misma página.
+     */
+    private suspend fun <T : Any> fetchPage(
+        url: String,
+        cache: TtlCache<T>,
+        selector: String,
+        useCache: Boolean = true,
+        interactive: Boolean = true,
+        extract: (Document) -> T,
+    ): T {
+        if (useCache) cache.get(url)?.let { return it }
+        val direct = requestDirect(url)
+        if (direct != null) return extract(direct).also { cache.put(url, it) }
 
-        // El código HTTP se comprueba ANTES de parsear: sin esto, una página de error
-        // (5xx de Cloudflare/origen, WAF 1020, límite 1015...) llega al parser y muere
-        // con errores crípticos tipo "No se encontró el título", que el usuario percibe
-        // como fallos sin motivo.
+        return browserMutex.withLock {
+            (if (useCache) cache.get(url) else null)
+                ?: extract(requestInBrowser(url, selector, interactive)).also { cache.put(url, it) }
+        }
+    }
+
+    private suspend fun getDocument(
+        url: String,
+        cache: TtlCache<Document>,
+        interactive: Boolean = true,
+    ): Document = fetchPage(url, cache, PAGE_SELECTOR, interactive = interactive) { it }
+
+    /** Null si la respuesta es una verificación de Cloudflare; lanza ante otros errores HTTP. */
+    private suspend fun requestDirect(url: String): Document? {
+        val response = withNetworkRetries("GET $url") { app.get(url) }
         val code = response.code
+        val raw = response.okhttpResponse
+        val challenged = raw.header("cf-mitigated")?.contains("challenge", true) == true ||
+            (code == 403 && raw.header("server")?.contains("cloudflare", true) == true)
+        if (challenged) {
+            logD("HTTP $code con verificación → navegador: $url")
+            raw.close()
+            return null
+        }
         if (code !in 200..299) {
-            val cfHeaders = response.okhttpResponse.header("cf-mitigated") != null ||
-                response.okhttpResponse.header("server")?.contains("cloudflare", ignoreCase = true) == true
-            logE("HTTP $code al solicitar $url (cfHeaders=$cfHeaders)")
-            if (code in listOf(403, 429, 503) && cfHeaders) {
-                // Challenge o límite del lado de Cloudflare: es el caso que gestiona
-                // getDocument con sus rondas y pausas.
-                throw ErrorLoadingException(
-                    "FuckNovelpia puso los capítulos tras una comprobación de Cloudflare y no se ha podido " +
-                        "resolver. La app lo reintenta automáticamente: vuelve a abrir el capítulo en un " +
-                        "minuto. Mantener actualizado \"Android System WebView\" desde Play Store ayuda a " +
-                        "que la comprobación pase."
-                )
-            }
+            raw.close()
             throw ErrorLoadingException(
-                "FuckNovelpia devolvió HTTP $code${if (code in 500..599) " (error del servidor, suele ser temporal)" else ""}. " +
-                    "La app lo reintenta automáticamente; si persiste, prueba de nuevo en unos minutos."
+                if (code == 429) "FuckNovelpia recibió demasiadas peticiones. Espera unos minutos."
+                else "FuckNovelpia devolvió HTTP $code. Prueba de nuevo en unos minutos."
             )
         }
-
         val document = response.document
-        if (isBlockedPage(document, response.text)) {
-            logE("Página de bloqueo al solicitar $url (título: ${document.title()})")
-            throw ErrorLoadingException(
-                "FuckNovelpia puso los capítulos tras una comprobación de Cloudflare y no se ha podido " +
-                    "resolver. La app lo reintenta automáticamente: vuelve a abrir el capítulo en un " +
-                    "minuto. Mantener actualizado \"Android System WebView\" desde Play Store ayuda a " +
-                    "que la comprobación pase."
-            )
-        }
+        return document.takeUnless { isBlockedPage(it, response.text) }
+    }
 
+    /**
+     * Expresión JavaScript que devuelve el HTML completo solo cuando el DOM ya está entero
+     * (antes se podía capturar un capítulo a medio cargar) y no es la página de verificación.
+     */
+    private fun pageExpression(selector: String): String = """
+        (function () {
+            if (document.readyState === 'loading') return null;
+            if (!/(^|\.)(raw-)?fucknovelpia\.com$/.test(location.hostname)) return null;
+            if (window._cf_chl_opt) return null;
+            var el = document.querySelector('$selector');
+            if (!el) return null;
+            return document.documentElement.outerHTML;
+        })()
+    """.trimIndent()
+
+    private suspend fun requestInBrowser(url: String, selector: String, interactive: Boolean): Document {
+        if (!BackgroundWebView.isAvailable()) {
+            throw ErrorLoadingException("Abre la app para completar la verificación de FuckNovelpia.")
+        }
+        val expression = pageExpression(selector)
+        var html = BackgroundWebView.run(
+            url = url,
+            script = "var t = setInterval(function () { var r = $expression; " +
+                "if (r) { clearInterval(t); NativeAndroid.onElementFound(r); } }, 400);",
+            timeoutSeconds = HIDDEN_TIMEOUT_S,
+        )
+        if (html == null && interactive &&
+            System.currentTimeMillis() - dialogDismissedAt > DIALOG_COOLDOWN_MS
+        ) {
+            html = VerificationWebView.open(url, expression)
+            if (html == null) dialogDismissedAt = System.currentTimeMillis()
+        }
+        if (html == null) {
+            throw ErrorLoadingException("No se completó la verificación de FuckNovelpia. Vuelve a intentarlo.")
+        }
+        CookieManager.getInstance().flush()
+
+        val document = Jsoup.parse(html, url)
+        if (isBlockedPage(document, html)) {
+            throw ErrorLoadingException("FuckNovelpia ha bloqueado esta petición. Prueba más tarde.")
+        }
         return document
     }
 
     /**
      * Marcadores de página de bloqueo de Cloudflare/WAF (challenge intersticial, "Blocked",
-     * error 1020/1015). Lo comparten [fetchDocument] (GET general) y la sonda de capítulos
-     * ([probeChapterViaOkHttp]) para distinguir "Cloudflare desafía" de "estructura cambiada".
-     * Solo se recorre el cuerpo si la página es pequeña ([SMALL_PAGE_CHARS]).
+     * error 1020/1015). Solo se recorre el cuerpo si la página es pequeña ([SMALL_PAGE_CHARS]).
      */
     private fun isBlockedPage(document: Document, responseText: String): Boolean {
         val title = document.title().lowercase()
@@ -756,6 +731,7 @@ class FuckNovelpiaProvider : MainAPI() {
         tag: String?,
     ): HeadMainPageResponse {
         lastMainPageTag = tag
+        userBrowsing = true
 
         if (tag == RAWS_TAG) {
             val url = rawsListingUrl(query = "", orderBy = orderBy, page = page)
@@ -841,12 +817,12 @@ class FuckNovelpiaProvider : MainAPI() {
         return if (rawsOnly) {
             val rawsUrl = rawsListingUrl(query = trimmed, orderBy = "newest", page = 1)
             logD("search(raws) → $rawsUrl")
-            val rawsDocument = getDocument(rawsUrl, rawsListingCache)
+            val rawsDocument = getDocument(rawsUrl, rawsListingCache, userBrowsing || origin != null)
             parseRawsNovels(rawsDocument).ifEmpty { null }
         } else {
             val url = listingUrl(query = trimmed, orderBy = "newest", page = 1)
             logD("search → $url")
-            val document = getDocument(url, listingCache)
+            val document = getDocument(url, listingCache, userBrowsing || origin != null)
             parseSearchCards(document).ifEmpty { null }
         }
     }
@@ -897,47 +873,6 @@ class FuckNovelpiaProvider : MainAPI() {
             nextChapterUrl[actual.url] = siguiente.url
         }
         return parsed
-    }
-
-    /** Precarga el primer capítulo en segundo plano: clearance de Cloudflare listo y capítulo 1 en caché. */
-    private fun warmUpClearance(chapters: List<ChapterData>) {
-        // Desde diciembre de 2026 el sitio sirve el texto solo en chapter.php, detrás de un
-        // managed challenge de Cloudflare. Al abrir la ficha lanzamos en segundo plano la
-        // carga del primer capítulo: el WebView resuelve el challenge mientras el usuario
-        // elige capítulo y, además, el HTML del primer capítulo queda en [chapterCache],
-        // así que abrirlo es instantáneo.
-        chapters.firstOrNull()?.url?.let { firstUrl ->
-            ioSafe {
-                runCatching { prefetchChapter(firstUrl) }
-                    .onFailure { logE("Precarga del capítulo inicial falló para $firstUrl", it) }
-                    .onSuccess { logD("Capítulo inicial en caché y clearance listo: $firstUrl") }
-            }
-        }
-    }
-
-    /** Descarga y extrae un capítulo guardándolo en [chapterCache]; para precargas silenciosas. */
-    private suspend fun prefetchChapter(url: String) {
-        if (chapterCache.get(url) != null) return
-        fetchChapterHtmlShared(url)
-    }
-
-    /**
-     * Descarga un capítulo compartiendo la petición en curso si ya hay una para la misma
-     * URL (precarga + lector). El resultado se guarda en [chapterCache] dentro de la propia
-     * descarga, así que no se pierde aunque quien la lanzó ya se haya cancelado.
-     */
-    private suspend fun fetchChapterHtmlShared(url: String): String {
-        val created = inflightScope.async(start = CoroutineStart.LAZY) {
-            fetchChapterHtml(url).also { chapterCache.put(url, it) }
-        }
-        val existing = inflightChapters.putIfAbsent(url, created)
-        if (existing != null) {
-            created.cancel()
-            return existing.await()
-        }
-        created.invokeOnCompletion { inflightChapters.remove(url, created) }
-        created.start()
-        return created.await()
     }
 
     override suspend fun load(url: String): LoadResponse? {
@@ -1021,8 +956,6 @@ class FuckNovelpiaProvider : MainAPI() {
         }
 
         logD("load → ${chapters.size} capítulos")
-        warmUpClearance(chapters)
-
         return StreamResponse(
             url = url,
             name = title,
@@ -1153,8 +1086,6 @@ class FuckNovelpiaProvider : MainAPI() {
                 logD("loadRaws → sin capítulos en la web principal; solo descarga")
             } else {
                 logD("loadRaws → ${chapters.size} capítulos online desde $mainNovelUrl")
-                warmUpClearance(chapters)
-
                 return newStreamResponse(
                     name = title,
                     url = url,
@@ -1187,165 +1118,42 @@ class FuckNovelpiaProvider : MainAPI() {
     }
 
     override suspend fun loadHtml(url: String): String? {
-        if (isRawsUrl(url)) {
-            throw ErrorLoadingException(
-                "Los raws se leen desde la web principal (fucknovelpia.com); esta URL no es un capítulo de lectura."
-            )
-        }
-        chapterCache.get(url)?.let {
-            logD("loadHtml → $url (caché)")
-            return it
-        }
-        val html = fetchChapterHtmlShared(url)
-
-        // Precarga del siguiente capítulo en segundo plano: al pulsar "siguiente"
-        // ya está en [chapterCache] y abre al instante. Silenciosa a propósito: si
-        // falla (challenge/red), el lector lo pedirá de forma normal y nada cambia.
+        val html = fetchChapter(url)
+        // Precarga silenciosa del siguiente: nunca muestra la verificación
         nextChapterUrl[url]?.let { siguiente ->
             ioSafe {
-                runCatching { prefetchChapter(siguiente) }
-                    .onFailure { logD("Precarga del siguiente capítulo falló (se ignora): $siguiente") }
+                runCatching { fetchChapter(siguiente, interactive = false) }
+                    .onFailure { logD("Precarga del siguiente capítulo falló: $siguiente") }
             }
         }
         return html
     }
 
     /** Como [loadHtml] pero descargando de nuevo: "Recargar capítulo" no debe servir la caché. */
-    override suspend fun reloadHtml(url: String): String? {
+    override suspend fun reloadHtml(url: String): String? = fetchChapter(url, useCache = false)
+
+    private suspend fun fetchChapter(
+        url: String,
+        useCache: Boolean = true,
+        interactive: Boolean = true,
+    ): String {
         if (isRawsUrl(url)) {
             throw ErrorLoadingException(
                 "Los raws se leen desde la web principal (fucknovelpia.com); esta URL no es un capítulo de lectura."
             )
         }
-        val html = fetchChapterHtml(url)
-        chapterCache.put(url, html)
-        return html
-    }
-
-    /**
-     * Descarga el texto de un capítulo de chapter.php. Ese endpoint está tras el managed
-     * challenge de Cloudflare (403 + cf-mitigated SIEMPRE, medido 2026-12-13; listados y
-     * fichas sirven 200 sin desafío), en tres pasos:
-     *
-     * 1. Sonda OkHttp con el bypass del interceptor apagado
-     *    ([CommonHeaders.cloudflareKillerNoBypassHeader]): pasa en ~1 s si hay una
-     *    cf_clearance válida que Cloudflare acepta para la réplica; si llega un challenge,
-     *    vuelve al instante en vez de arrancar el WebView desacoplado de CloudflareKiller
-     *    (60 s por intento, con Turnstile atascado porque ese WebView nunca se monta en la
-     *    ventana — así eran las esperas largas "hasta que sí").
-     * 2. WebView montado en la ventana ([BackgroundWebView]): Turnstile SÍ se completa ahí
-     *    y el capítulo se descarga con la MISMA sesión de Chromium que resolvió el desafío:
-     *    sin réplica de OkHttp con otra huella TLS, que Cloudflare vuelve a desafiar aunque
-     *    la clearance sea válida. La clearance queda en el CookieManager del sistema y su
-     *    UA se registra ([rememberChapterClearance]) para que la sonda del paso 1 pase.
-     * 3. Flujo original completo (rondas de [getDocument] + bypass desacoplado): último
-     *    recurso cuando no hay pantalla (descargas en segundo plano sin actividad) o el
-     *    paso 2 agotó su plazo.
-     */
-    private suspend fun fetchChapterHtml(url: String): String {
-        logD("loadHtml → $url")
-        if (isRawsUrl(url)) {
-            throw ErrorLoadingException(
-                "Los raws se leen desde la web principal (fucknovelpia.com); esta URL no es un capítulo de lectura."
+        return fetchPage(url, chapterCache, READER_SELECTOR, useCache, interactive) { document ->
+            readerHtmlFrom(document) ?: throw ErrorLoadingException(
+                "No se encontró el texto del capítulo en FuckNovelpia. El lector puede haber cambiado."
             )
         }
-
-        // 1) Ruta rápida por OkHttp.
-        try {
-            probeChapterViaOkHttp(url)?.let { return it }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: ErrorLoadingException) {
-            // 200 sin lector: la estructura del sitio cambió; el WebView no lo arregla.
-            throw e
-        } catch (t: Throwable) {
-            logE("Sonda OkHttp de $url falló (${t.message}); se pasa al WebView en ventana", t)
-        }
-
-        // 2) WebView montado en la ventana: resuelve el challenge y descarga el capítulo
-        //    en la misma sesión de Chromium.
-        if (BackgroundWebView.isAvailable()) {
-            try {
-                val html = BackgroundWebView.run(
-                    url = url,
-                    script = CHAPTER_EXTRACT_SCRIPT,
-                    timeoutSeconds = CHAPTER_WEBVIEW_TIMEOUT_S,
-                    lockTimeoutSeconds = CHAPTER_WEBVIEW_LOCK_S,
-                )
-                if (!html.isNullOrBlank()) {
-                    rememberChapterClearance(url)
-                    logD("Capítulo servido por el WebView en ventana: $url")
-                    return html
-                }
-                logE("El WebView en ventana no entregó el capítulo $url (plazo agotado o sin lector)")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                logE("El WebView en ventana falló para $url", t)
-            }
-        } else {
-            logD("No hay pantalla para el WebView en ventana; se pasa al bypass desacoplado")
-        }
-
-        // 3) Último recurso: el flujo original con el bypass desacoplado de CloudflareKiller.
-        val document = getDocument(url)
-        return readerHtmlFrom(document)
-            ?: throw ErrorLoadingException(
-                "No se encontró el texto del capítulo en FuckNovelpia. " +
-                    "La página puede estar bloqueada o el lector puede haber cambiado."
-            )
     }
 
     /** HTML limpio del lector de un capítulo (null si la página no trae lector). */
     private fun readerHtmlFrom(document: Document): String? {
-        val reader = document.selectFirst(".reader, #chapter-content, .chapter-content") ?: return null
+        val reader = document.selectFirst(READER_SELECTOR) ?: return null
         reader.select(".reader-nav, script, style").remove()
         val html = reader.html().trim()
         return html.takeIf { it.isNotBlank() }
-    }
-
-    /**
-     * Sonda rápida de un capítulo por OkHttp con el bypass del interceptor DESACTIVADO:
-     * devuelve el HTML del lector si la petición pasa con las cookies actuales (clearance
-     * válida aceptada para la réplica) y null si Cloudflare la desafía, para que el llamador
-     * pase al WebView en ventana sin perder segundos en el bypass desacoplado.
-     *
-     * Lanza [ErrorLoadingException] si la página carga bien pero no trae lector (la
-     * estructura cambió: eso no lo arregla ningún WebView).
-     */
-    private suspend fun probeChapterViaOkHttp(url: String): String? {
-        val response = app.get(
-            url,
-            headers = mapOf(CommonHeaders.cloudflareKillerNoBypassHeader to "true")
-        )
-        if (response.code !in 200..299) {
-            logD("Sonda de capítulo → HTTP ${response.code} (challenge o límite); al WebView")
-            return null
-        }
-        val document = response.document
-        if (isBlockedPage(document, response.text)) {
-            logD("Sonda de capítulo → página de bloqueo; al WebView")
-            return null
-        }
-        return readerHtmlFrom(document)
-            ?: throw ErrorLoadingException(
-                "No se encontró el texto del capítulo en FuckNovelpia. " +
-                    "La página puede estar bloqueada o el lector puede haber cambiado."
-            )
-    }
-
-    /**
-     * Tras ganar un capítulo con el WebView en ventana, registra en
-     * [CloudflareKiller.hostUserAgent] el User-Agent con el que se ganó la cf_clearance
-     * (el que el WebView usa por defecto, sin tocar): Cloudflare liga la clearance al UA,
-     * y así la réplica OkHttp de la sonda usa exactamente el mismo y la ruta rápida del
-     * paso 1 puede empezar a pasar en los capítulos siguientes.
-     */
-    private fun rememberChapterClearance(url: String) {
-        val host = Uri.parse(url).host?.lowercase() ?: return
-        val ctx = context ?: return
-        runCatching { WebSettings.getDefaultUserAgent(ctx) }
-            .onSuccess { ua -> CloudflareKiller.hostUserAgent[host] = ua }
-            .onFailure { logE("No se pudo registrar el UA de la clearance de $host", it) }
     }
 }
