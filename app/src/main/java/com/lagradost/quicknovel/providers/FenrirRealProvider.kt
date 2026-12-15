@@ -11,6 +11,7 @@ import com.lagradost.quicknovel.newStreamResponse
 import com.lagradost.quicknovel.setStatus
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.lagradost.quicknovel.ErrorLoadingException
+import com.lagradost.quicknovel.mvvm.logError
 import com.lagradost.quicknovel.UserReview
 import com.lagradost.quicknovel.network.WebViewResolver
 import com.lagradost.quicknovel.newChapterData
@@ -183,13 +184,138 @@ object FenrirRealProvider : MainAPI() {
         }
     }
 
+    /**
+     * Script que espera a que el lector web tenga el capítulo real.
+     *
+     * El sitio desencripta el contenido en el navegador tras una verificación de acceso
+     * ("Verifying access…", con read-token por capítulo), parte el texto en fragmentos
+     * (content_scheme "fragmented-v2") y coloca bloques de anuncio ENTRE los fragmentos,
+     * dentro de div[id^='reader-area-']. Por eso el antiguo selector
+     * "div[id^='reader-area-'] > p:nth-child(7)" dejaba de cuadrar en cuanto el séptimo hijo
+     * era un anuncio, una ilustración o una nota, y el lector de la app se quedaba vacío
+     * o con "Can't load chapter".
+     *
+     * La lógica replica los estados que vigila el parser oficial de WebToEpub para este
+     * sitio: mientras haya reto de Cloudflare, "Verifying access…", "Confirm you're human"
+     * o un panel de desbloqueo (data-testid="unlock-*", turnstile) sigue esperando; en cuanto
+     * hay contenido real (p/img/blockquote/pre fuera de anuncios y notas al pie, o texto
+     * largo sin marcadores de verificación), entrega el HTML interno del lector por
+     * NativeAndroid.onElementFound.
+     */
+    private val CHAPTER_READY_SCRIPT = """
+        (function() {
+            if (window.__cfHandled) return;
+            window.__cfHandled = true;
+            var isCloudflarePage = document.querySelector('#challenge-form') ||
+                                   document.querySelector('#challenge-running') ||
+                                   document.querySelector('#cf-challenge-running') ||
+                                   (document.title && document.title.toLowerCase().indexOf('just a moment') >= 0);
+            if (!isCloudflarePage) return;
+            var cfToken = document.querySelector('[name="cf-turnstile-response"]')?.value
+                          || document.querySelector('#cf-chl-widget-multi-token')?.value;
+            var submitButton = document.querySelector('#challenge-form button[type="submit"], .antibot-btn-success')
+                               || document.querySelector('#challenge-form input[type="submit"]');
+            if (cfToken && submitButton) {
+                submitButton.click();
+                return;
+            }
+            try {
+                if (window.sessionStorage.getItem('__cfReloaded') === '1') return;
+            } catch (e) { return; }
+            setTimeout(function() {
+                var stillChallenged = document.title && document.title.toLowerCase().indexOf('just a moment') >= 0;
+                if (!stillChallenged) return;
+                try { window.sessionStorage.setItem('__cfReloaded', '1'); } catch (e) { return; }
+                location.reload();
+            }, 20000);
+        })();
+        (function() {
+            clearInterval(window.__fenrirCheck);
+            window.__fenrirCheck = setInterval(function() {
+                try {
+                    var reader = document.querySelector("div[id^='reader-area-']");
+                    if (!reader) return;
+                    var text = reader.textContent || '';
+                    if (text.indexOf('Verifying access') !== -1) return;
+                    if (text.indexOf("Confirm you're human") !== -1) return;
+                    if (reader.querySelector("[data-testid^='unlock-'], [data-testid='turnstile-widget']")) return;
+                    if (document.querySelector("[role='dialog'][data-state='open'] [data-testid='turnstile-widget']")) return;
+                    // Anuncios y notas al pie del sitio no cuentan como contenido del capítulo
+                    var inExcluded = function(el) {
+                        var node = el;
+                        while (node && node !== reader) {
+                            var cls = node.className ? String(node.className) : '';
+                            if (cls.indexOf('footnotes') !== -1 || cls.indexOf('adsbygoogle') !== -1) return true;
+                            if (node.getAttribute) {
+                                if (node.getAttribute('role') === 'complementary') return true;
+                                if (node.getAttribute('aria-label') === 'Advertisement') return true;
+                            }
+                            node = node.parentNode;
+                        }
+                        return false;
+                    };
+                    var candidates = reader.querySelectorAll('p, img, blockquote, pre');
+                    var hasContent = false;
+                    for (var i = 0; i < candidates.length; i++) {
+                        var el = candidates[i];
+                        if (el.getAttribute && el.getAttribute('aria-hidden') === 'true') continue;
+                        if (inExcluded(el)) continue;
+                        hasContent = true;
+                        break;
+                    }
+                    // Capítulos en texto plano sin etiquetas: suficiente texto también vale
+                    if (!hasContent && text.trim().length < 200) return;
+                    clearInterval(window.__fenrirCheck);
+                    NativeAndroid.onElementFound(reader.innerHTML);
+                } catch (e) {}
+            }, 1000);
+            setTimeout(function() { clearInterval(window.__fenrirCheck); }, 70000);
+        })();
+    """.trimIndent()
+
+    /**
+     * Limpia el HTML del lector: basura técnica, señuelos aria-hidden, paneles de desbloqueo
+     * y los bloques de anuncio propios del sitio (bg-ssp) con su envoltorio .my-10.
+     */
+    private fun cleanChapterHtml(response: String): String? {
+        val chapterHtml = Jsoup.parse(response)
+        // El script entrega el contenido interno del lector, pero se acepta también el div
+        // completo (outerHTML) por si cambia el formato del mensaje en el futuro.
+        val reader = chapterHtml.selectFirst("div[id^='reader-area-']") ?: chapterHtml.body()
+        reader.select("script, style, iframe, svg, noscript").remove()
+        reader.select("[aria-hidden=\"true\"], [aria-label='Advertisement'], [role='complementary']").remove()
+        reader.select("[data-testid^='unlock-']").remove()
+        reader.select("div.my-10").forEach { wrapper ->
+            if (wrapper.select("[id^='bg-ssp']").isNotEmpty()) wrapper.remove()
+        }
+        reader.select("[id^='bg-ssp']").remove()
+        return reader.html().trim().takeIf { it.isNotBlank() }
+    }
+
     override suspend fun loadHtml(url: String): String? {
-        //WebView is mandatory because it uses dynamic cookies for each chapter, which require a real browser environment instead of a plain OkHttp request
-        val response = WebViewResolver(selectorToFinish = "div[id^='reader-area-'] > p:nth-child(7)").getHtml(url)
-        val chapterHtml = Jsoup.parse(response ?: throw ErrorLoadingException("Can't load chapter"))
-        chapterHtml.select("script, style, iframe, svg, noscript").remove()
-        chapterHtml.select("[aria-hidden=\"true\"], [aria-label='Advertisement'], [role='complementary']").remove()
-        return chapterHtml.selectFirst("div[id^='reader-area-']")?.html()
+        //WebView is mandatory because the chapter content is decrypted client-side (dynamic read
+        //token per chapter) and requires a real browser environment instead of a plain OkHttp request
+        repeat(2) {
+            try {
+                val response = WebViewResolver(
+                    scriptToFinish = CHAPTER_READY_SCRIPT,
+                    // Margen extra para la verificación de acceso: puede tardar más de los 30 s
+                    // que duraba el sondeo del selector antiguo.
+                    timeoutSeconds = 80,
+                    // Presentar el WebView como Chrome: cf_clearance la gana CloudflareKiller con un
+                    // UA chromeificado y queda ligada a él; con el UA de WebView (marcadores "; wv")
+                    // el managed challenge entra en bucle y el capítulo nunca llega a cargar.
+                    useChromeUserAgent = true,
+                ).getHtml(url)
+                return cleanChapterHtml(response ?: throw ErrorLoadingException("Can't load chapter"))
+                    ?: throw ErrorLoadingException("Can't load chapter")
+            } catch (e: Exception) {
+                logError(e)
+                // getHtml no borra cookies: entre intentos se conservan cf_clearance y el
+                // read-token, así que el segundo intento suele cargar mucho más rápido.
+            }
+        }
+        return null
     }
 
 

@@ -14,6 +14,8 @@ import androidx.preference.PreferenceManager
 import androidx.recyclerview.widget.GridLayoutManager
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.lagradost.quicknovel.CommonActivity.activity
+import com.lagradost.quicknovel.DataStore.setKey
+import com.lagradost.quicknovel.PROVIDER_ORDER
 import com.lagradost.quicknovel.R
 import com.lagradost.quicknovel.HomePageList
 import com.lagradost.quicknovel.databinding.FragmentSearchBinding
@@ -222,9 +224,15 @@ class SearchFragment : BaseFragment<FragmentSearchBinding>(
         //binding.mainSearch.onActionViewExpanded()
 
 
-        val browseAdapter = BrowseAdapter()
+        val browseAdapter = BrowseAdapter(
+            dragEnabled = true,
+            // mismo orden personalizado que en Explorar: se guarda al soltar el icono arrastrado
+            onOrderChanged = { ordered ->
+                context?.setKey(PROVIDER_ORDER, ordered.map { it.name })
+            }
+        )
         binding.homeBrowselist.apply {
-            adapter = browseAdapter
+            browseAdapter.attachTo(this)
             // layoutManager = GridLayoutManager(context, 1)
             setHasFixedSize(true)
         }

@@ -83,6 +83,11 @@ const val RESULT_BOOKMARK_STATE: String = "result_bookmarked_state"
 const val LIBRARY_NOVEL_LISTS: String = "library_novel_lists"
 const val HISTORY_FOLDER: String = "result_history"
 const val CURRENT_TAB : String = "current_tab"
+// Orden personalizado de los iconos de proveedores de la pestaña Explorar (lista JSON de nombres).
+// El usuario los reordena manteniéndolos pulsados y arrastrándolos.
+const val PROVIDER_ORDER: String = "provider_order"
+// Pista "mantén pulsado para mover" mostrada una única vez en Explorar.
+const val PROVIDER_ORDER_HINT_SHOWN: String = "provider_order_hint_shown"
 /** When inserting many keys use this function, this is because apply for every key is very expensive on memory */
 data class Editor(
     val editor : SharedPreferences.Editor

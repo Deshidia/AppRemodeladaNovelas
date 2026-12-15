@@ -3,6 +3,12 @@ package com.lagradost.quicknovel.ui.home
 import android.content.res.Configuration
 import android.view.View
 import androidx.fragment.app.viewModels
+import com.lagradost.quicknovel.CommonActivity.showToast
+import com.lagradost.quicknovel.DataStore.getKey
+import com.lagradost.quicknovel.DataStore.setKey
+import com.lagradost.quicknovel.PROVIDER_ORDER
+import com.lagradost.quicknovel.PROVIDER_ORDER_HINT_SHOWN
+import com.lagradost.quicknovel.R
 import com.lagradost.quicknovel.databinding.FragmentHomeBinding
 import com.lagradost.quicknovel.mvvm.observe
 import com.lagradost.quicknovel.ui.BaseFragment
@@ -26,11 +32,26 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
     }
 
     override fun onBindingCreated(binding: FragmentHomeBinding) {
-        val browseAdapter = BrowseAdapter()
+        val browseAdapter = BrowseAdapter(
+            dragEnabled = true,
+            // al soltar el icono arrastrado se guarda el orden para las próximas veces
+            onOrderChanged = { ordered ->
+                context?.setKey(
+                    PROVIDER_ORDER,
+                    ordered.map { it.name }
+                )
+            }
+        )
         binding.homeBrowselist.apply {
-            adapter = browseAdapter
+            browseAdapter.attachTo(this)
             // layoutManager = GridLayoutManager(context, 1)
             setHasFixedSize(true)
+        }
+
+        // pista de una sola vez: el reordenado se hace manteniendo pulsado el icono
+        if (context?.getKey<Boolean>(PROVIDER_ORDER_HINT_SHOWN) != true) {
+            context?.setKey(PROVIDER_ORDER_HINT_SHOWN, true)
+            showToast(R.string.browse_drag_hint)
         }
 
         observe(viewModel.homeApis) { list ->

@@ -51,5 +51,19 @@
 
             </TextView>
         </LinearLayout>
+
+        <!-- Tirador para arrastrar y reordenar el icono (tocarlo y moverlo directamente) -->
+        <ImageView
+                android:id="@+id/browse_drag_handle"
+                android:src="@drawable/ic_drag_indicator_24"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:layout_gravity="end|top"
+                android:layout_margin="4dp"
+                android:alpha="0.55"
+                android:contentDescription="@string/browse_drag_icon"
+                android:visibility="gone"
+                tools:visibility="visible"
+                app:tint="?attr/iconColor" />
     </androidx.cardview.widget.CardView>
 </LinearLayout>
