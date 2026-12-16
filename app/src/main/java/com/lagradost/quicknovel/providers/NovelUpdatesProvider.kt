@@ -36,9 +36,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import java.net.URI
@@ -73,16 +70,6 @@ import java.net.URLEncoder
  * así la da la API cuando hay sesión y, sin ella, la tabla pública se reduce a lo mismo en
  * [parseChapters] (el release elegido es el del grupo con más capítulos de la serie).
  *
- * ORDEN: la lista final se ordena por el NÚMERO del capítulo ([orderChaptersForReading]), no
- * por su fecha de estreno. NovelUpdates publica a veces capítulos fuera de orden (un grupo
- * rellena uno que se saltó, extras "c5.5") y por estreno un capítulo ANTERIOR quedaba en mitad
- * de los más avanzados: el lector lo enseñaba justo al avanzar.
- *
- * LISTA COMPLETA: la tabla pública se pagina en paralelo y con tope de tiempo, en el cliente
- * normal cuando Cloudflare lo deja ([fetchTableDirect]) y en el WebView cuando no. Si el WebView
- * se queda sin plazo y faltan páginas, un pase extra pide SOLO las que faltan (marcadores
- * `#PAGE`/`#PAGES`): con huecos, además de faltar capítulos, se desplazarían las posiciones.
- *
  * SEGURIDAD: el id de la serie para `nd_getchapters` sale de `input#mypostid`, de la clase
  * `postid-<id>` del <body> o, como último recurso, del `sid=` MÁS REPETIDO entre los enlaces de la
  * ficha; además, la lista que devuelve la API tiene que compartir /extnu/ con la tabla pública de
@@ -103,14 +90,11 @@ import java.net.URLEncoder
  * novela o refrescar la biblioteca no repite la carga—; la redirección de cada /extnu/ se recuerda
  * una semana; el login cancelado se recuerda en disco (no solo en la sesión); y las esperas del
  * WebView quedan acotadas (listas 30 s, ficha 70 s —con 30 s de tope para paginar la tabla—,
- * /extnu/ 35 s). Cuando Cloudflare retiene el WebView y un /extnu/ agota su tope, los demás
+ * /extnu/ 15 s). Cuando Cloudflare retiene el WebView y un /extnu/ agota su tope, los demás
  * capítulos de la cola fallan AL INSTANTE durante una pausa ([EXTNU_BACKOFF_MS]) en vez de
  * esperar su tope uno tras otro —esa cola era la que dejaba sin hueco al WebView y hacía que
  * abrir una novela tardase lo que quedase de ella—; en cuanto una ficha o una redirección SÍ
- * carga, la pausa se levanta. Y las peticiones directas que Cloudflare rechaza (403) abren un
- * bloqueo EXPONENCIAL ([directBlockedUntil]): el log muestra que cuando el camino directo está
- * caído lo está para TODAS las páginas y TODOS los /extnu/ de la sesión, y cada reintento
- * inútil solo gasta un viaje y reputación de IP.
+ * carga, la pausa se levanta.
  */
 class NovelUpdatesProvider : MainAPI() {
     override val name = "NovelUpdates"
@@ -121,37 +105,9 @@ class NovelUpdatesProvider : MainAPI() {
     override val rateLimitTime: Long = 1000L
     override val hasMainPage = true
 
-    /**
-     * Si la petición directa fue rechazada, hasta cuándo no se vuelve a intentar. El bloqueo es
-     * EXPONENCIAL y está centralizado en [directDocument]: en el log se ve que Cloudflare
-     * rechaza (403) TODAS las peticiones del cliente normal aunque el WebView pase sin problema
-     * —el navegador real no recibe desafío, así que no existe ninguna cf_clearance que copiar—,
-     * y cada 403 es un viaje inútil que además alimenta la mala reputación de la IP. Se reintenta
-     * a los 2 min, luego 4, 8, 16 y 30 (tope); cualquier éxito lo levanta del todo.
-     */
+    /** Si la petición directa fue rechazada, hasta cuándo no se vuelve a intentar. */
     @Volatile
     private var directBlockedUntil = 0L
-
-    /** Fallos consecutivos del camino directo; lo reinicia cualquier éxito ([noteDirectSuccess]). */
-    @Volatile
-    private var directFailures = 0
-
-    /** Un 403/429/503 (o un 200 con el intersticial): el camino directo se retira un rato. */
-    private fun noteDirectFailure() {
-        val minutes = minOf(
-            DIRECT_RETRY_MINUTES shl directFailures.coerceAtMost(4),
-            DIRECT_RETRY_MAX_MINUTES
-        )
-        directFailures++
-        directBlockedUntil = System.currentTimeMillis() + minutes * 60_000L
-        dbg("directo bloqueado ${minutes} min (fallos consecutivos: $directFailures)")
-    }
-
-    /** Una página real conseguida en directo: se levanta el bloqueo entero. */
-    private fun noteDirectSuccess() {
-        directFailures = 0
-        directBlockedUntil = 0L
-    }
 
     /**
      * Hasta cuándo no se vuelve a resolver /extnu/ en línea. Cuando Cloudflare desafía al WebView
@@ -687,211 +643,41 @@ class NovelUpdatesProvider : MainAPI() {
         if (!isRealPage(page)) throw blockedError()
         // La ficha ha pasado el desafío: los capítulos tienen otra oportunidad
         extnuBlockedUntil = 0L
-        var raw = combined.substringAfter(CHAPTERS_MARKER, "").takeIf { it.isNotBlank() }
-
-        // La tabla paginada puede agotar su tope de tiempo y dejar páginas sin leer: la lista
-        // saldría con huecos (capítulos que faltan y posiciones desplazadas). Un pase extra SOLO
-        // con las páginas que faltan completa la lista —cf_clearance ya está puesta y carga rápido—.
-        var attempts = 0
-        while (attempts < 2 && raw != null) {
-            val maxPage = tableMaxPageFrom(raw) ?: break
-            val missing = missingTablePages(raw, maxPage)
-            if (missing.isEmpty()) break
-            attempts++
-            dbg("faltan ${missing.size} de $maxPage páginas de la tabla; pase extra $attempts")
-            val retry = browserFetch(
-                url, SERIES_TIMEOUT_SECONDS, SERIES_LOCK_SECONDS, polls = SERIES_POLLS
-            ) { polls -> seriesScript(polls, missing, maxPage) } ?: break
-            val retryPage = Jsoup.parse(retry.substringBefore(CHAPTERS_MARKER), url)
-            if (!isRealPage(retryPage)) break
-            val retryRaw = retry.substringAfter(CHAPTERS_MARKER, "").takeIf { it.isNotBlank() } ?: break
-            raw = mergeChapterRows(raw, retryRaw, maxPage)
-        }
-        // ¿Sigue con huecos tras los pases extra? La lista sale igualmente (mejor una lista
-        // corta que ninguna) pero se deja rastro en el log para el diagnóstico.
-        if (raw != null) {
-            val stillMissing = tableMaxPageFrom(raw)
-                ?.let { maxPage -> missingTablePages(raw, maxPage) }
-                .orEmpty()
-            if (stillMissing.isNotEmpty()) {
-                dbg("tabla incompleta tras los pases extra: faltan las páginas $stillMissing")
-            }
-        }
-
-        val pair = page to raw
+        val pair = page to combined.substringAfter(CHAPTERS_MARKER, "").takeIf { it.isNotBlank() }
         seriesCache[url] = pair
         return pair
     }
 
-    /** Total de páginas de la tabla anunciado por el script (`#PAGES\t<n>`). */
-    private fun tableMaxPageFrom(raw: String): Int? =
-        raw.lineSequence().firstOrNull { it.startsWith("#PAGES\t") }
-            ?.split('\t')?.getOrNull(1)?.trim()?.toIntOrNull()
-            ?.takeIf { it >= 1 }
-
-    /** Páginas de la tabla (sin contar la 1, que va inline) que no llegaron a leerse. */
-    private fun missingTablePages(raw: String, maxPage: Int): List<Int> {
-        val present = HashSet<Int>()
-        raw.lineSequence().forEach { line ->
-            if (line.startsWith("#PAGE\t")) {
-                line.split('\t').getOrNull(1)?.trim()?.toIntOrNull()?.let { present.add(it) }
-            }
-        }
-        return (2..maxPage).filter { it !in present }
-    }
-
     /**
-     * Fusiona los pases del WebView por nº de página (`#PAGE\t<n>`): de cada página valen las
-     * filas del pase MÁS NUEVO y el conjunto se reordena por página, que es el orden de la tabla
-     * —del que sale el orden por estreno—. Las líneas de control se reemiten limpias.
-     */
-    private fun mergeChapterRows(first: String, retry: String, maxPage: Int): String {
-        val groups = LinkedHashMap<Int, MutableList<String>>()
-        fun absorb(raw: String) {
-            var current = -1
-            raw.lineSequence().forEach { line ->
-                when {
-                    line.startsWith("#PAGE\t") -> {
-                        val page = line.split('\t').getOrNull(1)?.trim()?.toIntOrNull() ?: -1
-                        if (page >= 1) {
-                            current = page
-                            groups[page] = mutableListOf()
-                        }
-                    }
-                    line.startsWith("#") -> Unit
-                    line.isBlank() -> Unit
-                    else -> {
-                        if (current < 0) current = 1 // filas de la página 1 sin marcador
-                        groups.getOrPut(current) { mutableListOf() }.add(line)
-                    }
-                }
-            }
-        }
-        absorb(first)
-        absorb(retry)
-        val lines = mutableListOf<String>()
-        for (page in groups.keys.sorted()) {
-            lines.add("#PAGE\t$page")
-            lines.addAll(groups[page].orEmpty())
-        }
-        return "$ROWS_HEADER\n#PAGES\t$maxPage\n${lines.joinToString("\n")}"
-    }
-
-    /**
-     * Camino barato: peticiones HTTP normales con las cookies del WebView (ficha + API de
-     * capítulos o, sin sesión, la tabla pública paginada), sin cargar ninguna página con su
-     * publicidad. Devuelve null si Cloudflare no deja pasar la ficha o ninguna vía entrega la
-     * lista completa; entonces se usa el WebView. Si fallara, no se vuelve a intentar durante
-     * unos minutos para no perder tiempo en cada novela.
+     * Camino barato: dos peticiones HTTP normales con las cookies del WebView (ficha + API de
+     * capítulos), sin cargar ninguna página con su publicidad. Devuelve null si Cloudflare no lo
+     * deja pasar o la API no entrega la lista; entonces se usa el WebView. Si fallara, no se vuelve
+     * a intentar durante unos minutos para no perder tiempo en cada novela.
      */
     private suspend fun fetchSeriesDirect(url: String): Pair<Document, String?>? {
-        // El bloqueo del camino directo ya vive en [directDocument] (exponencial y compartido
-        // con ranking, búsqueda y /extnu/): no hace falta repetirlo aquí.
+        if (System.currentTimeMillis() < directBlockedUntil) {
+            dbg("directo omitido (falló hace poco)")
+            return null
+        }
         val started = System.currentTimeMillis()
-        val document = directDocument(url) ?: run {
-            dbg("la ficha directa no está disponible; se usará el WebView")
+        val document = directDocument(url)
+        if (document == null || !isRealPage(document)) {
+            directBlockedUntil = System.currentTimeMillis() + DIRECT_RETRY_MS
+            dbg("la ficha directa no es la real; se usará el WebView")
             return null
         }
         val postId = postIdFrom(document)
-        if (postId != null) {
-            val list = postChapters(postId, url)
-            if (list != null) {
-                if (listBelongsToSeries(document, list)) {
-                    dbg("ficha + API directas en ${System.currentTimeMillis() - started} ms (${list.length} bytes)")
-                    return document to list
-                }
-                dbg("la lista de la API no es de esta serie (id ajeno); se leerá la tabla")
-            }
+        if (postId == null) {
+            dbg("la ficha directa no trae id de serie (mypostid/postid/sid)")
+            return null
         }
-        // Sin sesión (o id ajeno): la tabla pública, paginada TAMBIÉN con el cliente normal.
-        // Antes esto caía siempre al WebView: cada ficha costaba un navegador de varios segundos
-        // y la tabla podía quedarse a medias al agotar su tope de tiempo.
-        val table = fetchTableDirect(document, url)
-        if (table != null) {
-            dbg("ficha + tabla directas en ${System.currentTimeMillis() - started} ms")
-            return document to table
+        val list = postChapters(postId, url) ?: return null
+        if (!listBelongsToSeries(document, list)) {
+            dbg("la lista de la API no es de esta serie (id ajeno); se leerá la tabla")
+            return null
         }
-        dbg("directo sin lista completa de capítulos; se usará el WebView")
-        return null
-    }
-
-    /**
-     * Tabla pública de la ficha paginada con el cliente normal (sin WebView): las filas de la
-     * ficha más las demás páginas (`?pg=N`), [TABLE_WORKERS] a la vez. Mismo formato que entrega
-     * el script del WebView ([ROWS_HEADER], marcadores `#PAGES`/`#PAGE` y filas
-     * `href\tcódigo\tgrupo`). Devuelve null si la ficha no trae tabla o alguna página sigue
-     * fallando tras reintentar: con huecos faltarían capítulos y el orden por estreno sería
-     * falso, así que prefiere al WebView, que reintenta solo lo que falte.
-     */
-    private suspend fun fetchTableDirect(document: Document, url: String): String? {
-        val rows = tableRowsFrom(document)
-        if (rows.isEmpty()) return null
-        val maxPage = tableMaxPage(document)
-        val results = HashMap<Int, List<String>>()
-        results[1] = rows
-        if (maxPage > 1) {
-            val permits = Semaphore(TABLE_WORKERS)
-            coroutineScope {
-                (2..maxPage).map { page ->
-                    async {
-                        permits.withPermit {
-                            var fetched: List<String>? = null
-                            repeat(2) { attempt ->
-                                if (fetched == null) fetched = tablePageRows(url, page)
-                                if (fetched == null && attempt == 0) delay(400)
-                            }
-                            if (fetched != null) synchronized(results) { results[page] = fetched!! }
-                        }
-                    }
-                }.awaitAll()
-            }
-            if (results.size < maxPage) return null
-        }
-        val lines = mutableListOf<String>()
-        for (page in 1..maxPage) {
-            lines.add("#PAGE\t$page")
-            lines.addAll(results[page].orEmpty())
-        }
-        return "$ROWS_HEADER\n#PAGES\t$maxPage\n${lines.joinToString("\n")}"
-    }
-
-    /** Filas de una página de la tabla (`?pg=N`), o null si no cargó o no trae filas. */
-    private suspend fun tablePageRows(url: String, page: Int): List<String>? {
-        val document = directDocument("$url?pg=$page") ?: return null
-        return tableRowsFrom(document).takeIf { it.isNotEmpty() }
-    }
-
-    /**
-     * Filas de la tabla de la ficha en un documento, en el formato del script del WebView:
-     * `href\tcódigo\tgrupo` por release —el enlace del release es `a.chp-release` o el que
-     * trae `data-id`; el PRIMER enlace de la fila es el del grupo, salvo que sea el mismo—.
-     */
-    private fun tableRowsFrom(document: Document): List<String> {
-        val out = mutableListOf<String>()
-        document.select("table#myTable > tbody > tr").forEach { row ->
-            val a = row.selectFirst("a.chp-release") ?: row.selectFirst("a[data-id]") ?: return@forEach
-            var href = a.attr("href")
-            if (!href.contains("/extnu/")) {
-                val id = a.attr("data-id").trim()
-                if (id.isEmpty()) return@forEach
-                href = "/extnu/$id/"
-            }
-            if (!href.contains("/extnu/")) return@forEach
-            val groupEl = row.selectFirst("a")
-            val group = if (groupEl != null && groupEl !== a) groupEl.text().trim() else ""
-            out.add(href + "\t" + a.text().trim() + "\t" + group)
-        }
-        return out
-    }
-
-    /** Última página de la tabla según la paginación de la ficha (digg_pagination). */
-    private fun tableMaxPage(document: Document): Int {
-        var max = 1
-        document.select("div.digg_pagination a[href]").forEach { a ->
-            Regex("""[?&]pg=(\d+)""").find(a.attr("href"))?.groupValues?.get(1)
-                ?.toIntOrNull()?.let { if (it > max) max = it }
-        }
-        return max
+        dbg("ficha + API directas en ${System.currentTimeMillis() - started} ms (${list.length} bytes)")
+        return document to list
     }
 
     /**
@@ -1012,9 +798,10 @@ class NovelUpdatesProvider : MainAPI() {
                     sample = parts.getOrNull(2)
                     return@mapNotNull null
                 }
-                if (line.startsWith("#STILLMISSING\t")) {
-                    // Páginas de la tabla que siguen sin cargar incluso tras el pase extra
-                    dbg("páginas de la tabla sin poder leer: ${line.split('\t').getOrNull(1)}")
+                if (line.startsWith("#PARTIAL\t")) {
+                    // La paginación de la tabla llegó a su tope de tiempo: se muestra lo leído
+                    val parts = line.split('\t')
+                    dbg("tabla paginada antes del tope: ${parts.getOrNull(1)} de ${parts.getOrNull(2)} páginas")
                     return@mapNotNull null
                 }
                 // Cualquier otra línea de control que se añada en el futuro nunca será un capítulo
@@ -1083,8 +870,8 @@ class NovelUpdatesProvider : MainAPI() {
             }
             dbg("${chosen.size} capítulos de ${rows.size} releases en ${rankByGroup.size} grupos")
 
-            // Orden BASE: por la posición de la última fila de cada capítulo —la de su release
-            // más antiguo—, que es la fecha real de su estreno. La tabla va del más nuevo al más
+            // Orden: por la posición de la última fila de cada capítulo —la de su release más
+            // antiguo—, que es la fecha real de su estreno. La tabla va del más nuevo al más
             // antiguo, así que sale la lista del más antiguo al más nuevo; y un re-release
             // reciente de un capítulo viejo no lo coloca por encima de capítulos posteriores.
             // Las entradas con sufijo ("#2", un código repetido que no se funde) se ordenan
@@ -1095,7 +882,7 @@ class NovelUpdatesProvider : MainAPI() {
                 lastIndexOf[row.key] = index
                 lastIndexOfHref[row.href] = index
             }
-            val releaseOrdered = chosen.entries
+            val chapters = chosen.entries
                 .sortedByDescending { (key, row) ->
                     val base = key.substringBefore('#')
                     if (base != key && chosen.containsKey(base)) {
@@ -1105,14 +892,7 @@ class NovelUpdatesProvider : MainAPI() {
                     }
                 }
                 .map { newChapterData(name = it.value.name, url = absoluteUrl(it.value.href)) }
-            // Encima, orden de LECTURA por número de capítulo ([orderChaptersForReading]): los
-            // releases fuera de orden (backfills, extras "c5.5") dejaban un capítulo ANTERIOR en
-            // mitad de los más avanzados.
-            return ParsedChapters(
-                orderChaptersForReading(releaseOrdered) { chapter -> chapter.name },
-                rowCount,
-                sample
-            )
+            return ParsedChapters(chapters, rowCount, sample)
         }
 
         // HTML de la API AJAX: el enlace /extnu/ puede venir en `href` o en `hid`
@@ -1166,16 +946,8 @@ class NovelUpdatesProvider : MainAPI() {
         return MainActivity.app.defaultHeaders + mapOf("user-agent" to ua)
     }
 
-    /**
-     * GET con el cliente normal (sin CloudflareKiller). Devuelve el documento solo si es una
-     * página REAL de NovelUpdates; null en cualquier otro caso. Los 403/429/503 de Cloudflare —y
-     * los 200 que traen el intersticial en vez de la página— penalizan el camino directo con el
-     * bloqueo exponencial de [noteDirectFailure]: en el log estos viajes fallan SIEMPRE que
-     * Cloudflare está activo, y repetirlos no hace más que gastar tiempo y reputación. Los fallos
-     * de red normales no penalizan: pueden ser cosa de un momento.
-     */
+    /** GET con el cliente normal (sin CloudflareKiller); null si falla o no devuelve 200. */
     private suspend fun directDocument(url: String): Document? {
-        if (System.currentTimeMillis() < directBlockedUntil) return null
         return try {
             val response = MainActivity.app.get(
                 url,
@@ -1184,24 +956,7 @@ class NovelUpdatesProvider : MainAPI() {
                 referer = "$mainUrl/"
             )
             dbg("GET ${url.substringAfter(mainUrl)} -> ${response.code}")
-            when (response.code) {
-                200 -> {
-                    val document = response.document
-                    if (isRealPage(document)) {
-                        noteDirectSuccess()
-                        document
-                    } else {
-                        // 200 pero con el intersticial de Cloudflare en vez de la página
-                        noteDirectFailure()
-                        null
-                    }
-                }
-                403, 429, 503 -> {
-                    noteDirectFailure()
-                    null
-                }
-                else -> null
-            }
+            if (response.code == 200) response.document else null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1248,8 +1003,7 @@ class NovelUpdatesProvider : MainAPI() {
     }
 
     private suspend fun getDocument(url: String, allowWebView: Boolean = true): Document {
-        // [directDocument] ya solo devuelve páginas reales y gestiona el bloqueo exponencial
-        directDocument(url)?.let { return it }
+        directDocument(url)?.let { if (isRealPage(it)) return it }
         if (!allowWebView) throw blockedError()
 
         val html = browserFetch(url, LIST_TIMEOUT_SECONDS, LIST_LOCK_SECONDS, polls = LIST_POLLS) { polls ->
@@ -1270,10 +1024,7 @@ class NovelUpdatesProvider : MainAPI() {
      * el `data-id` del release identifica el capítulo. Los títulos no llevan el grupo.
      */
     private fun parseChapterItems(anchors: List<org.jsoup.nodes.Element>): List<ChapterData> {
-        // La respuesta va del release más nuevo al más antiguo (por eso LNReader también la
-        // revierte): revertida queda por fecha de estreno, la base sobre la que
-        // [orderChaptersForReading] ordena por número de capítulo.
-        val releaseOrdered = anchors.mapNotNull { a ->
+        return anchors.mapNotNull { a ->
             val href = a.attr("href").takeIf { it.contains("/extnu/") }
                 ?: a.attr("hid").takeIf { it.contains("/extnu/") }
                 ?: a.attr("data-id").takeIf { it.isNotBlank() }?.let { "/extnu/$it/" }
@@ -1286,7 +1037,6 @@ class NovelUpdatesProvider : MainAPI() {
                 ?: "Chapter"
             newChapterData(name = chapterName, url = absoluteUrl(href))
         }.distinctBy { it.url }.reversed()
-        return orderChaptersForReading(releaseOrdered) { chapter -> chapter.name }
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -1341,65 +1091,50 @@ class NovelUpdatesProvider : MainAPI() {
             throw extnuBlockedError()
         }
         val referer = lastSeriesUrl ?: "$mainUrl/"
-        // Mismo bloqueo exponencial que las páginas ([directBlockedUntil]): si Cloudflare está
-        // rechazando el cliente normal, este /extnu/ no va a ser la excepción —en el log, TODOS
-        // los "extnu directo" de la sesión salen 403— y el viaje solo gasta tiempo.
-        if (System.currentTimeMillis() >= directBlockedUntil) {
-            try {
-                // Sin seguir la redirección: basta la cabecera Location y no se descarga la web externa
-                val response = MainActivity.app.get(
-                    extnuUrl,
-                    headers = browserHeaders(),
-                    cookies = CookiesUtils.getAllCookiesForUrl(extnuUrl),
-                    referer = referer,
-                    allowRedirects = false
-                )
-                val location = response.okhttpResponse.header("Location")
-                dbg("extnu directo -> ${response.code} ${location.orEmpty().take(80)}")
-                if (response.code == 403 || response.code == 429 || response.code == 503) {
-                    noteDirectFailure()
-                }
-                if (!location.isNullOrBlank()) {
-                    val target = absolutize(location, extnuUrl)
-                    if (!target.contains("novelupdates.com", ignoreCase = true)) {
-                        noteDirectSuccess()
-                        return target
-                    }
-                    dbg("la redirección vuelve a NovelUpdates (¿sesión?): $target")
-                }
-
-                // Sin Location: redirección por meta refresh o JavaScript en el HTML. El destino
-                // no puede ser otra página de NovelUpdates (sin sesión la redirección cae al login
-                // o a una ficha interna): eso no es un capítulo y antes se llegaba a aceptar y a
-                // cachear como si lo fuera.
-                val html = response.text
-                val metaTarget = Jsoup.parse(html, extnuUrl)
-                    .selectFirst("meta[http-equiv~=(?i)refresh]")?.attr("content")
-                    ?.let { Regex("url\\s*=\\s*['\"]?([^'\"\\s>]+)", RegexOption.IGNORE_CASE).find(it) }
-                    ?.groupValues?.get(1)
-                    ?.let { absolutize(it, extnuUrl) }
-                if (!metaTarget.isNullOrBlank() &&
-                    !metaTarget.contains("novelupdates.com", ignoreCase = true)
-                ) {
-                    noteDirectSuccess()
-                    return metaTarget
-                }
-
-                val jsTarget = Regex(
-                    "(?:window\\.)?location(?:\\.href|\\.replace\\()?\\s*=?\\s*\\(?\\s*['\"](https?:[^'\"]+)['\"]",
-                    RegexOption.IGNORE_CASE
-                ).find(html)?.groupValues?.get(1)
-                if (jsTarget != null && !jsTarget.contains("novelupdates.com", ignoreCase = true)) {
-                    noteDirectSuccess()
-                    return jsTarget
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                dbg("extnu directo falló: ${e.message}")
+        try {
+            // Sin seguir la redirección: basta la cabecera Location y no se descarga la web externa
+            val response = MainActivity.app.get(
+                extnuUrl,
+                headers = browserHeaders(),
+                cookies = CookiesUtils.getAllCookiesForUrl(extnuUrl),
+                referer = referer,
+                allowRedirects = false
+            )
+            val location = response.okhttpResponse.header("Location")
+            dbg("extnu directo -> ${response.code} ${location.orEmpty().take(80)}")
+            if (!location.isNullOrBlank()) {
+                val target = absolutize(location, extnuUrl)
+                if (!target.contains("novelupdates.com", ignoreCase = true)) return target
+                dbg("la redirección vuelve a NovelUpdates (¿sesión?): $target")
             }
-        } else {
-            dbg("extnu directo omitido (camino directo bloqueado)")
+
+            // Sin Location: redirección por meta refresh o JavaScript en el HTML. El destino
+            // no puede ser otra página de NovelUpdates (sin sesión la redirección cae al login
+            // o a una ficha interna): eso no es un capítulo y antes se llegaba a aceptar y a
+            // cachear como si lo fuera.
+            val html = response.text
+            val metaTarget = Jsoup.parse(html, extnuUrl)
+                .selectFirst("meta[http-equiv~=(?i)refresh]")?.attr("content")
+                ?.let { Regex("url\\s*=\\s*['\"]?([^'\"\\s>]+)", RegexOption.IGNORE_CASE).find(it) }
+                ?.groupValues?.get(1)
+                ?.let { absolutize(it, extnuUrl) }
+            if (!metaTarget.isNullOrBlank() &&
+                !metaTarget.contains("novelupdates.com", ignoreCase = true)
+            ) {
+                return metaTarget
+            }
+
+            val jsTarget = Regex(
+                "(?:window\\.)?location(?:\\.href|\\.replace\\()?\\s*=?\\s*\\(?\\s*['\"](https?:[^'\"]+)['\"]",
+                RegexOption.IGNORE_CASE
+            ).find(html)?.groupValues?.get(1)
+            if (jsTarget != null && !jsTarget.contains("novelupdates.com", ignoreCase = true)) {
+                return jsTarget
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            dbg("extnu directo falló: ${e.message}")
         }
 
         dbg("extnu por WebView")
@@ -1493,24 +1228,13 @@ class NovelUpdatesProvider : MainAPI() {
         const val SERIES_TIMEOUT_SECONDS = 70L
         const val SERIES_POLLS = 233 // ~70 s
 
-        /**
-         * Resolver /extnu/ (una redirección). Antes el tope eran 15 s con el argumento de que
-         * "cuando va a resolver, resuelve en pocos segundos" —el log muestra lo contrario: el
-         * Turnstile seguía TRABAJANDO a los 8-10 s (reintentos del widget, que sin WebGPU va a
-         * su camino lento en el emulador) y un intento que al final SÍ resolvió tardó ~10 s;
-         * los que fallaron murieron a los 15 s con el desafío a medio correr. 35 s dan margen
-         * real a un Turnstile lento; la mayoría sigue resolviendo en <10 s.
-         */
-        const val EXTNU_TIMEOUT_SECONDS = 35L
-        const val EXTNU_POLLS = 116 // ~35 s
+        /** Resolver /extnu/ (una redirección): no merece esperar más. Cuando va a resolver,
+         * resuelve en pocos segundos; 15 s de tope bastan y liberan antes el hueco del WebView. */
+        const val EXTNU_TIMEOUT_SECONDS = 15L
+        const val EXTNU_POLLS = 50 // ~15 s
 
-        /**
-         * Pausa tras un /extnu/ que agota su tope sin pasar el desafío (ver [extnuBlockedUntil]).
-         * Antes 75 s: con un tope que ahora dura más (35 s), una pausa tan larga dejaba al lector
-         * demasiado tiempo fallando al instante —30 s y el reintento llega antes, quizá con el
-         * Turnstile ya en mejor momento—.
-         */
-        const val EXTNU_BACKOFF_MS = 30_000L
+        /** Pausa tras un /extnu/ que agota su tope sin pasar el desafío (ver [extnuBlockedUntil]). */
+        const val EXTNU_BACKOFF_MS = 75_000L
 
         /** Fichas en memoria ([seriesCache]). */
         const val SERIES_CACHE_SIZE = 12
@@ -1539,9 +1263,8 @@ class NovelUpdatesProvider : MainAPI() {
         const val NU_SETTINGS = "nu_settings"
         const val LOGIN_DECLINED_KEY = "login_declined"
 
-        /** Bloqueo del camino directo: base exponencial y tope, en minutos (ver [noteDirectFailure]). */
-        const val DIRECT_RETRY_MINUTES = 2
-        const val DIRECT_RETRY_MAX_MINUTES = 30
+        /** Tras un rechazo de la petición directa, minutos sin reintentarla */
+        const val DIRECT_RETRY_MS = 120_000L
 
         const val TAG = "NovelUpdates"
 
@@ -1578,18 +1301,13 @@ class NovelUpdatesProvider : MainAPI() {
          *     tabla de la ficha: si el id resultara ajeno, la lista sería de otra novela.
          *  2. Si no, tabla de la ficha (`table#myTable`) + las demás páginas (`?pg=N`),
          *     [TABLE_WORKERS] a la vez con `fetch` del mismo origen y con un tope de tiempo
-         *     ([TABLE_PAGE_DEADLINE_MS]). Cada página se emite tras un marcador `#PAGE\t<n>` y el
-         *     total se anuncia con `#PAGES\t<n>`: así Kotlin sabe qué páginas faltaron cuando el
-         *     tope cortó la paginación y puede pedir un SEGUNDO pase solo con ellas
-         *     ([onlyPages], que emite únicamente esas páginas). Kotlin deja luego un solo enlace
+         *     ([TABLE_PAGE_DEADLINE_MS]); si el tope llega antes que la última página, se añade
+         *     una línea `#PARTIAL` para que Kotlin lo registre. Kotlin deja luego un solo enlace
          *     por capítulo (el del grupo principal), sin nombres de grupo en los títulos.
          *  3. Si la tabla no da filas, una línea `#DIAG` con el nº de filas y una muestra para depurar.
          */
-        fun seriesScript(maxPolls: Int, onlyPages: List<Int>? = null, onlyMax: Int = 0): String {
-            val onlyJson = onlyPages?.joinToString(prefix = "[", postfix = "]") ?: "null"
-            return """
+        fun seriesScript(maxPolls: Int) = """
             (function() {
-                var only = $onlyJson;
                 var n = 0;
                 var t = setInterval(function() {
                     n++;
@@ -1698,17 +1416,11 @@ class NovelUpdatesProvider : MainAPI() {
                 async function run() {
                     var page = document.documentElement.outerHTML;
                     try {
-                        if (only !== null) {
-                            // Pase extra: SOLO las páginas que faltan; Kotlin las fusiona por nº de página
-                            NativeAndroid.onElementFound(page + '$CHAPTERS_MARKER' + await fetchOnlyPages(only, $onlyMax));
-                            return;
-                        }
                         // 1) Una sola petición con la lista completa (solo con sesión iniciada)
                         var chapters = await ajaxChapters();
                         if (chapters === null) {
                             // 2) Tabla de la ficha + las demás páginas, varias a la vez, con tope de tiempo
-                            var lines = ['#PAGE\t1'];
-                            lines = lines.concat(rowsFrom(document));
+                            var lines = rowsFrom(document);
                             var max = maxPage(document);
                             var results = {};
                             var next = 2;
@@ -1722,14 +1434,12 @@ class NovelUpdatesProvider : MainAPI() {
                             var workers = [];
                             for (var k = 0; k < $TABLE_WORKERS; k++) workers.push(worker());
                             await Promise.all(workers);
-                            for (var q = 2; q <= max; q++) {
-                                if (results[q] && results[q].length > 0) {
-                                    lines.push('#PAGE\t' + q);
-                                    lines = lines.concat(results[q]);
+                            for (var q = 2; q <= max; q++) { if (results[q]) lines = lines.concat(results[q]); }
+                            if (lines.length > 0) {
+                                chapters = '$ROWS_HEADER\n' + lines.join('\n');
+                                if (next <= max) {
+                                    chapters += '\n#PARTIAL\t' + (next - 1) + '\t' + max;
                                 }
-                            }
-                            if (lines.length > 1) {
-                                chapters = '$ROWS_HEADER\n#PAGES\t' + max + '\n' + lines.join('\n');
                             } else {
                                 var all = document.querySelectorAll('table#myTable > tbody > tr');
                                 var sample = all.length > 0 ? all[0].outerHTML.replace(/\s+/g, ' ').slice(0, 400) : '';
@@ -1741,22 +1451,8 @@ class NovelUpdatesProvider : MainAPI() {
                         NativeAndroid.onElementFound(page);
                     }
                 }
-                async function fetchOnlyPages(list, max) {
-                    var lines = [];
-                    var missing = [];
-                    for (var i = 0; i < list.length; i++) {
-                        var rows = await loadPage(list[i]);
-                        if (rows.length === 0) { missing.push(list[i]); continue; }
-                        lines.push('#PAGE\t' + list[i]);
-                        lines = lines.concat(rows);
-                    }
-                    var out = '$ROWS_HEADER\n#PAGES\t' + max + '\n' + lines.join('\n');
-                    if (missing.length > 0) out += '\n#STILLMISSING\t' + missing.join(',');
-                    return out;
-                }
             })();
         """.trimIndent()
-        }
 
         /** En /extnu/ devuelve la URL en cuanto el navegador ya está en la web externa. */
         fun extnuScript(maxPolls: Int) = """
@@ -1800,65 +1496,6 @@ class NovelUpdatesProvider : MainAPI() {
             RegexOption.IGNORE_CASE
         )
     }
-}
-
-// "v1c5" / "vol. 2" / "volume 3": tomo del código de capítulo (tras la "v" viene "olume")
-private val CODE_VOLUME = Regex("""^\s*v(?:ol(?:ume)?)?\.?\s*(\d+)""", RegexOption.IGNORE_CASE)
-
-// Resto tras el tomo: "c5", "5", "chapter 5" — anclado al principio del resto
-private val CODE_CHAPTER =
-    Regex("""^\s*(?:c(?:h(?:ap(?:ter)?)?)?)?\.?\s*(\d+(?:[.,]\d+)?)""", RegexOption.IGNORE_CASE)
-
-// Parte tras el capítulo: "v1c5 part2" / "v1c5 ss1"
-private val CODE_PART = Regex("""(?:part|ss)\s*(\d+)""", RegexOption.IGNORE_CASE)
-
-/**
- * (volumen, capítulo, parte) de un código de capítulo: "v1c5" -> (1, 5.0, 0), "v2c10.5" ->
- * (2, 10.5, 0), "c7" -> (0, 7.0, 0), "v1c5 part2" -> (1, 5.0, 2); también los nombres largos
- * ("Volume 2 Chapter 15"). null si no hay número de capítulo (extras, "SS", texto suelto).
- */
-internal fun chapterCodeKey(code: String): Triple<Long, Double, Int>? {
-    var rest = code.trim()
-    if (rest.isEmpty()) return null
-    var volume = 0L
-    CODE_VOLUME.find(rest)?.let { match ->
-        volume = match.groupValues[1].toLongOrNull() ?: return null
-        rest = rest.substring(match.range.last + 1)
-    }
-    val chapterMatch = CODE_CHAPTER.find(rest) ?: return null
-    val chapter = chapterMatch.groupValues[1].replace(',', '.').toDoubleOrNull() ?: return null
-    rest = rest.substring(chapterMatch.range.last + 1)
-    val part = CODE_PART.find(rest)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
-    return Triple(volume, chapter, part.toInt())
-}
-
-/**
- * Orden FINAL de la lista de capítulos: por el NÚMERO del capítulo, no por su fecha de estreno.
- *
- * La tabla y la API de NovelUpdates van por estreno, y el sitio publica a veces capítulos fuera
- * de orden (un grupo rellena uno que se saltó, extras "c5.5", una serie que otro grupo retoma):
- * por estreno, ese capítulo ANTERIOR quedaba en mitad de los más avanzados —p. ej. "v1c11" entre
- * "v1c100" y "v1c101"— y el lector lo enseñaba justo al avanzar. Con el código numerable
- * ("v1c5" -> volumen 1, capítulo 5) cada capítulo vuelve a su sitio. Los que no se pueden
- * numerar (extras, "SS") van al final por estreno, y a igualdad de número decide el estreno
- * ([items] ya llega ordenado por estreno). Si casi nada es numerable, el resultado coincide con
- * el orden por estreno de siempre.
- */
-internal fun <T> orderChaptersForReading(items: List<T>, codeOf: (T) -> String): List<T> {
-    if (items.size < 2) return items
-    data class SortKey(val code: Triple<Long, Double, Int>?, val release: Int, val item: T)
-    return items.withIndex()
-        .map { (release, item) -> SortKey(chapterCodeKey(codeOf(item)), release, item) }
-        .sortedWith(
-            compareBy(
-                { it.code == null },              // numerables primero (false < true); sin número, al final
-                { it.code?.first ?: 0L },         // volumen
-                { it.code?.second ?: 0.0 },       // capítulo (admite "c5.5")
-                { it.code?.third ?: 0 },          // parte ("v1c5 part2")
-                { it.release },                   // a igualdad, el estreno
-            )
-        )
-        .map { it.item }
 }
 
 /**

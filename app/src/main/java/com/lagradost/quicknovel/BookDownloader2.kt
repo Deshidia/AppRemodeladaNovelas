@@ -680,16 +680,7 @@ object BookDownloader2Helper {
     ): Boolean = withContext(Dispatchers.IO) {
         val rFile = File(filepath)
         if (rFile.exists() && rFile.length() > 0 && !forceReload) {
-            // El fichero se identifica por la POSICIÓN del capítulo en la lista, y la lista puede
-            // haber cambiado desde que se guardó (capítulos nuevos, proveedores que reordenan,
-            // releases fuera de orden en NovelUpdates...): si el título guardado no es el del
-            // capítulo que toca, el contenido sería de OTRO capítulo —se vuelve a descargar encima—.
-            val cachedTitle = try {
-                rFile.inputStream().bufferedReader(Charsets.UTF_8).useLines { lines -> lines.firstOrNull() }
-            } catch (e: Exception) {
-                null
-            }
-            if (cachedTitle == data.name) return@withContext true
+            return@withContext true
         }
         rFile.parentFile?.mkdirs()
         if (rFile.isDirectory) rFile.delete()

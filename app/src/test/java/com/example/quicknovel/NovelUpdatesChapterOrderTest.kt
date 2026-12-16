@@ -105,4 +105,4 @@ class NovelUpdatesChapterOrderTest {
         assertEquals(one, orderChaptersForReading(one) { it.name })
         assertEquals(emptyList<ChapterData>(), orderChaptersForReading(emptyList<ChapterData>()) { it.name })
     }
-}
+}+}
