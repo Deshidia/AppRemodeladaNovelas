@@ -11,6 +11,8 @@ import com.lagradost.quicknovel.R
 import com.lagradost.quicknovel.util.Coroutines.main
 import com.lagradost.quicknovel.util.Coroutines.runOnMainThread
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONTokener
 import kotlin.time.Duration.Companion.seconds
@@ -18,9 +20,14 @@ import kotlin.time.Duration.Companion.seconds
 /**
  * WebView visible en un diálogo para que la persona complete ella misma la verificación de un
  * sitio. Las cookies quedan en el CookieManager del sistema, compartidas con [BackgroundWebView].
+ *
+ * El acceso se serializa con un [Mutex] (como [LoginWebView]): dos cargas pueden fallar el
+ * desafío a la vez y sin el candado se apilarían dos diálogos; con él, la segunda espera su
+ * turno —y para entonces la primera ya resolvió el desafío y suele sobrar—.
  */
 object VerificationWebView {
     private const val POLL_MS = 500L
+    private val mutex = Mutex()
 
     /**
      * Abre [url] y evalúa periódicamente [expression] (JavaScript que devuelve null mientras la
@@ -28,6 +35,17 @@ object VerificationWebView {
      */
     @SuppressLint("SetJavaScriptEnabled")
     suspend fun open(url: String, expression: String, timeoutSeconds: Long = 120): String? {
+        return mutex.withLock {
+            openLocked(url, expression, timeoutSeconds)
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private suspend fun openLocked(
+        url: String,
+        expression: String,
+        timeoutSeconds: Long
+    ): String? {
         val result = CompletableDeferred<String?>()
         var dialog: AlertDialog? = null
         var webView: WebView? = null // solo se toca en el hilo principal

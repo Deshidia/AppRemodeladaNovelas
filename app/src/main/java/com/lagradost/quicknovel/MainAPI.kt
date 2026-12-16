@@ -221,7 +221,16 @@ data class PageFilterGroup(
     val filters: List<SearchFilter>,
 )
 
-class ErrorLoadingException(message: String? = null) : Exception(message)
+open class ErrorLoadingException(message: String? = null) : Exception(message)
+
+/**
+ * Bloqueo duro de Cloudflare: reintentar en segundos no cambia el resultado (la petición directa
+ * sigue rechazada y el desafío del WebView sigue sin resolverse) y el mensaje específico es el
+ * que tiene que ver la persona en el lector, en lugar del genérico "Error loading chapter".
+ * [APIRepository.loadHtml] la relanza en vez de convertirla en `null`, que es como se pierde
+ * la causa hoy; el lector la muestra tal cual vía `safeApiCall`.
+ */
+class CloudflareBlockedException(message: String) : ErrorLoadingException(message)
 
 fun MainAPI.fixUrlNull(url: String?): String? {
     if (url.isNullOrEmpty()) {

@@ -98,7 +98,6 @@
     <string name="filter_dialog_genre">Genre</string>
     <string name="browse_list_icon">Icon</string>
     <string name="browse_drag_hint">Hold and drag an icon to reorder the providers</string>
-    <string name="browse_drag_icon">Drag to reorder</string>
     <string name="home_title_text">Explore</string>
     <string name="mainpage_filter">Filter</string>
     <string name="shadow_descript">Shadow</string>

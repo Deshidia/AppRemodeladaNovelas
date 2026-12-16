@@ -827,14 +827,45 @@ class NovelUpdatesProvider : MainAPI() {
                 .toMap()
 
             // Un release por código de capítulo, prefiriendo el mejor situado en el ranking;
-            // del grupo elegido, el release más reciente (la tabla va del más nuevo al más antiguo)
+            // del grupo elegido, el release más reciente (la tabla va del más nuevo al más antiguo).
+            //
+            // Códigos repetidos DENTRO del mismo grupo con enlaces distintos: puede ser un
+            // repost (el mismo capítulo re-publicado en otro enlace) o DOS capítulos distintos
+            // que el traductor etiquetó igual (visto en el log: "137 capítulos de 138 releases
+            // en 1 grupos") — aquí no hay forma de distinguirlos. Fundirlos sin más hacía
+            // desaparecer un capítulo real y cruzaba los contenidos: el capítulo fundido
+            // apuntaba al release de otro y al abrir uno avanzado aparecía el anterior. Ahora
+            // la segunda aparición conserva entrada propia (la clave lleva un sufijo "#2",
+            // "#3"... solo para ordenar; el nombre visible no cambia): si era un repost solo
+            // añade una entrada redundante inofensiva, y si eran dos capítulos no se pierde
+            // ninguno.
             val chosen = LinkedHashMap<String, ChapterRow>()
             for (row in rows) {
                 val current = chosen[row.key]
-                if (current == null ||
-                    (rankByGroup[row.group] ?: Int.MAX_VALUE) < (rankByGroup[current.group] ?: Int.MAX_VALUE)
-                ) {
+                if (current == null) {
                     chosen[row.key] = row
+                    continue
+                }
+                val rowRank = rankByGroup[row.group] ?: Int.MAX_VALUE
+                val currentRank = rankByGroup[current.group] ?: Int.MAX_VALUE
+                when {
+                    // Grupo mejor clasificado: reemplaza (como siempre)
+                    rowRank < currentRank -> chosen[row.key] = row
+                    // Mismo grupo, mismo enlace: el mismo capítulo re-posteado; se queda la
+                    // fila más reciente (la primera vista, la de arriba). Igual que antes.
+                    rowRank == currentRank && current.href == row.href -> Unit
+                    // Mismo grupo, MISMO CÓDIGO pero enlace DISTINTO: no se funde.
+                    rowRank == currentRank -> {
+                        var suffix = 2
+                        var k = "${row.key}#$suffix"
+                        while (chosen.containsKey(k)) {
+                            suffix++
+                            k = "${row.key}#$suffix"
+                        }
+                        chosen[k] = row
+                    }
+                    // Grupo peor clasificado: como antes, no reemplaza al principal
+                    else -> Unit
                 }
             }
             dbg("${chosen.size} capítulos de ${rows.size} releases en ${rankByGroup.size} grupos")
@@ -843,10 +874,23 @@ class NovelUpdatesProvider : MainAPI() {
             // antiguo—, que es la fecha real de su estreno. La tabla va del más nuevo al más
             // antiguo, así que sale la lista del más antiguo al más nuevo; y un re-release
             // reciente de un capítulo viejo no lo coloca por encima de capítulos posteriores.
+            // Las entradas con sufijo ("#2", un código repetido que no se funde) se ordenan
+            // por la última fila de SU propio enlace, no por la del código base.
             val lastIndexOf = HashMap<String, Int>()
-            rows.forEachIndexed { index, row -> lastIndexOf[row.key] = index }
+            val lastIndexOfHref = HashMap<String, Int>()
+            rows.forEachIndexed { index, row ->
+                lastIndexOf[row.key] = index
+                lastIndexOfHref[row.href] = index
+            }
             val chapters = chosen.entries
-                .sortedByDescending { lastIndexOf[it.key] ?: 0 }
+                .sortedByDescending { (key, row) ->
+                    val base = key.substringBefore('#')
+                    if (base != key && chosen.containsKey(base)) {
+                        lastIndexOfHref[row.href] ?: 0
+                    } else {
+                        lastIndexOf[key] ?: 0
+                    }
+                }
                 .map { newChapterData(name = it.value.name, url = absoluteUrl(it.value.href)) }
             return ParsedChapters(chapters, rowCount, sample)
         }
@@ -886,9 +930,17 @@ class NovelUpdatesProvider : MainAPI() {
     // Red: cliente normal -> WebView invisible -> WebView visible (verificación de Cloudflare)
     // ---------------------------------------------------------------------------------------------
 
-    /** El User-Agent del WebView: la cookie `cf_clearance` solo vale con el mismo que la obtuvo. */
+    /**
+     * El User-Agent con el que se piden las páginas: la cookie `cf_clearance` solo vale con el
+     * mismo que la obtuvo. Las fichas y los /extnu/ ganan la clearance en el [BackgroundWebView],
+     * que NO modifica el UA del sistema: las réplicas directas tienen que presentarse con ese
+     * MISMO UA real. Antes se usaba el de WebViewResolver —que el bypass desacoplado deja
+     * "chromeificado"— y Cloudflare rechazaba la clearance recién ganada en pantalla: la ficha
+     * cargaba bien por WebView y el /extnu/ inmediatamente después daba 403 directo.
+     */
     private fun browserHeaders(): Map<String, String> {
-        val ua = WebViewResolver.webViewUserAgent
+        val ua = WebViewResolver.getSystemUserAgent()
+            ?: WebViewResolver.webViewUserAgent
             ?: WebViewResolver.getWebViewUserAgent()
             ?: USER_AGENT
         return MainActivity.app.defaultHeaders + mapOf("user-agent" to ua)
@@ -1056,17 +1108,29 @@ class NovelUpdatesProvider : MainAPI() {
                 dbg("la redirección vuelve a NovelUpdates (¿sesión?): $target")
             }
 
-            // Sin Location: redirección por meta refresh o JavaScript en el HTML
+            // Sin Location: redirección por meta refresh o JavaScript en el HTML. El destino
+            // no puede ser otra página de NovelUpdates (sin sesión la redirección cae al login
+            // o a una ficha interna): eso no es un capítulo y antes se llegaba a aceptar y a
+            // cachear como si lo fuera.
             val html = response.text
-            Jsoup.parse(html, extnuUrl).selectFirst("meta[http-equiv~=(?i)refresh]")?.attr("content")
+            val metaTarget = Jsoup.parse(html, extnuUrl)
+                .selectFirst("meta[http-equiv~=(?i)refresh]")?.attr("content")
                 ?.let { Regex("url\\s*=\\s*['\"]?([^'\"\\s>]+)", RegexOption.IGNORE_CASE).find(it) }
                 ?.groupValues?.get(1)
-                ?.let { return absolutize(it, extnuUrl) }
+                ?.let { absolutize(it, extnuUrl) }
+            if (!metaTarget.isNullOrBlank() &&
+                !metaTarget.contains("novelupdates.com", ignoreCase = true)
+            ) {
+                return metaTarget
+            }
 
-            Regex(
+            val jsTarget = Regex(
                 "(?:window\\.)?location(?:\\.href|\\.replace\\()?\\s*=?\\s*\\(?\\s*['\"](https?:[^'\"]+)['\"]",
                 RegexOption.IGNORE_CASE
-            ).find(html)?.groupValues?.get(1)?.let { return it }
+            ).find(html)?.groupValues?.get(1)
+            if (jsTarget != null && !jsTarget.contains("novelupdates.com", ignoreCase = true)) {
+                return jsTarget
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1094,10 +1158,14 @@ class NovelUpdatesProvider : MainAPI() {
                 "Espera un momento y reinténtalo; si sigue igual, abre la novela de nuevo"
     )
 
-    // Caché persistente de redirecciones /extnu/: "<timestamp>|<url destino>"
+    // Caché persistente de redirecciones /extnu/: "<timestamp>|<url destino>".
+    // La clave es la URL completa del /extnu/. Antes se guardaba bajo su hashCode() y DOS
+    // /extnu/ distintos podían colisionar (un mismo int para dos cadenas): las entradas se
+    // cruzaban y al abrir un capítulo aparecía el contenido de OTRO capítulo —un capítulo
+    // avanzado mostraba uno anterior— durante toda la semana de TTL de la entrada.
 
     private fun cachedExternalTarget(extnuUrl: String): String? {
-        val raw = getKey<String>(EXTNU_CACHE_FOLDER, extnuUrl.hashCode().toString()) ?: return null
+        val raw = getKey<String>(EXTNU_CACHE_FOLDER, extnuUrl) ?: return null
         val sep = raw.indexOf('|')
         if (sep <= 0) return null
         val at = raw.substring(0, sep).toLongOrNull() ?: return null
@@ -1106,11 +1174,11 @@ class NovelUpdatesProvider : MainAPI() {
     }
 
     private fun rememberExternalTarget(extnuUrl: String, target: String) {
-        setKey(EXTNU_CACHE_FOLDER, extnuUrl.hashCode().toString(), "${System.currentTimeMillis()}|$target")
+        setKey(EXTNU_CACHE_FOLDER, extnuUrl, "${System.currentTimeMillis()}|$target")
     }
 
     private fun forgetExternalTarget(extnuUrl: String) {
-        removeKey(EXTNU_CACHE_FOLDER, extnuUrl.hashCode().toString())
+        removeKey(EXTNU_CACHE_FOLDER, extnuUrl)
     }
 
     private fun absolutize(location: String, base: String): String {

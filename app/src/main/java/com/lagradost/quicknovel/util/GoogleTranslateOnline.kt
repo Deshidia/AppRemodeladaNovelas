@@ -2,6 +2,7 @@ package com.lagradost.quicknovel.util
 
 import com.fasterxml.jackson.annotation.JsonFormat
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties
+import com.lagradost.quicknovel.ErrorLoadingException
 import com.lagradost.quicknovel.MainActivity
 import kotlin.math.pow
 import android.net.Uri
@@ -74,11 +75,25 @@ object GoogleTranslateOnline {
         return translatedChunks.flatMap { it.split(paragraphsSeparatorRegex) }
     }
 
-    private suspend fun callGoogleTranslateApi(text: String, from: String, to: String) =
-        MainActivity
+    private suspend fun callGoogleTranslateApi(
+        text: String,
+        from: String,
+        to: String
+    ): GoogleTranslationResponse {
+        val response = MainActivity
             .app
             .get("$baseUrl$from&tl=$to&dt=t&q=${Uri.encode(text)}")
-            .parsed<GoogleTranslationResponse>()
+        // Google responde "Error 400 (Bad Request)!!1" (una página HTML) a las peticiones que no
+        // acepta: antes se intentaba parsear esa página como JSON y el fallo real (una pila de
+        // JsonParseException) no decía nada de lo que pasaba.
+        if (response.code !in 200..299) {
+            throw ErrorLoadingException(
+                "El traductor de Google rechazó la petición (HTTP ${response.code}). " +
+                        "Reinténtalo en unos segundos"
+            )
+        }
+        return response.parsed()
+    }
 
 
 
@@ -117,6 +132,24 @@ object GoogleTranslateOnline {
                 logError(t)
 
                 if (t is java.net.UnknownHostException) throw t
+
+                // Un 400/414 es casi siempre una URL demasiado larga (el texto va en la query,
+                // y el URI.encode triplica el tamaño del chino/japonés): se parte el trozo por
+                // la mitad —en un salto de párrafo si lo hay cerca del medio— y se traduce cada
+                // parte. Al unirlas se conserva el separador para que [onlineTranslate] siga
+                // reconstruyendo los párrafos igual.
+                if (text.length > 400) {
+                    val cut = text.indexOf(paragraphsSeparator, text.length / 2)
+                        .takeIf { it >= 0 }
+                        ?: text.lastIndexOf(paragraphsSeparator).takeIf { it > 0 }
+                        ?: text.length / 2
+                    if (cut > 0 && cut + paragraphsSeparator.length < text.length) {
+                        val head = text.substring(0, cut)
+                        val tail = text.substring(cut + paragraphsSeparator.length)
+                        return listOf(head, tail).map { translateChunk(it, from, to) }
+                            .joinToString(paragraphsSeparator)
+                    }
+                }
 
                 retryNumber++
 

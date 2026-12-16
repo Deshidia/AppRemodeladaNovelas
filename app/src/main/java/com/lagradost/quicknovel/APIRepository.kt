@@ -326,6 +326,10 @@ class APIRepository(val api: MainAPI) {
         return try {
             val fixed = api.fixUrl(url)
             (if (forceReload) api.reloadHtml(fixed) else api.loadHtml(fixed))?.removeAds()
+        } catch (e: CloudflareBlockedException) {
+            // Bloqueo de Cloudflare: no es un fallo transitorio (reintentar en segundos no cambia
+            // nada) y el mensaje específico es el que tiene que ver la persona en el lector.
+            throw e
         } catch (e: Exception) {
             logError(e)
             null

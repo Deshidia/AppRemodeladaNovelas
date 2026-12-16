@@ -82,6 +82,30 @@ class WebViewResolver(
         /** Cache for the system WebView's default User-Agent. */
         var webViewUserAgent: String? = null
 
+        /** Cache del User-Agent REAL del WebView del sistema, sin modificar (con los marcadores
+         * "; wv" y "Version/4.0" incluidos). */
+        @Volatile
+        var systemUserAgent: String? = null
+
+        /**
+         * El User-Agent por defecto del WebView del sistema — el mismo con el que navegan los
+         * WebView que NO modifican el UA ([BackgroundWebView], LoginWebView, el WebView visible
+         * de la app). Cloudflare liga la cf_clearance al UA que resolvió el challenge: una
+         * réplica OkHttp de una clearance ganada en pantalla tiene que presentarse con ESTE UA,
+         * no con el "chromeificado" del bypass desacoplado, o Cloudflare la rechaza (403).
+         */
+        // @JvmName evita el choque de firma con el getter de la propiedad de arriba, igual que
+        // getWebViewUserAgent1 lo hace con webViewUserAgent.
+        @JvmName("getSystemUserAgent1")
+        fun getSystemUserAgent(): String? {
+            systemUserAgent?.let { return it }
+            val ctx = context ?: return null
+            return runCatching { WebSettings.getDefaultUserAgent(ctx) }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?.also { systemUserAgent = it }
+        }
+
         /**
          * Strips the WebView-only markers from the system WebView UA so it is indistinguishable
          * from a regular Chrome UA:
@@ -257,6 +281,12 @@ class WebViewResolver(
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                 }
 
+                // Turnstile (y otros widgets de Cloudflare) examinan el viewport del documento:
+                // un WebView desacoplado sin dimensionar mide 0x0 y el desafío puede quedarse
+                // en bucle sin terminar jamás. Se le da un viewport virtual de móvil aunque
+                // nunca se monte en la jerarquía de vistas.
+                webView?.layout(0, 0, 1080, 1920)
+
                 class MyJavaScriptInterface {
                     @JavascriptInterface
                     fun onElementFound(html: String) {
@@ -382,6 +412,15 @@ class WebViewResolver(
                                         submitButton.click();
                                         return;
                                     }
+                                    // Intersticial con casilla (desafío gestionado "clicables"):
+                                    // cuando el widget visible vive en el propio documento, un
+                                    // clic automático best-effort lo activa si el desafío lo
+                                    // permite. Si corre en un iframe ajeno, el click no hace
+                                    // nada y el Turnstile sigue su curso normal.
+                                    var checkbox = document.querySelector('#challenge-stage input[type="checkbox"]') ||
+                                                   document.querySelector('.ctp-checkbox-label') ||
+                                                   document.querySelector('#challenge-stage label');
+                                    if (checkbox) { try { checkbox.click(); } catch (e) {} }
                                     // Managed challenge moderno: sin formulario ni botón; Turnstile corre
                                     // en un iframe de challenges.cloudflare.com y completa solo. La recarga
                                     // REINICIA la prueba del challenge: antes el flag estaba en window

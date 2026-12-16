@@ -1,11 +1,8 @@
 package com.lagradost.quicknovel.ui.home
 
-import android.annotation.SuppressLint
 import android.view.LayoutInflater
-import android.view.MotionEvent
 import android.view.ViewGroup
 import androidx.core.content.ContextCompat
-import androidx.core.view.isVisible
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.RecyclerView
 import com.lagradost.quicknovel.CommonActivity.activity
@@ -22,9 +19,9 @@ import com.lagradost.quicknovel.ui.mainpage.MainPageFragment
  * (AsyncListDiffer) por el mismo motivo que LibraryListsAdapter: el reordenado
  * por arrastre necesita control síncrono de la lista con notifyItemMoved.
  *
- * Con dragEnabled se puede reordenar de dos formas: tocar el tirador (⋮⋮) y mover
- * directamente, o mantener pulsado el icono hasta que se "levante" y arrastrarlo.
- * Al soltar se avisa por onOrderChanged para que quien lo use guarde el orden nuevo.
+ * Con dragEnabled se puede reordenar manteniendo pulsado el icono hasta que se
+ * "levante" y arrastrarlo. Al soltar se avisa por onOrderChanged para que quien
+ * lo use guarde el orden nuevo.
  */
 class BrowseAdapter(
     private val dragEnabled: Boolean = false,
@@ -112,7 +109,6 @@ class BrowseAdapter(
         )
     }
 
-    @SuppressLint("ClickableViewAccessibility")
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
         val item = currentList[position]
 
@@ -130,19 +126,6 @@ class BrowseAdapter(
                     R.id.global_to_navigation_mainpage,
                     MainPageFragment.newInstance(item.name)
                 )
-            }
-            // tirador: tocarlo y mover arranca el arrastre al instante (sin esperar la pulsación larga)
-            if (dragEnabled) {
-                browseDragHandle.isVisible = true
-                browseDragHandle.setOnTouchListener { _, event ->
-                    if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-                        touchHelper?.startDrag(holder)
-                    }
-                    false
-                }
-            } else {
-                browseDragHandle.isVisible = false
-                browseDragHandle.setOnTouchListener(null)
             }
         }
     }

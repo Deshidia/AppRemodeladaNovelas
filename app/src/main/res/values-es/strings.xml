@@ -320,7 +320,6 @@
     <string name="user_image_avatar">Avatar de usuario</string>
     <string name="browse_list_icon">Icono de lista</string>
     <string name="browse_drag_hint">Mantén pulsado un icono y arrástralo para ordenar los proveedores</string>
-    <string name="browse_drag_icon">Arrastra para ordenar</string>
     <string name="reset_value">Restaurar valores por defecto</string>
     <string name="copylog">Copiar registro</string>
     <string name="history">Historial</string>
