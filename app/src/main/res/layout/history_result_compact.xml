@@ -36,6 +36,24 @@
                     android:foreground="?android:attr/selectableItemBackgroundBorderless"
                     tools:ignore="RtlHardcoded"
                     android:contentDescription="@string/poster_open_source_descript" />
+
+            <!-- Censura de categorías protegidas con huella sobre la mini portada -->
+            <FrameLayout
+                    android:id="@+id/censorOverlay"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:background="@color/library_censor_scrim"
+                    android:visibility="gone">
+
+                <ImageView
+                        android:layout_width="22dp"
+                        android:layout_height="22dp"
+                        android:layout_gravity="center"
+                        android:src="@drawable/ic_fingerprint_24"
+                        app:tint="@color/white"
+                        android:alpha="0.95"
+                        android:contentDescription="@string/library_lock_cover_desc" />
+            </FrameLayout>
         </androidx.cardview.widget.CardView>
 
         <FrameLayout

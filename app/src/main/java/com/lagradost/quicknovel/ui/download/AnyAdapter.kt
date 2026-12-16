@@ -14,6 +14,7 @@ import androidx.core.view.isVisible
 import com.lagradost.quicknovel.BaseApplication.Companion.getKey
 import com.lagradost.quicknovel.BookDownloader2.preloadPartialImportedPdf
 import com.lagradost.quicknovel.BookDownloader2Helper.IMPORT_SOURCE_PDF
+import com.lagradost.quicknovel.CommonActivity
 import com.lagradost.quicknovel.DOWNLOAD_EPUB_SIZE
 import com.lagradost.quicknovel.DownloadState
 import com.lagradost.quicknovel.R
@@ -23,6 +24,7 @@ import com.lagradost.quicknovel.databinding.DownloadResultCompactBinding
 import com.lagradost.quicknovel.databinding.DownloadResultGridBinding
 import com.lagradost.quicknovel.databinding.HistoryResultCompactBinding
 import com.lagradost.quicknovel.ui.BaseDiffCallback
+import com.lagradost.quicknovel.ui.LibraryLockManager
 import com.lagradost.quicknovel.ui.NoStateAdapter
 import com.lagradost.quicknovel.ui.ViewHolderState
 import com.lagradost.quicknovel.ui.newSharedPool
@@ -123,6 +125,18 @@ class AnyAdapter(
         hideKeyboard(view)
         downloadViewModel.toggleRangeSelection(item)
         return true
+    }
+
+    /** Tap sobre una novela censurada (categoría protegida con huella): en vez de abrirla
+     * se pide la huella; al desbloquear, el bump repinta todas las tarjetas al estado real. */
+    private fun onHiddenItemClick(item: Any) {
+        LibraryLockManager.requestUnlock(
+            CommonActivity.activity,
+            downloadViewModel.hiddenLockedListFor(item),
+            downloadViewModel.lockedListName(item),
+        ) {
+            downloadViewModel.bumpLockState()
+        }
     }
 
     override fun getItemId(position: Int): Long {
@@ -244,24 +258,44 @@ class AnyAdapter(
             is HistoryResultCompactBinding -> {
                 val card = item as ResultCached
                 view.apply {
-                    imageText.text = card.name
+                    // Censura de categorías protegidas con huella: nombre oculto, progreso
+                    // oculto y portada pixelada mientras la categoría siga bloqueada.
+                    val hidden = downloadViewModel.isItemHidden(card)
+                    imageText.text = if (hidden) {
+                        root.context.getString(R.string.library_lock_hidden_name)
+                    } else {
+                        card.name
+                    }
                     historyExtraText.text =
                         "${card.lastChapterRead}/${card.currentTotalChapters} ${
                             root.context.getString(
                                 R.string.read_action_chapters
                             )
                         }"
+                    historyExtraText.isVisible = !hidden
 
                     // Pinta la URL GUARDADA de la tarjeta: las guardadas durante la
                     // migración de la CDN de FuckNovelpia apuntan al cover.webp muerto
                     // (PosterUrlRepair las reescribe al thumb vivo). La rama grid usa
                     // card.image, que ya repara en ResultCached.
-                    imageView.setImage(PosterUrlRepair.repair(card.poster))
+                    imageView.setImage(PosterUrlRepair.repair(card.poster), censored = hidden)
+                    censorOverlay.isVisible = hidden
+                    historyPlay.isVisible = !hidden
+                    historyDelete.isVisible = !hidden
 
                     historyPlay.setOnClickListener {
+                        if (hidden) {
+                            onHiddenItemClick(card)
+                            return@setOnClickListener
+                        }
                         downloadViewModel.stream(card)
                     }
                     imageView.setOnClickListener {
+                        // Novela censurada: pedir la huella antes de revelar nada
+                        if (hidden) {
+                            onHiddenItemClick(card)
+                            return@setOnClickListener
+                        }
                         // Modo selección (Aniyomi): el tap alterna la tarjeta pulsada
                         if (downloadViewModel.hasSelection) {
                             downloadViewModel.toggleSelection(card)
@@ -273,6 +307,10 @@ class AnyAdapter(
                         downloadViewModel.deleteAlert(card)
                     }
                     backgroundCard.setOnClickListener {
+                        if (hidden) {
+                            onHiddenItemClick(card)
+                            return@setOnClickListener
+                        }
                         if (downloadViewModel.hasSelection) {
                             downloadViewModel.toggleSelection(card)
                         } else {
@@ -298,6 +336,7 @@ class AnyAdapter(
                 when (item) {
                     is DownloadFragment.DownloadDataLoaded -> {
                         view.apply {
+                            val hidden = downloadViewModel.isItemHidden(item)
                             backgroundCard.apply {
                                 val coverHeight: Int = (resView.itemWidth / 0.68).roundToInt()
                                 layoutParams = LinearLayout.LayoutParams(
@@ -305,6 +344,11 @@ class AnyAdapter(
                                     coverHeight
                                 )
                                 setOnClickListener {
+                                    // Novela censurada: pedir la huella antes de abrir
+                                    if (hidden) {
+                                        onHiddenItemClick(item)
+                                        return@setOnClickListener
+                                    }
                                     // Modo selección (Aniyomi): el tap alterna la tarjeta pulsada
                                     if (downloadViewModel.hasSelection) {
                                         downloadViewModel.toggleSelection(item)
@@ -337,8 +381,12 @@ class AnyAdapter(
                             val diff = item.downloadedCount - epubSize
                             imageTextMore.text = "+$diff "
                             imageTextMore.isVisible =
-                                diff > 0 && !showDownloadLoading && !item.isImported
-                            imageText.text = item.name
+                                diff > 0 && !showDownloadLoading && !item.isImported && !hidden
+                            imageText.text = if (hidden) {
+                                root.context.getString(R.string.library_lock_hidden_name)
+                            } else {
+                                item.name
+                            }
 
                             val selected = downloadViewModel.isSelected(item)
                             applySelectionVisual(selectionOutline, selectionBadge, selected)
@@ -347,10 +395,16 @@ class AnyAdapter(
                                 isAPdfDownloading -> 0.6f
                                 else -> 1.0f
                             }
-                            imageView.setImage(item.image)
+                            imageView.setImage(item.image, censored = hidden)
+                            censorOverlay.isVisible = hidden
 
                             progressReading.isVisible = false
+                            resumeReading.isVisible = !hidden
                             resumeReading.setOnClickListener {
+                                if (hidden) {
+                                    onHiddenItemClick(item)
+                                    return@setOnClickListener
+                                }
                                 downloadViewModel.readEpub(item)
                             }
                         }
@@ -358,6 +412,7 @@ class AnyAdapter(
 
                     is ResultCached -> {
                         view.apply {
+                            val hidden = downloadViewModel.isItemHidden(item)
                             backgroundCard.apply {
                                 val coverHeight: Int = (resView.itemWidth / 0.68).roundToInt()
                                 layoutParams = LinearLayout.LayoutParams(
@@ -365,6 +420,11 @@ class AnyAdapter(
                                     coverHeight
                                 )
                                 setOnClickListener {
+                                    // Novela censurada: pedir la huella antes de abrir
+                                    if (hidden) {
+                                        onHiddenItemClick(item)
+                                        return@setOnClickListener
+                                    }
                                     // Modo selección (Aniyomi): el tap alterna la tarjeta pulsada
                                     if (downloadViewModel.hasSelection) {
                                         downloadViewModel.toggleSelection(item)
@@ -380,9 +440,15 @@ class AnyAdapter(
                             }
                             imageView.setImage(
                                 item.image,
+                                censored = hidden
                             ) // skipCache = false
+                            censorOverlay.isVisible = hidden
 
-                            imageText.text = item.name
+                            imageText.text = if (hidden) {
+                                root.context.getString(R.string.library_lock_hidden_name)
+                            } else {
+                                item.name
+                            }
                             imageTextMore.isVisible = false
 
                             val selected = downloadViewModel.isSelected(item)
@@ -391,7 +457,13 @@ class AnyAdapter(
 
                             progressReading.text =
                                 "${item.lastChapterRead}/${item.currentTotalChapters}"
+                            progressReading.isVisible = !hidden
+                            resumeReading.isVisible = !hidden
                             resumeReading.setOnClickListener {
+                                if (hidden) {
+                                    onHiddenItemClick(item)
+                                    return@setOnClickListener
+                                }
                                 downloadViewModel.stream(item)
                             }
                         }
@@ -404,11 +476,19 @@ class AnyAdapter(
             is DownloadResultCompactBinding -> {
                 val card = item as DownloadFragment.DownloadDataLoaded
                 view.apply {
+                    // Censura de categorías protegidas con huella: sin portada reconocible,
+                    // sin nombre y sin controles de descarga hasta desbloquear.
+                    val hidden = downloadViewModel.isItemHidden(card)
                     downloadHolder.isGone =
-                        card.isImported && (card.apiName != IMPORT_SOURCE_PDF || card.downloadedTotal == card.downloadedCount)
+                        hidden || card.isImported && (card.apiName != IMPORT_SOURCE_PDF || card.downloadedTotal == card.downloadedCount)
                     val same = imageText.text == card.name
                     backgroundCard.apply {
                         setOnClickListener {
+                            // Novela censurada: pedir la huella antes de abrir
+                            if (hidden) {
+                                onHiddenItemClick(card)
+                                return@setOnClickListener
+                            }
                             // Modo selección (Aniyomi): el tap alterna la tarjeta pulsada
                             if (downloadViewModel.hasSelection) {
                                 downloadViewModel.toggleSelection(card)
@@ -426,6 +506,11 @@ class AnyAdapter(
                     }
                     imageView.apply {
                         setOnClickListener {
+                            // Novela censurada: pedir la huella antes de revelar nada
+                            if (hidden) {
+                                onHiddenItemClick(card)
+                                return@setOnClickListener
+                            }
                             // Modo selección (Aniyomi): el tap alterna la tarjeta pulsada
                             if (downloadViewModel.hasSelection) {
                                 downloadViewModel.toggleSelection(card)
@@ -445,7 +530,7 @@ class AnyAdapter(
 
                     val epubSize = getKey(DOWNLOAD_EPUB_SIZE, card.id.toString()) ?: 0
                     val diff = card.downloadedCount - epubSize
-                    imageTextMore.text = if (diff > 0) "+$diff " else ""
+                    imageTextMore.text = if (hidden) "" else if (diff > 0) "+$diff " else ""
 
                     val selected = downloadViewModel.isSelected(card)
                     applySelectionVisual(selectionOutline, selectionBadge, selected)
@@ -456,10 +541,12 @@ class AnyAdapter(
                         isAPdfDownloadingCompact -> 0.6f
                         else -> 1.0f
                     }
-                    imageView.setImage(card.image)
+                    imageView.setImage(card.image, censored = hidden)
+                    censorOverlay.isVisible = hidden
 
                     downloadProgressText.text =
                         "${card.downloadedCount}/${card.downloadedTotal}" + if (card.ETA == "") "" else " - ${card.ETA}"
+                    downloadProgressText.isVisible = !hidden
 
                     downloadProgressbar.apply {
                         max = card.downloadedTotal.toInt() * 100
@@ -482,10 +569,14 @@ class AnyAdapter(
                         }
                         //download_progressbar.progress = card.downloadedCount
                         isIndeterminate = card.generating
-                        isVisible = card.generating || (card.downloadedCount < card.downloadedTotal)
+                        isVisible = !hidden && (card.generating || (card.downloadedCount < card.downloadedTotal))
                     }
 
-                    imageText.text = card.name
+                    imageText.text = if (hidden) {
+                        root.context.getString(R.string.library_lock_hidden_name)
+                    } else {
+                        card.name
+                    }
                     val realState = card.state
                     /*if (card.downloadedCount >= card.downloadedTotal) {
                         downloadUpdate.alpha = 0.5f
@@ -493,6 +584,7 @@ class AnyAdapter(
                     } else {*/
                     downloadUpdate.alpha = 1f
                     downloadUpdate.isEnabled = true
+                    downloadUpdate.isVisible = !hidden
                     //}
                     downloadUpdate.contentDescription = when (realState) {
                         DownloadState.IsDone -> "Done"
@@ -524,7 +616,7 @@ class AnyAdapter(
                         }
                     }
 
-                    downloadUpdateLoading.isVisible = realState == DownloadState.IsPending
+                    downloadUpdateLoading.isVisible = !hidden && realState == DownloadState.IsPending
                 }
             }
 

@@ -228,6 +228,7 @@ object UIHelper {
         fadeIn: Boolean = true,
         radius: Int = 0,
         sample: Int = 3,
+        censored: Boolean = false,
         //colorCallback: ((Palette) -> Unit)? = null
     ): Boolean {
         if (url.isNullOrBlank()) return false
@@ -237,6 +238,7 @@ object UIHelper {
             fadeIn,
             radius,
             sample,
+            censored,
             //colorCallback
         )
         return true
@@ -250,6 +252,8 @@ object UIHelper {
         radius: Int = 0,
         sample: Int = 3,
         skipCache: Boolean = true,
+        /** Censura por pixelado (categorías de la biblioteca protegidas con huella). */
+        censored: Boolean = false,
 
         //colorCallback: ((Palette) -> Unit)? = null,
     ): Boolean {
@@ -259,12 +263,15 @@ object UIHelper {
         }
         // `sample` es el factor de REDUCCIÓN antes de desenfocar (3 = a un tercio). Antes se pasaba
         // tal cual como escala, así que la imagen se AMPLIABA x3 y el desenfoque costaba 81 veces más.
-        val transformations = if (radius > 0) listOf(
-            BlurTransformation(
-                scale = 1f / sample.coerceAtLeast(1),
-                radius = radius
+        val transformations = buildList {
+            if (radius > 0) add(
+                BlurTransformation(
+                    scale = 1f / sample.coerceAtLeast(1),
+                    radius = radius
+                )
             )
-        ) else emptyList()
+            if (censored) add(PixelationTransformation())
+        }
 
         when (uiImage) {
             is UiImage.Image -> {

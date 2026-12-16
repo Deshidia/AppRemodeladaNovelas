@@ -2,11 +2,15 @@ package com.lagradost.quicknovel.ui.download
 
 import android.annotation.SuppressLint
 import android.os.Bundle
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ImageSpan
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.widget.ImageView
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.content.res.AppCompatResources
 import androidx.appcompat.widget.SearchView
 import androidx.core.view.doOnLayout
 import androidx.core.view.isGone
@@ -40,6 +44,7 @@ import com.lagradost.quicknovel.mvvm.observe
 import com.lagradost.quicknovel.TTSGlobalState
 import com.lagradost.quicknovel.ui.BaseFragment
 import com.lagradost.quicknovel.ui.LibraryCategoriesDialog
+import com.lagradost.quicknovel.ui.LibraryLockManager
 import com.lagradost.quicknovel.ui.SortingMethodAdapter
 import com.lagradost.quicknovel.ui.UiImage
 import com.lagradost.quicknovel.ui.img
@@ -170,6 +175,93 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
     /** La única novela seleccionada, para abrirla al tocar la ficha del carrusel. */
     private var selectionSingleItem: Any? = null
 
+    /** Firma (listas + candados) de las pestañas reconstruidas por última vez: así se
+     * repintan los candados de las pestañas al volver de Ajustes aunque las listas
+     * (id + nombre) no hayan cambiado. */
+    private var lastTabSignature: Pair<List<Pair<Int, String>>, Set<Int>>? = null
+
+    // ==== Categorías protegidas con huella ====
+
+    /** Nombre de pestaña con icono de candado cuando la categoría está protegida. */
+    private fun tabTitle(name: String, protected: Boolean): CharSequence {
+        if (!protected) return name
+        val context = context ?: return name
+        val icon = AppCompatResources.getDrawable(context, R.drawable.ic_baseline_lock_24)
+            ?.mutate() ?: return name
+        icon.setTint(context.colorFromAttribute(R.attr.textColor))
+        icon.setBounds(0, 0, icon.intrinsicWidth, icon.intrinsicHeight)
+        val title = SpannableString("  $name")
+        title.setSpan(
+            ImageSpan(icon, ImageSpan.ALIGN_BOTTOM),
+            0,
+            1,
+            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+        )
+        return title
+    }
+
+    private fun tabSignature(): Pair<List<Pair<Int, String>>, Set<Int>> =
+        viewModel.readList.map { it.id to it.name } to LibraryLockManager.getLockedIds()
+
+    /** Construye las pestañas del TabLayout (Descargas + listas), con candado en las
+     * categorías protegidas con huella. */
+    private fun buildTabs(binding: FragmentDownloadsBinding) {
+        binding.bookmarkTabs.apply {
+            val tabs = mutableListOf<CharSequence>(getString(R.string.tab_downloads))
+            for (read in viewModel.readList) {
+                tabs.add(tabTitle(read.name, LibraryLockManager.isLocked(read.id)))
+            }
+            tabLayoutMediator?.detach()
+            removeAllTabs()
+            tabLayoutMediator = TabLayoutMediator(this, binding.viewpager) { tab, position ->
+                tab.text = tabs.getOrNull(position) ?: ""
+            }.also { it.attach() }
+        }
+    }
+
+    /** id de la categoría de la pestaña actual; 0 = Descargas (nunca se bloquea). */
+    private fun currentTabListId(): Int =
+        viewModel.listIdForTab(viewModel.currentTab.value ?: 0)
+
+    /** Pide la huella para desbloquear la categoría de la pestaña actual en esta sesión. */
+    private fun requestUnlockForCurrentTab() {
+        val listId = currentTabListId()
+        if (listId == 0) return
+        LibraryLockManager.requestUnlock(
+            activity,
+            listId,
+            viewModel.readList.firstOrNull { it.id == listId }?.name,
+        ) {
+            viewModel.bumpLockState()
+        }
+    }
+
+    /** Pinta el chip de desbloqueo de la pestaña actual. Con [showPrompt], además lanza
+     * el BiometricPrompt: es el comportamiento "pantalla de bloqueo del móvil" al entrar
+     * en una categoría protegida que sigue bloqueada. */
+    private fun updateUnlockUi(showPrompt: Boolean = false) {
+        val binding = binding ?: return
+        val listId = currentTabListId()
+        val protected = listId != 0 && LibraryLockManager.isLocked(listId)
+        val stillLocked = protected && !LibraryLockManager.isUnlocked(listId)
+        binding.libraryUnlockChip.isVisible = stillLocked
+        if (showPrompt && stillLocked) {
+            requestUnlockForCurrentTab()
+        }
+    }
+
+    /** Pide la huella para la única novela seleccionada censurada (tap en la ficha del
+     * carrusel o búsqueda de migración): no se revela nada hasta desbloquear. */
+    private fun unlockSelectedItem(item: Any) {
+        LibraryLockManager.requestUnlock(
+            activity,
+            viewModel.hiddenLockedListFor(item),
+            viewModel.lockedListName(item),
+        ) {
+            viewModel.bumpLockState()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         // Picks up any list added/renamed/removed/reordered in Settings while
@@ -177,18 +269,18 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
         val previousIds = viewModel.readList.map { it.id to it.name }
         viewModel.reloadLibraryLists()
         val binding = binding ?: return
-        if (previousIds != viewModel.readList.map { it.id to it.name }) {
-            binding.bookmarkTabs.apply {
-                val tabs = mutableListOf(getString(R.string.tab_downloads))
-                for (read in viewModel.readList) {
-                    tabs.add(read.name)
-                }
-                tabLayoutMediator?.detach()
-                removeAllTabs()
-                tabLayoutMediator = TabLayoutMediator(this, binding.viewpager) { tab, position ->
-                    tab.text = tabs.getOrNull(position) ?: ""
-                }.also { it.attach() }
+        // También cuando cambiaron los candados de las categorías (editados en Ajustes)
+        val signature = tabSignature()
+        if (previousIds != viewModel.readList.map { it.id to it.name } ||
+            lastTabSignature != signature
+        ) {
+            // Si sólo cambiaron los candados (las novelas son las mismas), DiffUtil no vería
+            // diferencia en los items: hay que forzar el repintado para censurar o mostrar.
+            if (lastTabSignature != null && lastTabSignature?.second != signature.second) {
+                viewModel.bumpLockState()
             }
+            buildTabs(binding)
+            lastTabSignature = signature
         }
         // Recargar siempre, no solo cuando cambian las listas: la pertenencia de una novela a
         // sus categorías pudo cambiar mientras el fragmento seguía en memoria (diálogos de
@@ -198,6 +290,19 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
         // capítulos: así el total de las portadas se actualiza solo, sin depender del swipe.
         // Si la web no está accesible, cada tarjeta conserva el último total detectado.
         viewModel.refreshChapterTotalsSilently()
+        // La biblioteca se volvió a bloquear en onPause: si la pestaña actual es una
+        // protegida, se pide la huella otra vez al volver (como el móvil al encenderse).
+        updateUnlockUi(showPrompt = true)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        // Igual que un móvil al apagarse: todo lo desbloqueado en la sesión se vuelve a
+        // bloquear al salir de la biblioteca (abrir una novela, ir a Ajustes, pasar a otra
+        // pestaña de la app o cerrar la pantalla). El bump repinta las tarjetas censuradas
+        // al volver (el LiveData entrega el último valor al reactivarse los observadores).
+        LibraryLockManager.relockAll()
+        viewModel.bumpLockState()
     }
 
     override fun onBindingCreated(binding: FragmentDownloadsBinding) {
@@ -257,6 +362,18 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
                 binding.downloadFab.extend()
         }
 
+        // Al cambiar el estado de censura (desbloqueo por huella o re-bloqueo al salir de
+        // la biblioteca) los items no cambian de contenido: hay que forzar el repintado.
+        observe(viewModel.lockStateVersion) {
+            (binding.viewpager.adapter as? ViewpagerAdapter)?.notifyCensorshipChanged()
+            updateUnlockUi()
+        }
+
+        // Chip de desbloqueo: mismo gesto que tocar una tarjeta censurada
+        binding.libraryUnlockChip.setOnClickListener {
+            requestUnlockForCurrentTab()
+        }
+
         observe(viewModel.pages) { pages ->
             adapter.submitList(pages)
             viewModel.currentTab.value?.let {
@@ -269,16 +386,10 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
         binding.viewpager.adapter = adapter
         //binding.viewpager.reduceDragSensitivity()
 
-        binding.bookmarkTabs.apply {
-            val tabs = mutableListOf(getString(R.string.tab_downloads))
-            for (read in viewModel.readList) {
-                tabs.add(read.name)
-            }
-            tabLayoutMediator?.detach()
-            tabLayoutMediator = TabLayoutMediator(this, binding.viewpager) { tab, position ->
-                tab.text = tabs.getOrNull(position) ?: ""
-            }.also { it.attach() }
+        buildTabs(binding)
+        lastTabSignature = tabSignature()
 
+        binding.bookmarkTabs.apply {
             addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
                 override fun onTabSelected(tab: TabLayout.Tab?) {
                     //binding.swipeContainer.isEnabled = binding.bookmarkTabs.selectedTabPosition == 0
@@ -379,6 +490,9 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
                 // La selección se mantiene al cambiar de categoría (Aniyomi): repinta las
                 // tarjetas visibles de la página nueva con su estado de selección.
                 (binding.viewpager.adapter as? ViewpagerAdapter)?.refreshSelectionOfPage(position)
+                // Categoría protegida: chip + prompt de huella al aterrizar en la pestaña,
+                // igual que la pantalla de bloqueo del móvil al encender.
+                updateUnlockUi(showPrompt = true)
             }
 
             override fun onPageScrollStateChanged(state: Int) {
@@ -457,9 +571,15 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
         // Mantener pulsado el título de la ficha: busca esta novela en los demás proveedores
         // con su título original y permite migrar (la misma entrada que tenía la ventana
         // emergente antigua). El toque corto sigue abriendo la ficha de la novela.
+        // Si la novela está censurada por una categoría bloqueada, se pide la huella antes:
+        // la pantalla de búsqueda revelaría el título original.
         bar.librarySelectPreviewTitle.setOnLongClickListener { titleView ->
             val act = activity ?: return@setOnLongClickListener false
             val item = selectionSingleItem ?: return@setOnLongClickListener false
+            if (viewModel.isItemHidden(item)) {
+                unlockSelectedItem(item)
+                return@setOnLongClickListener true
+            }
             val (originalTitle, source) = viewModel.singleSelectionMigration(item)
                 ?: return@setOnLongClickListener false
             titleView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
@@ -585,7 +705,9 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
     }
 
     /** Rellena la mini ficha del carrusel con los datos guardados de la novela seleccionada
-     * (portada, título, valoración, capítulos y sinopsis), sin cargar nada de la red. */
+     * (portada, título, valoración, capítulos y sinopsis), sin cargar nada de la red.
+     * Si la novela pertenece a una categoría protegida aún bloqueada, la ficha sale
+     * censurada (portada pixelada, título y sinopsis ocultos) para no revelar nada. */
     private fun bindSelectionPreview(bar: LibrarySelectionBarBinding, item: Any) {
         val name: String
         val poster: UiImage?
@@ -612,19 +734,22 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
             else -> return
         }
 
-        bar.librarySelectPreviewPoster.setImage(poster)
-        bar.librarySelectPreviewTitle.text = name
-        bar.librarySelectPreviewMetaRating.isVisible = (rating ?: 0) > 0
+        val hidden = viewModel.isItemHidden(item)
+        val hiddenText = getString(R.string.library_lock_hidden_name)
+        bar.librarySelectPreviewPoster.setImage(poster, censored = hidden)
+        bar.librarySelectPreviewTitle.text = if (hidden) hiddenText else name
+        bar.librarySelectPreviewMetaRating.isVisible = !hidden && (rating ?: 0) > 0
         if ((rating ?: 0) > 0) {
             bar.librarySelectPreviewMetaRating.text = context?.getRating(rating!!)
         }
-        bar.librarySelectPreviewMetaChapters.isVisible = chapters > 0
+        bar.librarySelectPreviewMetaChapters.isVisible = !hidden && chapters > 0
         if (chapters > 0) {
             bar.librarySelectPreviewMetaChapters.text =
                 "$chapters ${getString(R.string.read_action_chapters)}"
         }
-        selectionSynopsis = synopsis
-        bar.librarySelectPreviewDescription.text = synopsis ?: getString(R.string.no_data)
+        selectionSynopsis = if (hidden) null else synopsis
+        bar.librarySelectPreviewDescription.text =
+            if (hidden) hiddenText else synopsis ?: getString(R.string.no_data)
     }
 
     /** Diálogo de categorías en bloque (Mihon: "Establecer categorías") con las listas que
@@ -651,10 +776,15 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
     }
 
     /** Abre la página de la única novela seleccionada al tocar la ficha del carrusel;
-     * los epub/pdf importados no tienen página web, así que se dejan sin abrir. */
+     * los epub/pdf importados no tienen página web, así que se dejan sin abrir.
+     * Las novelas censuradas (categoría bloqueada) piden la huella en vez de abrirse. */
     private fun openSingleSelected() {
         when (val item = selectionSingleItem) {
             is ResultCached -> {
+                if (viewModel.isItemHidden(item)) {
+                    unlockSelectedItem(item)
+                    return
+                }
                 if (item.apiName != IMPORT_SOURCE && item.apiName != IMPORT_SOURCE_PDF) {
                     loadResult(item.source, item.apiName)
                     viewModel.clearSelection()
@@ -662,6 +792,10 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
             }
 
             is DownloadFragment.DownloadDataLoaded -> {
+                if (viewModel.isItemHidden(item)) {
+                    unlockSelectedItem(item)
+                    return
+                }
                 if (!item.isImported) {
                     loadResult(item.source, item.apiName)
                     viewModel.clearSelection()

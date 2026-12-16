@@ -112,6 +112,10 @@ dependencies {
 
     implementation "com.facebook.shimmer:shimmer:0.5.0"
 
+    // Bloqueo con huella de las categorías de la biblioteca (BiometricPrompt compatible
+    // con API 21+; la huella en sí requiere API 23+, se comprueba en tiempo de ejecución)
+    implementation "androidx.biometric:biometric:1.1.0"
+
     implementation "com.google.mlkit:translate:17.0.3"
 
     //to read PDFs

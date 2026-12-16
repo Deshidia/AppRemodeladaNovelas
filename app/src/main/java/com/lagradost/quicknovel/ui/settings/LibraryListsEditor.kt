@@ -6,11 +6,13 @@ import android.widget.EditText
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.recyclerview.widget.LinearLayoutManager
+import com.lagradost.quicknovel.CommonActivity
 import com.lagradost.quicknovel.CommonActivity.showToast
 import com.lagradost.quicknovel.R
 import com.lagradost.quicknovel.databinding.DialogLibraryListsBinding
 import com.lagradost.quicknovel.ui.LibraryList
 import com.lagradost.quicknovel.ui.LibraryListManager
+import com.lagradost.quicknovel.ui.LibraryLockManager
 import com.lagradost.quicknovel.util.SingleSelectionHelper.showBottomDialog
 
 /**
@@ -49,6 +51,9 @@ object LibraryListsEditor {
                 }
                 showDeleteListDialog(context, list, adapter)
             },
+            onToggleLock = { list ->
+                showToggleLockDialog(context, list)
+            },
             onOrderChanged = { newOrder ->
                 LibraryListManager.reorderLists(newOrder)
             }
@@ -56,6 +61,11 @@ object LibraryListsEditor {
 
         binding.libraryListsRecyclerView.layoutManager = LinearLayoutManager(context)
         adapter.attachTo(binding.libraryListsRecyclerView)
+
+        // Al proteger/desproteger una lista se repintan los iconos de candado del diálogo.
+        onLockToggled = {
+            adapter.notifyDataSetChanged()
+        }
 
         binding.libraryListsAddBtt.setOnClickListener {
             showTextInputDialog(context, context.getString(R.string.library_list_add)) { name ->
@@ -66,6 +76,39 @@ object LibraryListsEditor {
 
         dialog.show()
     }
+
+    /** Alternar la protección con huella de una lista.
+     *
+     * - Proteger: exige que el dispositivo tenga huella (o bloqueo de pantalla) registrado;
+     *   no pide autenticarse porque proteger no da acceso a nada.
+     * - Desproteger: SIEMPRE pide la huella antes, para que cualquiera que coja el móvil
+     *   no pueda quitar el candado de una categoría privada. */
+    private fun showToggleLockDialog(context: Context, list: LibraryList) {
+        if (LibraryLockManager.isLocked(list.id)) {
+            LibraryLockManager.requestUnprotect(CommonActivity.activity, list.id) {
+                LibraryListsEditor.onLockToggled?.invoke()
+            }
+            return
+        }
+
+        if (!LibraryLockManager.canAuthenticate(context)) {
+            showToast(R.string.library_lock_enable_no_auth, Toast.LENGTH_LONG)
+            return
+        }
+
+        AlertDialog.Builder(context, R.style.AlertDialogCustom)
+            .setTitle(R.string.library_list_lock)
+            .setMessage(context.getString(R.string.library_list_lock_confirm, list.name))
+            .setPositiveButton(R.string.ok) { _, _ ->
+                LibraryLockManager.lockList(list.id)
+                LibraryListsEditor.onLockToggled?.invoke()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    /** Callback para repintar los iconos de candado del diálogo tras proteger/desproteger. */
+    internal var onLockToggled: (() -> Unit)? = null
 
     /** Small text-input dialog used for both "add list" and "rename list". */
     private fun showTextInputDialog(

@@ -6,8 +6,11 @@ import android.view.MotionEvent
 import android.view.ViewGroup
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.RecyclerView
+import com.lagradost.quicknovel.R
 import com.lagradost.quicknovel.databinding.ItemLibraryListBinding
 import com.lagradost.quicknovel.ui.LibraryList
+import com.lagradost.quicknovel.ui.LibraryLockManager
+import com.lagradost.quicknovel.util.UIHelper.colorFromAttribute
 import java.util.Collections
 
 /**
@@ -21,6 +24,7 @@ class LibraryListsAdapter(
     initial: List<LibraryList>,
     private val onRename: (LibraryList) -> Unit,
     private val onDelete: (LibraryList) -> Unit,
+    private val onToggleLock: (LibraryList) -> Unit,
     private val onOrderChanged: (List<LibraryList>) -> Unit,
 ) : RecyclerView.Adapter<LibraryListsAdapter.ViewHolder>() {
 
@@ -96,6 +100,18 @@ class LibraryListsAdapter(
             libraryListName.text = item.name
             libraryListEdit.setOnClickListener { onRename(item) }
             libraryListDelete.setOnClickListener { onDelete(item) }
+            // Protección con huella: candado cerrado y tintado con el color primario
+            // si la lista está protegida; abierto y gris si no.
+            val locked = LibraryLockManager.isLocked(item.id)
+            libraryListLock.setImageResource(
+                if (locked) R.drawable.ic_baseline_lock_24
+                else R.drawable.ic_baseline_lock_open_24
+            )
+            libraryListLock.setColorFilter(
+                if (locked) libraryListLock.context.colorFromAttribute(R.attr.colorPrimary)
+                else libraryListLock.context.getColor(R.color.grayTextColor)
+            )
+            libraryListLock.setOnClickListener { onToggleLock(item) }
             libraryListDragHandle.setOnTouchListener { _, event ->
                 if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                     touchHelper?.startDrag(holder)

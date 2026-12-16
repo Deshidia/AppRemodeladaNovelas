@@ -127,6 +127,21 @@
     <string name="library_list_name_empty">Escribe un nombre para la lista</string>
     <string name="library_list_last_one">Necesitas al menos una lista de biblioteca</string>
 
+    <!-- Categorías de la biblioteca protegidas con huella (como la pantalla de bloqueo del móvil) -->
+    <string name="library_list_lock">Proteger con la huella</string>
+    <string name="library_list_lock_confirm">¿Proteger \"%s\" con tu huella? Sus novelas quedarán ocultas (portada pixelada y título oculto) hasta que las desbloquees.</string>
+    <string name="library_lock_unlock_chip">Desbloquear con la huella</string>
+    <string name="library_lock_prompt_title">Verifica que eres tú</string>
+    <string name="library_lock_prompt_subtitle">Desbloquear la categoría \"%s\"</string>
+    <string name="library_lock_hidden_name">••••••</string>
+    <string name="library_lock_cover_desc">Novela oculta, bloqueada con la huella</string>
+    <string name="library_lock_enable_no_auth">Configura primero una huella o un bloqueo de pantalla en este dispositivo</string>
+    <string name="library_lock_unavailable">El lector de huella no está disponible en este momento</string>
+    <string name="library_lock_no_auth_title">Sin bloqueo disponible</string>
+    <string name="library_lock_no_auth_message">No hay ninguna huella ni bloqueo de pantalla registrado en este dispositivo, así que ya no es posible verificarte. Puedes quitar la protección de esta categoría para verla de nuevo, o configurar una huella en los ajustes del sistema.</string>
+    <string name="library_lock_no_auth_remove">Quitar la protección</string>
+    <string name="library_lock_no_auth_removed">Protección quitada de \"%s\"</string>
+
     <!-- Interfaz del Lector -->
     <string name="read_action_settings">Ajustes</string>
     <string name="read_action_chapters">Capítulos</string>

@@ -160,6 +160,22 @@
     <string name="library_list_delete_move_none">Don\'t assign them to any list</string>
     <string name="library_list_name_empty">Enter a name for the list</string>
     <string name="library_list_last_one">You need at least one library list</string>
+
+    <!-- Library categories locked with fingerprint (like the phone lock screen) -->
+    <string name="library_list_lock">Protect with fingerprint</string>
+    <string name="library_list_lock_confirm">Protect "%s" with your fingerprint? Its novels will be hidden (pixelated cover and hidden title) until you unlock them.</string>
+    <string name="library_lock_unlock_chip">Unlock with fingerprint</string>
+    <string name="library_lock_prompt_title">Verify it\'s you</string>
+    <string name="library_lock_prompt_subtitle">Unlock the category "%s"</string>
+    <string name="library_lock_hidden_name">••••••</string>
+    <string name="library_lock_cover_desc">Hidden novel, locked with fingerprint</string>
+    <string name="library_lock_enable_no_auth">Set up a fingerprint or a screen lock on this device first</string>
+    <string name="library_lock_unavailable">The fingerprint reader is not available right now</string>
+    <string name="library_lock_no_auth_title">No lock available</string>
+    <string name="library_lock_no_auth_message">There is no fingerprint or screen lock registered on this device, so the category cannot be verified anymore. You can remove the protection from this category to see it again, or set up a fingerprint in the system settings.</string>
+    <string name="library_lock_no_auth_remove">Remove protection</string>
+    <string name="library_lock_no_auth_removed">Protection removed from "%s"</string>
+
     <string name="has_read">Has read</string>
 
     <string name="read_display_settings">Settings</string>

@@ -34,6 +34,18 @@
         tools:text="Leyendo" />
 
     <ImageView
+        android:id="@+id/library_list_lock"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:padding="8dp"
+        android:src="@drawable/ic_baseline_lock_open_24"
+        app:tint="?attr/grayTextColor"
+        android:background="?attr/selectableItemBackgroundBorderless"
+        android:clickable="true"
+        android:focusable="true"
+        android:contentDescription="@string/library_list_lock" />
+
+    <ImageView
         android:id="@+id/library_list_edit"
         android:layout_width="40dp"
         android:layout_height="40dp"

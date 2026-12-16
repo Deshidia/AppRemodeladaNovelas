@@ -125,6 +125,34 @@
                 android:contentDescription="@string/mainpage_sort_by_button_text"
                 android:layout_marginEnd="16dp"
                 android:layout_marginBottom="16dp" />
+
+        <!-- Chip "Desbloquear con la huella": aparece en las categorías protegidas que
+             siguen bloqueadas. Tocarlo lanza el BiometricPrompt, igual que tocar cualquier
+             tarjeta censurada o entrar en la pestaña. -->
+        <TextView
+                android:id="@+id/libraryUnlockChip"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_horizontal|top"
+                android:layout_marginTop="18dp"
+                android:paddingStart="18dp"
+                android:paddingEnd="18dp"
+                android:paddingTop="10dp"
+                android:paddingBottom="10dp"
+                android:background="@drawable/unlock_chip_bg"
+                android:elevation="8dp"
+                android:drawableStart="@drawable/ic_fingerprint_24"
+                android:drawableTint="@color/white"
+                android:drawablePadding="8dp"
+                android:drawableTintMode="src_in"
+                android:gravity="center_vertical"
+                android:text="@string/library_lock_unlock_chip"
+                android:textColor="@color/white"
+                android:textSize="13sp"
+                android:clickable="true"
+                android:focusable="true"
+                android:visibility="gone"
+                tools:visibility="gone" />
     </FrameLayout>
 
     <!-- Reproductor TTS entre el contenido y las categorias. El fondo negro hace que la tarjeta

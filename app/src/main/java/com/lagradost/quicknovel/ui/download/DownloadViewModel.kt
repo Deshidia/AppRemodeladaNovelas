@@ -52,6 +52,7 @@ import com.lagradost.quicknovel.mvvm.launchSafe
 import com.lagradost.quicknovel.mvvm.logError
 import com.lagradost.quicknovel.ui.LibraryList
 import com.lagradost.quicknovel.ui.LibraryListManager
+import com.lagradost.quicknovel.ui.LibraryLockManager
 import com.lagradost.quicknovel.ui.LibraryRepair
 import com.lagradost.quicknovel.ui.result.MigrationSource
 import com.lagradost.quicknovel.ui.result.NovelMigration
@@ -149,6 +150,48 @@ class DownloadViewModel : ViewModel() {
     fun switchPage(position: Int) {
         setKey(DOWNLOAD_SETTINGS, CURRENT_TAB, position)
         currentTab.postValue(position)
+    }
+
+    // ==== Categorías protegidas con huella (LibraryLockManager) ====
+
+    /** Se incrementa cada vez que cambia el estado de censura (desbloqueo o re-bloqueo).
+     * El estado NO forma parte del equals() de los items: sin esta versión, DiffUtil
+     * creería las tarjetas idénticas y no se recensurarían al desbloquear. El fragment
+     * observa este LiveData y fuerza el repintado de todas las páginas. */
+    private val _lockStateVersion = MutableLiveData(0)
+    val lockStateVersion: LiveData<Int> = _lockStateVersion
+
+    fun bumpLockState() {
+        _lockStateVersion.value = (_lockStateVersion.value ?: 0) + 1
+    }
+
+    /** id de la LibraryList de una pestaña; 0 = pestaña Descargas (no se puede bloquear). */
+    fun listIdForTab(tab: Int): Int =
+        if (tab <= 0) 0 else readList.getOrNull(tab - 1)?.id ?: 0
+
+    /** id de la novela de un item de la biblioteca (ResultCached o DownloadDataLoaded). */
+    fun novelIdOf(item: Any): Int? = when (item) {
+        is ResultCached -> item.id
+        is DownloadFragment.DownloadDataLoaded -> item.id
+        else -> null
+    }
+
+    /** Primera categoría protegida aún bloqueada a la que pertenece la novela, si la hay:
+     * mientras exista, la novela se muestra censurada (portada pixelada y nombre oculto). */
+    fun hiddenLockedListFor(item: Any): Int? {
+        val novelId = novelIdOf(item) ?: return null
+        return LibraryLockManager.firstLockedCategoryFor(
+            LibraryListManager.getNovelLists(novelId)
+        )
+    }
+
+    fun isItemHidden(item: Any): Boolean = hiddenLockedListFor(item) != null
+
+    /** Nombre de la categoría que hay que desbloquear para ver [item], para el prompt. */
+    fun lockedListName(item: Any): CharSequence? {
+        val listId = hiddenLockedListFor(item) ?: return null
+        return readList.firstOrNull { it.id == listId }?.name
+            ?: LibraryListManager.getLists().firstOrNull { it.id == listId }?.name
     }
 
     // ==== Modo selección de la biblioteca (Aniyomi) ====

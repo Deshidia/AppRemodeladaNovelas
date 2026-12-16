@@ -113,6 +113,19 @@ class ViewpagerAdapter(
 
 
     val collectionsOfRecyclerView = mutableMapOf<Int, WeakReference<AutofitRecyclerView>>()
+
+    /** Fuerza el repintado de todas las tarjetas visibles de todas las páginas. Se usa cuando
+     * cambia el estado de censura de las categorías protegidas con huella (desbloqueo por
+     * BiometricPrompt o re-bloqueo al salir de la biblioteca): los items NO cambian de
+     * contenido, así que DiffUtil no detectaría nada por sí solo. */
+    @androidx.annotation.MainThread
+    fun notifyCensorshipChanged() {
+        for ((_, reference) in collectionsOfRecyclerView) {
+            val rv = reference.get() ?: continue
+            (rv.adapter as? AnyAdapter)?.notifyDataSetChanged()
+        }
+    }
+
     fun updateProgressOfPage(tab: Int) {
         val rv = collectionsOfRecyclerView[tab]?.get() ?: return
         // Todo se calcula DENTRO del post: entre que se programa y se ejecuta, la lista puede

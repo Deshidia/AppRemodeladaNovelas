@@ -97,6 +97,26 @@
                 android:progressTint="@color/white"
                 android:layout_gravity="top|start" />
 
+        <!-- Censura de categorías protegidas con huella: se pinta sobre la portada ya
+             pixelada (la imagen se censura por transformación desde el adaptador) -->
+        <FrameLayout
+                android:id="@+id/censorOverlay"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="@color/library_censor_scrim"
+                android:visibility="gone"
+                tools:visibility="gone">
+
+            <ImageView
+                    android:layout_width="26dp"
+                    android:layout_height="26dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/ic_fingerprint_24"
+                    app:tint="@color/white"
+                    android:alpha="0.95"
+                    android:contentDescription="@string/library_lock_cover_desc" />
+        </FrameLayout>
+
         <!-- Estado seleccionado (Aniyomi): contorno alrededor de la tarjeta y check arriba -->
         <View
                 android:id="@+id/selectionOutline"
