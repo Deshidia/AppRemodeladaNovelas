@@ -188,6 +188,10 @@
                     android:pathPrefix="/"
                     android:scheme="https" />
                 <data
+                    android:host="novelphoenix.com"
+                    android:pathPrefix="/"
+                    android:scheme="https" />
+                <data
                     android:host="novelfull.com"
                     android:pathPrefix="/"
                     android:scheme="https" />

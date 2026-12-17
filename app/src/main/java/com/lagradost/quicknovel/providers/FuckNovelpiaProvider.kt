@@ -21,6 +21,7 @@ import com.lagradost.quicknovel.newEpubResponse
 import com.lagradost.quicknovel.newStreamResponse
 import com.lagradost.quicknovel.network.BackgroundWebView
 import com.lagradost.quicknovel.network.CloudflareKiller
+import com.lagradost.quicknovel.network.LoginWebView
 import com.lagradost.quicknovel.network.VerificationWebView
 import com.lagradost.quicknovel.util.Coroutines.ioSafe
 import com.lagradost.quicknovel.util.PosterUrlRepair
@@ -73,6 +74,18 @@ import kotlin.random.Random
  * EPUB raw —nunca capítulos sueltos de la principal, que serían la versión
  * traducida (guardia en el downloader y sin controles de descarga por capítulo
  * en fichas con EPUB propio).
+ *
+ * LOGIN DE RAWS (medido 2026-12-17): el sitio estrenó SSO de NovelFinder
+ * (authentik, auth.novelfinder.net) y download.php exige sesión: sin cookie
+ * responde 403 Forbidden (nginx) y la descarga en la ficha fallaba sin motivo.
+ * Con sesión (PHPSESSID o fnp_remember_v1, cada una basta) + Referer de la
+ * ficha, download.php responde 302 a la CDN de assets. Además la CDN sirve el
+ * ZIP SIN sesión en books/raw/<HASH>/raw.zip, donde <HASH> es el mismo hash
+ * que trae la portada de la ficha (og:image → covers/<HASH>/cover.*): ese
+ * enlace directo es el principal y el login ([askRawLogin], patrón de
+ * NovelUpdates) queda para las fichas sin hash accesible. La contraseña
+ * ZipCrypto sigue siendo la de [RAW_EPUB_PASSWORD] (verificado con el ZIP de
+ * 471656: 382 KB → EPUB de 384 KB).
  *
  * Búsqueda: la pantalla de búsqueda de la app consulta TODOS los proveedores a
  * la vez, así que el apartado de la portada ([lastMainPageTag]) solo es una
@@ -255,8 +268,19 @@ class FuckNovelpiaProvider : MainAPI() {
         /** Web hermana para descargar raws */
         const val RAWS_URL = "https://raw-fucknovelpia.com"
 
+        /** CDN de assets de la web hermana (portadas y ZIP de raws) */
+        const val RAWS_ASSETS_URL = "https://assets.raw-fucknovelpia.com"
+
         /** Contraseña ZipCrypto de los ZIP con EPUB raw */
         const val RAW_EPUB_PASSWORD = "taiwanandnorthkorea"
+
+        /**
+         * Hash del libro en la CDN de assets, visible en la URL de la portada de la
+         * ficha: covers/<HASH>/cover.jpg|png ↔ books/raw/<HASH>/raw.zip (mismo HASH).
+         * Sin exigir host: og:image trae URL absoluta de assets.raw-fucknovelpia.com
+         * pero la img de cabecera puede traer src relativo (/covers/<HASH>/...).
+         */
+        val RAWS_COVER_HASH_REGEX = Regex("""covers/([0-9a-f]{16,})/""")
 
         val listingCache = TtlCache<Document>(LISTING_TTL_MS, maxEntries = 20)
         // Fichas de más de 1 MB: tope bajo para que la memoria no crezca sin control
@@ -973,6 +997,65 @@ class FuckNovelpiaProvider : MainAPI() {
     }
 
     /**
+     * Sesión en la web hermana de raws. Desde dic 2026 el sitio exige iniciar sesión
+     * (SSO de NovelFinder vía authentik) para usar download.php: sin cookie de sesión
+     * responde 403 Forbidden (nginx) y la descarga de la ficha falla. La cookie
+     * `fnp_remember_v1` (JWT de larga duración) y `PHPSESSID` valen cada una por sí
+     * sola (verificado 2026-12-17), así que basta con que exista cualquiera.
+     */
+    private fun hasRawSession(): Boolean {
+        val cookie = CookieManager.getInstance().getCookie(RAWS_URL) ?: return false
+        return cookie.contains("PHPSESSID=") || cookie.contains("fnp_remember_v1=")
+    }
+
+    /**
+     * Cookies de la sesión de raws como mapa. El enlace de descarga se baja con el
+     * cliente GENERAL ([DownloadLink.get] usa `MainActivity.app`, sin CloudflareKiller),
+     * así que las cookies del CookieManager NO se adjuntan solas — al contrario que
+     * en las peticiones de páginas del provider — y hay que llevarlas explícitas.
+     */
+    private fun rawsSessionCookies(): Map<String, String> =
+        CookieManager.getInstance().getCookie(RAWS_URL)
+            ?.split(";")
+            ?.mapNotNull { part ->
+                val pair = part.trim()
+                val sep = pair.indexOf('=')
+                if (sep <= 0) null else pair.substring(0, sep) to pair.substring(sep + 1)
+            }
+            ?.toMap()
+            .orEmpty()
+
+    /**
+     * Login en la web hermana de raws: diálogo WebView sobre su página de acceso
+     * (el SSO de NovelFinder puede pedir el paso a auth.novelfinder.net y captchas,
+     * que la persona resuelve ahí). La app no ve usuario ni contraseña; la sesión
+     * queda en las cookies del sistema y [hasRawSession] la detecta.
+     * Mismo patrón que el login de NovelUpdates (novelupdates.com/wp-login.php).
+     */
+    private suspend fun askRawLogin(): Boolean =
+        LoginWebView.login("$RAWS_URL/auth/login/", isDone = { hasRawSession() })
+
+    /**
+     * URL del ZIP del libro en la CDN de assets. El hash del libro es el mismo que
+     * el de la portada de la ficha (medido 2026-12-17): og:image e img de cabecera
+     * apuntan a covers/<HASH>/cover.* y la CDN sirve el ZIP equivalente en
+     * books/raw/<HASH>/raw.zip SIN sesión (application/zip; probado en las novelas
+     * 471656 y 463929). Esta vía no necesita login, así que es el enlace principal;
+     * download.php queda como respaldo con la sesión del CookieManager.
+     */
+    private fun rawsCdnZipUrl(document: Document, ogImage: String?): String? {
+        val sources = sequenceOf(
+            ogImage,
+            document.selectFirst("img.cover__img")?.attr("src")?.trim()?.ifBlank { null },
+        )
+        for (source in sources) {
+            val hash = source?.let { RAWS_COVER_HASH_REGEX.find(it)?.groupValues[1] }
+            if (hash != null) return "$RAWS_ASSETS_URL/books/raw/$hash/raw.zip"
+        }
+        return null
+    }
+
+    /**
      * Ficha de una novela raw. Con el rediseño v2 (dic 2026) el enlace de descarga
      * sigue siendo `download.php?slug=<ID>&token=<hex>` (va dentro de un <noscript>
      * que Jsoup parsea igual) y la ficha ya NO enlaza a la web principal, así que el
@@ -1058,13 +1141,51 @@ class FuckNovelpiaProvider : MainAPI() {
             }
         val authorUrl = author?.let(::authorSearchUrl)
 
-        val epubLink = DownloadLink(
+        // Enlaces del EPUB raw, en el orden en que el downloader los prueba
+        // (los ordena por kbPerSec descendente y pasa al siguiente si uno falla):
+        // 1) CDN de assets SIN sesión: el hash del libro sale de la portada de la
+        //    ficha ([rawsCdnZipUrl]) y sirve el mismo ZIP que reparte download.php.
+        // 2) download.php CON la sesión del CookieManager ([rawsSessionCookies]);
+        //    sin sesión responde 403 Forbidden (nginx) — el fallo clásico de la
+        //    descarga en la ficha desde que el sitio exige login (dic 2026).
+        val epubLinks = mutableListOf<DownloadLink>()
+
+        fun downloadPhpLink(session: Boolean) = DownloadLink(
             url = downloadUrl,
             name = title,
             referer = url,
             kbPerSec = 500,
+            cookies = if (session) rawsSessionCookies() else emptyMap(),
             zipPassword = RAW_EPUB_PASSWORD,
         )
+
+        rawsCdnZipUrl(document, poster)?.let { cdnUrl ->
+            logD("loadRaws → ZIP directo por CDN: $cdnUrl")
+            epubLinks += DownloadLink(
+                url = cdnUrl,
+                name = title,
+                referer = url,
+                kbPerSec = 900,
+                zipPassword = RAW_EPUB_PASSWORD,
+            )
+        }
+        when {
+            hasRawSession() -> epubLinks += downloadPhpLink(session = true)
+            epubLinks.isNotEmpty() -> Unit
+            else -> {
+                // Ni hash de CDN ni sesión: la única vía es download.php, que exige
+                // login. Se pide una vez (diálogo WebView, patrón de NovelUpdates);
+                // la sesión queda en las cookies del sistema para las siguientes. Si
+                // la persona no inicia sesión, queda el enlace sin cookies para que
+                // el error del sitio (403) sea visible en vez de colapsar la ficha.
+                if (askRawLogin()) {
+                    epubLinks += downloadPhpLink(session = true)
+                } else {
+                    epubLinks += downloadPhpLink(session = false)
+                }
+            }
+        }
+        val epubLink = epubLinks.first()
 
         // Enlace a la novela equivalente de la web principal ("Read on Fucknovelpia").
         // El rediseño v2 (dic 2026) lo retiró: el "More on FNP" actual va a la portada
@@ -1102,11 +1223,11 @@ class FuckNovelpiaProvider : MainAPI() {
             }
         }
 
-        logD("loadRaws → EPUB listo para descargar ($downloadUrl)")
+        logD("loadRaws → ${epubLinks.size} enlace(s) de EPUB listos")
         return newEpubResponse(
             name = title,
             url = url,
-            links = listOf(epubLink),
+            links = epubLinks,
         ) {
             this.posterUrl = PosterUrlRepair.repair(poster)
             this.author = author

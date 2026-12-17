@@ -10,11 +10,15 @@ import com.lagradost.quicknovel.network.VerificationWebView
 import com.lagradost.quicknovel.util.AppUtils.parseJson
 import com.lagradost.quicknovel.util.Coroutines.ioSafe
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
 
@@ -52,6 +56,21 @@ import kotlin.random.Random
  * El resto del parseo (selectores `#arrticle`, `window.__DATA__`, paginación del TOC a 25
  * capítulos por página) sigue siendo el del sitio (verificado contra lightnovel-crawler,
  * que sigue usándolos en 2026).
+ *
+ * FILTROS DE LA PESTAÑA (iguales al bloque «ranking-filter» de la web,
+ * https://ranobes.net/ranking/):
+ *  - «Ranking range» (rank-range): Monthly ≤30 d, Season 31-90 d, Quarter 91-180 d,
+ *    Bi-annual 181-365 d, 2 Year 1/2 366-548 d, 2 Year 2/2 548-731 d, 3 Year 1/2 731-913 d,
+ *    3 Year 2/2 913-1095 d y All-time >1095 d.
+ *  - «Order by» (rank-sort): Rating, Comments, Views, Bookmarks y Chapters.
+ *  - «Genre»: los géneros de siempre (`/tags/genre/<género>/`), que en la web conviven con
+ *    el ranking.
+ *
+ * Las URLs siguen el patrón nativo del sitio: `/ranking/{orden}/{rango}/`, donde Views es el
+ * orden por defecto (no lleva segmento) y Season el rango por defecto (`/ranking/` a secas);
+ * la paginación es la estándar del CMS (`/page/N/`, la misma de los géneros). Con la pestaña
+ * sin filtros se ve el ranking mensual por vistas, que es el estado por defecto de la propia
+ * web («Monthly» y «Views» activos).
  */
 object RanobesProvider : MainAPI() {
     override val name = "Ranobes"
@@ -70,7 +89,12 @@ object RanobesProvider : MainAPI() {
         CloudflareKiller.browserSessionHosts.add("ranobes.net")
     }
 
-    override val tags = listOf(
+    /**
+     * Géneros del sitio (navegación `/tags/genre/<valor>/`). Ya no alimenta el desplegable
+     * antiguo de la pestaña ([tags] queda vacío): los géneros, como el ranking, van por los
+     * filtros propios ([pageFilterGroups]), que es la única superficie de filtros del tab.
+     */
+    private val genres = listOf(
         "Action" to "Action",
         "Adult" to "Adult",
         "Adventure" to "Adventure",
@@ -106,6 +130,69 @@ object RanobesProvider : MainAPI() {
         "Wuxia" to "Wuxia",
         "Yaoi" to "Yaoi",
     )
+
+    // ================= Filtros (ranking de la web) =================
+
+    /**
+     * Rangos de días del «rank-range» de la web. `season` y `views` NO llevan segmento en la
+     * URL (`/ranking/`, `/ranking/{orden}/`): son los valores por defecto del sitio, pero se
+     * nombran para que el usuario pueda elegirlos (y el resumen del filtro los muestre).
+     */
+    private val rankingRanges = listOf(
+        SearchFilterOption("Monthly (≤30 Days)", "month"),
+        SearchFilterOption("Season (31-90 Days)", "season"),
+        SearchFilterOption("Quarter (91-180 Days)", "quarter"),
+        SearchFilterOption("Bi-annual (181-365 Days)", "bi_annual"),
+        SearchFilterOption("2 Year 1/2 (366-548 Days)", "two_years"),
+        SearchFilterOption("2 Year 2/2 (548-731 Days)", "two_years_2"),
+        SearchFilterOption("3 Year 1/2 (731-913 Days)", "three_years"),
+        SearchFilterOption("3 Year 2/2 (913-1095 Days)", "three_years_2"),
+        SearchFilterOption("All-time (>1095 Days)", "all_time"),
+    )
+
+    /** Criterios del «rank-sort» de la web (Rating, Comments, Views, Bookmarks, Chapters). */
+    private val rankingSorts = listOf(
+        SearchFilterOption("Rating", "rated"),
+        SearchFilterOption("Comments", "commented"),
+        SearchFilterOption("Views", "views"),
+        SearchFilterOption("Bookmarks", "bookmarks"),
+        SearchFilterOption("Chapters", "chapters"),
+    )
+
+    override val searchFilters: List<SearchFilter> by lazy {
+        listOf(
+            SearchFilter(
+                key = "range",
+                label = "Ranking range",
+                type = SearchFilterType.SINGLE,
+                options = rankingRanges,
+                emptyLabel = "Monthly (por defecto)",
+            ),
+            SearchFilter(
+                key = "sort",
+                label = "Order by",
+                type = SearchFilterType.SINGLE,
+                options = rankingSorts,
+                emptyLabel = "Views (por defecto)",
+            ),
+            SearchFilter(
+                key = "genre",
+                label = "Genre",
+                type = SearchFilterType.MULTI,
+                options = genres.map { SearchFilterOption(it.first, it.second) },
+            ),
+        )
+    }
+
+    /** Un desplegable por apartado, como en la web: rango y orden juntos forman su filtro. */
+    override val pageFilterGroups: List<PageFilterGroup> by lazy {
+        fun filterOf(key: String) = searchFilters.first { it.key == key }
+        listOf(
+            PageFilterGroup("Ranking range", listOf(filterOf("range"))),
+            PageFilterGroup("Order by", listOf(filterOf("sort"))),
+            PageFilterGroup("Genre", listOf(filterOf("genre"))),
+        )
+    }
 
     // Constantes y estado compartidos del proveedor (los «const val» no van en companion
     // dentro de un object standalone; viven directamente aquí).
@@ -146,6 +233,9 @@ object RanobesProvider : MainAPI() {
 
     /** Reintentos ante fallos de red puros (timeout, conexión reiniciada, DNS). */
     private const val NETWORK_ATTEMPTS = 3
+
+    /** Páginas de resultados de la búsqueda DLE que se piden por búsqueda (la 1 + extra). */
+    private const val SEARCH_PAGES = 3
 
     /** Pausa base entre reintentos de red: se duplica en cada intento (más jitter). */
     private const val NETWORK_RETRY_DELAY_MS = 400L
@@ -390,48 +480,164 @@ object RanobesProvider : MainAPI() {
 
     // ================= Portada =================
 
+    /**
+     * Pestaña sin filtros elegidos: el ranking mensual por vistas, el estado por defecto de
+     * la propia web. El parámetro [tag] ya no llega nunca (los géneros van por filtros, [tags]
+     * está vacío), pero se respeta por si algo pide un listado de género directamente.
+     */
     override suspend fun loadMainPage(
         page: Int, mainCategory: String?, orderBy: String?, tag: String?
     ): HeadMainPageResponse {
-        val url = if (page <= 1) "$mainUrl/tags/genre/$tag/"
-        else "$mainUrl/tags/genre/$tag/page/$page/"
+        if (tag != null) return genrePage(tag, page)
+        return rankingPage(sort = null, range = null, page = page)
+    }
 
+    /**
+     * Pestaña con los filtros del ranking ([pageFilterGroups]). Sin género, la URL nativa
+     * `/ranking/{orden}/{rango}/` con su paginación `/page/N/`; con género, el listado de
+     * siempre de ese género (la web no combina género y ranking en una misma lista).
+     */
+    override suspend fun loadMainPage(
+        page: Int,
+        filters: Map<String, List<String>>,
+    ): HeadMainPageResponse {
+        val genre = filters["genre"].orEmpty().firstOrNull { it.isNotBlank() }
+        if (genre != null) return genrePage(genre, page)
+        return rankingPage(
+            sort = filters["sort"]?.firstOrNull { it.isNotBlank() },
+            range = filters["range"]?.firstOrNull { it.isNotBlank() },
+            page = page,
+        )
+    }
+
+    /** Listado por género (navegación clásica, la misma de antes de los filtros). */
+    private suspend fun genrePage(genre: String, page: Int): HeadMainPageResponse {
+        val url = if (page <= 1) "$mainUrl/tags/genre/$genre/"
+        else "$mainUrl/tags/genre/$genre/page/$page/"
         val document = fetchDocument(url, listingCache)
+        return HeadMainPageResponse(url, parseListing(document))
+    }
 
-        val returnValue = document.select("div.short-cont").mapNotNull { h ->
-            val h2 = h.selectFirst("h2.title > a") ?: return@mapNotNull null
-            newSearchResponse(name = h2.text(), url = h2.attr("href") ?: return@mapNotNull null) {
-                posterUrl = fixUrlNull(
-                    h.selectFirst("div.cont.showcont > div > a > figure")?.attr("style")
-                        ?.replace("""background-image: url(""", "")?.replace(");", "")
-                )
+    /** Página de ranking con el orden y el rango elegidos (null = por defecto del sitio). */
+    private suspend fun rankingPage(sort: String?, range: String?, page: Int): HeadMainPageResponse {
+        val url = rankingUrl(sort, range, page)
+        val document = fetchDocument(url, listingCache)
+        return HeadMainPageResponse(url, parseListing(document))
+    }
+
+    /**
+     * URL del ranking con el patrón nativo del sitio: `/ranking/{orden}/{rango}/` + `/page/N/`.
+     * Views es el orden por defecto (sin segmento, como el enlace «Views» de la web, que
+     * apunta a `/ranking/{rango}/`) y Season el rango por defecto (`/ranking/` a secas).
+     */
+    private fun rankingUrl(sort: String?, range: String?, page: Int): String = buildString {
+        append(mainUrl).append("/ranking")
+        if (!sort.isNullOrBlank() && sort != "views") append('/').append(sort)
+        if (!range.isNullOrBlank() && range != "season") append('/').append(range)
+        append('/')
+        if (page > 1) append("page/").append(page).append('/')
+    }
+
+    /**
+     * Tarjetas de cualquier listado del sitio (géneros, ranking): las mismas que ya se
+     * parseaban en la búsqueda, así todos los listados comparten portadas y títulos.
+     * Si la página no trae la cuadrícula estándar (el ranking usa una plantilla propia),
+     * se cae a cualquier ficha «h2.title» de la página para no quedarse sin resultados.
+     */
+    private fun parseListing(document: Document): List<SearchResponse> =
+        document.select("div.short-cont").mapNotNull { h ->
+            parseCard(h)
+        }.ifEmpty {
+            document.select("h2.title > a").mapNotNull { a ->
+                val url = a.attr("href").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                newSearchResponse(name = a.text(), url = url) { }
             }
         }
-        return HeadMainPageResponse(url, returnValue)
+
+    /** Convierte una tarjeta «short-cont» en [SearchResponse] (título, enlace y portada). */
+    private fun parseCard(h: Element): SearchResponse? {
+        val h2 = h.selectFirst("h2.title > a") ?: return null
+        val url = h2.attr("href").takeIf { it.isNotBlank() } ?: return null
+        return newSearchResponse(name = h2.text(), url = url) {
+            posterUrl = fixUrlNull(
+                h.selectFirst("div.cont.showcont > div > a > figure")?.attr("style")
+                    ?.replace("""background-image: url(""", "")?.replace(");", "")
+            )
+        }
     }
 
     // ================= Búsqueda =================
 
-    override suspend fun search(query: String): List<SearchResponse> {
-        val cacheKey = "search:$query"
-        listingCache.get(cacheKey)?.let { return parseSearch(it) }
+    override suspend fun search(query: String): List<SearchResponse> = searchByText(query)
 
-        var document = searchDirect(query)
+    /**
+     * Búsqueda de la pestaña con filtros. Con texto: el buscador DLE (la web no combina
+     * texto con ranking ni género, así que el texto manda y los filtros se ignoran, igual
+     * que hace el buscador del sitio). Sin texto: el mismo listado que la pestaña con esos
+     * filtros (ranking con su rango/orden o el género elegido), primera página.
+     */
+    override suspend fun search(
+        query: String,
+        filters: Map<String, List<String>>
+    ): List<SearchResponse> {
+        val anyFilter = filters.values.any { values -> values.any { it.isNotBlank() } }
+        if (query.isBlank() && anyFilter) return loadMainPage(1, filters).list
+        return searchByText(query)
+    }
+
+    /**
+     * Búsqueda DLE en paralelo: la página 1 (la única que puede recurrir al WebView, lenta)
+     * y las extra directas y sin WebView a la vez; si una extra falla o viene vacía, no
+     * aporta nada. Todo deduplicado por URL conservando el orden del sitio. La caché es por
+     * página ([searchPageDirect]), así una búsqueda repetida devuelve SIEMPRE las mismas
+     * páginas que la primera vez y no solo la primera.
+     */
+    private suspend fun searchByText(query: String): List<SearchResponse> {
+        var document = searchPageDirect(query, 0)
         if (document == null) {
             // Bloqueo del sitio: se gana la sesión en el navegador y se reintenta
             if (!ensureSession(interactive = true)) {
                 throw ErrorLoadingException("No se completó la verificación de Ranobes. Vuelve a intentarlo.")
             }
-            document = searchDirect(query)
+            document = searchPageDirect(query, 0)
         }
         val realDocument = document ?: throw ErrorLoadingException(
             "Ranobes no respondió a la búsqueda. Prueba de nuevo en unos minutos."
         )
-        listingCache.put(cacheKey, realDocument)
-        return parseSearch(realDocument)
+
+        val results = LinkedHashMap<String, SearchResponse>()
+        parseSearch(realDocument).forEach { results.putIfAbsent(it.url, it) }
+
+        // Páginas extra: solo con texto (la búsqueda vacía del sitio no pagina). Directas:
+        // si la sesión está ganada no necesitan navegador y ahorran presupuesto por dirección.
+        if (query.isNotBlank() && SEARCH_PAGES > 1) {
+            coroutineScope {
+                (1 until SEARCH_PAGES).map { page ->
+                    async {
+                        try {
+                            searchPageDirect(query, page)?.let(::parseSearch)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            logError(e)
+                            emptyList()
+                        }
+                    }
+                }.awaitAll()
+            }.forEach { rows -> rows?.forEach { results.putIfAbsent(it.url, it) } }
+        }
+        return results.values.toList()
     }
 
-    private suspend fun searchDirect(query: String): Document? {
+    /**
+     * Una página de resultados del buscador DLE ([page] empieza en 0, `search_start`).
+     * Nunca escala al navegador: un bloqueo devuelve null y lo gestiona [searchByText]
+     * (página 1) o simplemente no aporta resultados (páginas extra).
+     */
+    private suspend fun searchPageDirect(query: String, page: Int): Document? {
+        val pageCacheKey = "search:$query:$page"
+        listingCache.get(pageCacheKey)?.let { return it }
+
         val response = withNetworkRetries("POST search") {
             app.post(
                 "$mainUrl/index.php?do=search/", headers = mapOf(
@@ -440,32 +646,26 @@ object RanobesProvider : MainAPI() {
                 ), data = mapOf(
                     "do" to "search",
                     "subaction" to "search",
-                    "search_start" to "0",
+                    "search_start" to page.toString(),
                     "full_search" to "0",
-                    "result_from" to "1",
+                    "result_from" to (page * 10 + 1).toString(),
                     "story" to query,
                     "dosearch" to "Start search",
                     """dofullsearch\""" to "Advanced"
                 )
             )
         }
+        // Un bloqueo aquí solo lo resuelve el flujo con navegador de [searchByText];
+        // las páginas extra directas devuelven null y no aportan resultados.
         if (response.code !in 200..299) return null
         val document = response.document
-        return document.takeUnless { isBlockedPage(it, response.text) }
+        if (isBlockedPage(document, response.text)) return null
+        listingCache.put(pageCacheKey, document)
+        return document
     }
 
     private fun parseSearch(document: Document): List<SearchResponse> =
-        document.select("div.short-cont").mapNotNull { h ->
-            val h2 = h.selectFirst("h2.title > a")
-            val cUrl = h2?.attr("href") ?: return@mapNotNull null
-            val name = h2.text() ?: return@mapNotNull null
-            newSearchResponse(name = name, url = cUrl) {
-                posterUrl = fixUrlNull(
-                    h.selectFirst("div.cont.showcont > div > a > figure")?.attr("style")
-                        ?.replace("""background-image: url(""", "")?.replace(");", "")
-                )
-            }
-        }
+        document.select("div.short-cont").mapNotNull(::parseCard)
 
     // ================= Ficha de la novela =================
 
@@ -484,15 +684,20 @@ object RanobesProvider : MainAPI() {
                     document.selectFirst("#rate_b > div > div > div > span.bold")?.text()
                         ?.substringBefore("/")
                 )
-
-                peopleVoted = document.selectFirst("div.rate-stat-num > span.small.grey")?.text()!!
-                    .filter { it.isDigit() }.toInt()
             } catch (_: Throwable) {
             }
+            // Los votos de la ficha: sin «!!» (el elemento puede no estar y antes tiraba un
+            // NPE silencioso dentro del try)
+            peopleVoted = document.selectFirst("div.rate-stat-num > span.small.grey")
+                ?.text()?.filter { it.isDigit() }?.toIntOrNull()
             synopsis = document.selectFirst("div.moreless")?.text()
-            views =
-                document.selectFirst("#fs-info > div.r-fullstory-spec > ul:nth-child(2) > li:nth-child(1) > span")
-                    ?.text()?.filter { it.isDigit() }?.toIntOrNull()
+            // Vistas: selector exacto y, si la página reordenó la lista, un respaldo que
+            // busca la fila «View…» por su título en vez de por su posición.
+            views = document.selectFirst("#fs-info > div.r-fullstory-spec > ul:nth-child(2) > li:nth-child(1) > span")
+                ?.text()?.filter { it.isDigit() }?.toIntOrNull()
+                ?: document.select("#fs-info li[title]").firstOrNull {
+                    it.attr("title").contains("iew", ignoreCase = true)
+                }?.selectFirst("span")?.text()?.filter { it.isDigit() }?.toIntOrNull()
             posterUrl = fixUrlNull(document.selectFirst("div.poster > a > img")?.attr("src"))
             val statusHeader =
                 document.selectFirst("li[title=Original status in: Chinese, Japanese, English, etc.] > span")
@@ -544,7 +749,9 @@ object RanobesProvider : MainAPI() {
             val contentElement = body?.selectFirst("div.cont-text")
 
             val isSpoiler =
-                contentElement?.getElementsByClass(".spoiler-cont")?.isNotEmpty() == true
+                // getElementsByClass no lleva punto delante: con ".spoiler-cont" nunca
+                // encontraba nada y los spoilers siempre se marcaban como texto normal
+                contentElement?.select(".spoiler-cont")?.isNotEmpty() == true
 
             val reviewTxt = contentElement?.text() ?: ""
             if (reviewTxt.isBlank()) return@mapNotNull null
