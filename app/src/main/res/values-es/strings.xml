@@ -446,4 +446,6 @@
     <string name="untranslated_search_prev">Coincidencia anterior</string>
     <string name="untranslated_search_next">Coincidencia siguiente</string>
     <string name="untranslated_search_close">Cerrar búsqueda</string>
+    <string name="ranking_filter_scroll_left">Desplazar el rango del ranking a la izquierda</string>
+    <string name="ranking_filter_scroll_right">Desplazar el rango del ranking a la derecha</string>
 </resources>

@@ -542,7 +542,8 @@ object RanobesProvider : MainAPI() {
      * Tarjetas de cualquier listado del sitio (géneros, ranking): las mismas que ya se
      * parseaban en la búsqueda, así todos los listados comparten portadas y títulos.
      * Si la página no trae la cuadrícula estándar (el ranking usa una plantilla propia),
-     * se cae a cualquier ficha «h2.title» de la página para no quedarse sin resultados.
+     * se cae a cualquier ficha «h2.title» de la página — sacando también su póster, que
+     * sin esto las tarjetas del ranking se quedaban con la portada en negro.
      */
     private fun parseListing(document: Document): List<SearchResponse> =
         document.select("div.short-cont").mapNotNull { h ->
@@ -550,7 +551,9 @@ object RanobesProvider : MainAPI() {
         }.ifEmpty {
             document.select("h2.title > a").mapNotNull { a ->
                 val url = a.attr("href").takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                newSearchResponse(name = a.text(), url = url) { }
+                newSearchResponse(name = a.text(), url = url) {
+                    posterUrl = fixUrlNull(cardPoster(a))
+                }
             }
         }
 
@@ -560,10 +563,53 @@ object RanobesProvider : MainAPI() {
         val url = h2.attr("href").takeIf { it.isNotBlank() } ?: return null
         return newSearchResponse(name = h2.text(), url = url) {
             posterUrl = fixUrlNull(
-                h.selectFirst("div.cont.showcont > div > a > figure")?.attr("style")
-                    ?.replace("""background-image: url(""", "")?.replace(");", "")
+                backgroundUrl(
+                    h.selectFirst("div.cont.showcont > div > a > figure")?.attr("style")
+                ) ?: imageSrc(h)
             )
         }
+    }
+
+    /**
+     * Póster de una tarjeta del ranking: su plantilla no usa la cuadrícula «short-cont»,
+     * así que desde el enlace del título se sube por los bloques que la envuelven (con
+     * tope de niveles, para no arrastrar imágenes ajenas al listado) buscando primero un
+     * figure con background-image — el formato de portada de la cuadrícula — y después
+     * cualquier img, directa o de carga diferida.
+     */
+    private fun cardPoster(titleLink: Element): String? {
+        var node: Element? = titleLink
+        for (level in 1..3) {
+            node = node?.parent() ?: return null
+            val container: Element = node ?: return null
+            backgroundUrl(
+                container.selectFirst("figure[style]")?.attr("style")
+                    ?: container.selectFirst("[style*=background]")?.attr("style")
+            )?.let { return it }
+            imageSrc(container)?.let { return it }
+        }
+        return null
+    }
+
+    /** La URL «url(…)» de un atributo style (admite comillas y espacios: como traiga el CMS). */
+    private fun backgroundUrl(style: String?): String? {
+        if (style.isNullOrBlank()) return null
+        return Regex("""url\(\s*['"]?([^'")]+)['"]?\s*\)""", RegexOption.IGNORE_CASE)
+            .find(style)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotBlank() }
+    }
+
+    /** La primera imagen de un bloque: directa o lazy (los marcadores habituales del DLE). */
+    private fun imageSrc(container: Element): String? {
+        for (img in container.select("img")) {
+            for (attr in listOf("data-src", "data-original", "data-lazy-src", "src")) {
+                val value = img.attr(attr).trim()
+                if (value.isBlank()) continue
+                // Placeholder típico del lazy-load del DLE: no es una portada real.
+                if (value.contains("empty.", true) || value.contains("loading.", true)) continue
+                return value
+            }
+        }
+        return null
     }
 
     // ================= Búsqueda =================

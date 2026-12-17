@@ -3,6 +3,7 @@ package com.lagradost.quicknovel.ui.mainpage
 import android.content.res.Configuration
 import android.os.Bundle
 import android.view.View
+import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
 import androidx.appcompat.widget.SearchView
@@ -13,6 +14,7 @@ import androidx.fragment.app.viewModels
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.lagradost.quicknovel.R
+import com.lagradost.quicknovel.SearchFilterType
 import com.lagradost.quicknovel.databinding.FragmentMainpageBinding
 import com.lagradost.quicknovel.mvvm.Resource
 import com.lagradost.quicknovel.mvvm.observe
@@ -22,6 +24,7 @@ import com.lagradost.quicknovel.ui.search.SearchFiltersDialog
 import com.lagradost.quicknovel.ui.setRecycledViewPool
 import com.lagradost.quicknovel.util.SingleSelectionHelper.showDialog
 import com.lagradost.quicknovel.util.UIHelper.fixPaddingStatusbar
+import com.lagradost.quicknovel.widget.RankingFilterView
 
 
 class MainPageFragment : BaseFragment<FragmentMainpageBinding>(
@@ -313,34 +316,128 @@ class MainPageFragment : BaseFragment<FragmentMainpageBinding>(
             }
         }
 
-        // Desplegables propios del proveedor (p. ej. NovelUpdates: los filtros del series-finder).
-        // En el resto de proveedores la lista está vacía y la fila no se ve: no cambia nada.
+        // Filtros propios del proveedor (p. ej. Ranobes: el ranking de la web;
+        // NovelUpdates: los del series-finder). En el resto de proveedores la lista está
+        // vacía y la fila no se ve: no cambia nada.
         val pageFilterGroups = viewModel.api.pageFilterGroups
         if (pageFilterGroups.isNotEmpty()) {
-            // Un único botón "Filtros de <proveedor>": en vez de un desplegable por apartado
-            // (un bloque grande sobre la lista), abre el menú de filtros, donde se elige UN apartado cada vez.
-            val chip = layoutInflater.inflate(
-                R.layout.view_page_filter_spinner,
-                binding.mainpageFilterHolder,
-                false
-            ) as TextView
-            chip.text = getString(R.string.search_filters_for, viewModel.api.name)
-            chip.setOnClickListener { view ->
-                SearchFiltersDialog.showAll(
-                    view.context,
-                    viewModel.mainApi,
-                    viewModel.currentFilters.value.orEmpty()
-                ) { values -> viewModel.setPageFilters(values) }
-            }
-            binding.mainpageFilterHolder.addView(chip)
-            observe(viewModel.currentFilters) { values ->
-                val active = SearchFiltersDialog.activeGroups(pageFilterGroups, values)
-                chip.text = if (active == 0) {
-                    chip.context.getString(R.string.search_filters_for, viewModel.api.name)
-                } else {
-                    chip.context.getString(
-                        R.string.search_filters_for_count, viewModel.api.name, active
+            val mainApi = viewModel.mainApi
+
+            // Ranobes declara los apartados «range» y «sort» de una sola elección: en vez
+            // del botón genérico «Filtros de <proveedor>», la pestaña lleva el bloque
+            // «ranking-filter» de la web (rank-range con flechas + rank-sort) en nativo.
+            val rangeFilter =
+                mainApi.searchFilters.firstOrNull { it.key == "range" && it.type == SearchFilterType.SINGLE }
+            val sortFilter =
+                mainApi.searchFilters.firstOrNull { it.key == "sort" && it.type == SearchFilterType.SINGLE }
+
+            val rankingFilter = if (rangeFilter != null && sortFilter != null) {
+                RankingFilterView(binding.mainpageFilterHolder.context).apply {
+                    binding.mainpageFilterHolder.addView(
+                        this,
+                        ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        )
                     )
+                }
+            } else {
+                null
+            }
+
+            // El género convive con el ranking en el proveedor (la web no los combina en
+            // una misma lista): queda como un desplegable aparte, con su contador.
+            val genreGroup = pageFilterGroups.firstOrNull { group ->
+                group.filters.any { it.key == "genre" }
+            }
+            val genreChip = if (genreGroup != null) {
+                (layoutInflater.inflate(
+                    R.layout.view_page_filter_spinner,
+                    binding.mainpageFilterHolder,
+                    false
+                ) as TextView).apply {
+                    binding.mainpageFilterHolder.addView(this)
+                    setOnClickListener { view ->
+                        SearchFiltersDialog.showGroup(
+                            view.context,
+                            mainApi,
+                            genreGroup,
+                            viewModel.currentFilters.value.orEmpty()
+                        ) { values -> viewModel.setPageFilters(values) }
+                    }
+                }
+            } else {
+                null
+            }
+
+            if (rankingFilter != null && rangeFilter != null && sortFilter != null) {
+                rankingFilter.onRangeSelected = { value ->
+                    viewModel.setPageFilters(
+                        viewModel.currentFilters.value.orEmpty() +
+                                ("range" to listOf(value))
+                    )
+                }
+                rankingFilter.onSortSelected = { value ->
+                    viewModel.setPageFilters(
+                        viewModel.currentFilters.value.orEmpty() +
+                                ("sort" to listOf(value))
+                    )
+                }
+
+                val refreshRanking = { values: Map<String, List<String>> ->
+                    rankingFilter.setData(
+                        ranges = rangeFilter.options.map { option ->
+                            val (title, small) = RankingFilterView.splitLabel(option.label)
+                            RankingFilterView.RankingOption(option.value, title, small)
+                        },
+                        sorts = sortFilter.options.map { option ->
+                            RankingFilterView.RankingOption(option.value, option.label)
+                        },
+                        sortLabel = sortFilter.label,
+                        selectedRange = values["range"]?.firstOrNull(),
+                        selectedSort = values["sort"]?.firstOrNull(),
+                    )
+                }
+                observe(viewModel.currentFilters) { values -> refreshRanking(values.orEmpty()) }
+                refreshRanking(emptyMap())
+            } else if (genreChip == null) {
+                // Proveedor con apartados propios pero sin el ranking (p. ej. NovelUpdates):
+                // el botón único de siempre, «Filtros de <proveedor>», abre el menú de filtros.
+                val chip = layoutInflater.inflate(
+                    R.layout.view_page_filter_spinner,
+                    binding.mainpageFilterHolder,
+                    false
+                ) as TextView
+                chip.text = getString(R.string.search_filters_for, viewModel.api.name)
+                chip.setOnClickListener { view ->
+                    SearchFiltersDialog.showAll(
+                        view.context,
+                        viewModel.mainApi,
+                        viewModel.currentFilters.value.orEmpty()
+                    ) { values -> viewModel.setPageFilters(values) }
+                }
+                binding.mainpageFilterHolder.addView(chip)
+                observe(viewModel.currentFilters) { values ->
+                    val active = SearchFiltersDialog.activeGroups(pageFilterGroups, values)
+                    chip.text = if (active == 0) {
+                        chip.context.getString(R.string.search_filters_for, viewModel.api.name)
+                    } else {
+                        chip.context.getString(
+                            R.string.search_filters_for_count, viewModel.api.name, active
+                        )
+                    }
+                }
+            }
+
+            genreChip?.let { chip ->
+                requireNotNull(genreGroup)
+                observe(viewModel.currentFilters) { values ->
+                    val count = genreGroup.filters.sumOf { values[it.key].orEmpty().size }
+                    chip.text = if (count == 0) {
+                        genreGroup.label
+                    } else {
+                        "${genreGroup.label} ($count)"
+                    }
                 }
             }
         }

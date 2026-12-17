@@ -458,7 +458,7 @@ open class NovelFireAPI : MainAPI() {
 
         for (pageNumber in tocPageNumbers(tocDoc)) {
             val pageUrl = Uri.parse(tocUrl).buildUpon()
-                .setQueryParameter("page", pageNumber.toString())
+                .appendQueryParameter("page", pageNumber.toString())
                 .build().toString()
             try {
                 chapters.addAll(parseTocChapters(app.get(pageUrl).document, base))
