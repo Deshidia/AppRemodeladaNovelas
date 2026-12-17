@@ -98,9 +98,8 @@ abstract class MainAPI {
 
     /**
      * Filtros de búsqueda que ofrece el proveedor (género, orden...), usados por sus propios
-     * desplegables ([pageFilterGroups]) y por [search] (con filtros) como `clave -> valores`.
-     * La pantalla de búsqueda no muestra filtros por proveedor: no están estandarizados entre
-     * ellos, y ahí se piden todos los resultados.
+     * desplegables ([pageFilterGroups]), por el botón de filtros de la pantalla de búsqueda
+     * (p. ej. "Filtros de NovelUpdates") y por [search] (con filtros) como `clave -> valores`.
      */
     open val searchFilters: List<SearchFilter> = emptyList()
 
@@ -199,6 +198,9 @@ data class SearchFilterOption(val label: String, val value: String)
  * @param defaultOperator operador que se usa si el usuario no elige ninguno
  * @param lazyOptions las opciones se piden con [MainAPI.loadSearchFilterOptions]
  * @param emptyLabel texto de "sin elegir" si no debe ser el genérico (p. ej. "And (por defecto)")
+ * @param defaultValue valor que el proveedor aplica cuando el filtro no se ha elegido
+ * (p. ej. Ranobes: «month» en el rango y «views» en el orden); quien pinta los filtros lo
+ * usa para marcar como activo el item que de verdad está viéndose, no el primero de la lista.
  */
 data class SearchFilter(
     val key: String,
@@ -209,6 +211,7 @@ data class SearchFilter(
     val defaultOperator: String = "min",
     val lazyOptions: Boolean = false,
     val emptyLabel: String? = null,
+    val defaultValue: String? = null,
 )
 
 /**

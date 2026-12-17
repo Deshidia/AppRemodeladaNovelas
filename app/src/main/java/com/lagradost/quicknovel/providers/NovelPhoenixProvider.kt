@@ -12,7 +12,8 @@ object NovelPhoenixProvider : NovelFireAPI() {
     override val mirrorSectionUrl = "book"
 
     // phoenix sirve el contenido directamente: se prueba primero su propio
-    // dominio y solo se cae al espejo como respaldo.
+    // dominio y solo se cae al espejo como respaldo. Los dominios caídos se
+    // saltan solos (disyuntor, compartido con NovelFire).
     override fun chapterContentCandidates(url: String): List<String> =
-        listOfNotNull(url, mirrorNovelUrl(url)).distinct()
+        aliveCandidates(listOfNotNull(url, mirrorNovelUrl(url)).distinct())
 } 

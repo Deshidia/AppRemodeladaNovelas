@@ -97,6 +97,17 @@
                                     -->
                     </androidx.appcompat.widget.SearchView>
                 </FrameLayout>
+
+                <ImageView
+                    android:id="@+id/search_filter"
+                    android:layout_width="25dp"
+                    android:layout_height="25dp"
+                    android:layout_gravity="end|center_vertical"
+                    android:layout_margin="10dp"
+                    android:background="?selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/change_providers_descript"
+                    android:src="@drawable/ic_baseline_tune_24"
+                    app:tint="?attr/white" />
             </FrameLayout>
         </LinearLayout>
     </com.google.android.material.appbar.AppBarLayout>

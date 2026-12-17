@@ -1,9 +1,10 @@
 package com.lagradost.quicknovel.widget
 
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.os.Build
+import android.graphics.drawable.RippleDrawable
 import android.util.AttributeSet
 import android.util.TypedValue
 import android.view.Gravity
@@ -19,16 +20,17 @@ import com.lagradost.quicknovel.databinding.ViewRankingFilterBinding
  * El bloque «ranking-filter» de ranobes.net (https://ranobes.net/ranking/), recreado en
  * nativo para la pestaña del proveedor (MainPageFragment):
  *
- *  - «rank-range»: el rango temporal del ranking (Monthly, Season, Quarter, Bi-annual,
- *    2 Year 1/2, 2 Year 2/2, 3 Year 1/2, 3 Year 2/2 y All-time) en una lista desplazable
+ *  - «rank-range»: el rango temporal del ranking (Mensual, Temporada, Trimestre, Semestral,
+ *    2 años 1/2, 2 años 2/2, 3 años 1/2, 3 años 2/2 e Histórico) en una lista desplazable
  *    con las flechas izquierda/derecha de la web; cada item lleva su título y los días
- *    debajo («Monthly» / «≤30 Days»).
- *  - «rank-sort»: la etiqueta «Order by» y los criterios Rating, Comments, Views,
- *    Bookmarks y Chapters (en la web los iconos van ocultos: solo el texto).
+ *    debajo («Mensual» / «≤30 días»).
+ *  - «rank-sort»: la etiqueta «Ordenar por» y los criterios Valoración, Comentarios, Vistas,
+ *    Favoritos y Capítulos (en la web los iconos van ocultos: solo el texto).
  *
- * El estado activo es el que marca la web: sin filtros elegidos, Monthly y Views; al tocar
- * un item se avisa por [onRangeSelected]/[onSortSelected] y quien lo escucha recarga la
- * pestaña (los valores viajan tal cual en el mapa de filtros del proveedor).
+ * El estado activo es el de la web: sin filtros elegidos, Mensual y Vistas (los valores por
+ * defecto que le pasa el proveedor); al tocar un item se avisa por [onRangeSelected]/
+ * [onSortSelected] y quien lo escucha recarga la pestaña. Reconstruir las listas no mueve el
+ * scroll: si el usuario lo había dejado a medias, se queda donde estaba.
  */
 class RankingFilterView @JvmOverloads constructor(
     context: Context,
@@ -68,15 +70,17 @@ class RankingFilterView @JvmOverloads constructor(
         binding.rankingRightArrow.setOnClickListener {
             binding.rankingRangeScroll.smoothScrollBy(scrollStep(), 0)
         }
-        // La posición de la lista marca qué flecha está viva (solo hay listener desde API 23).
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            binding.rankingRangeScroll.setOnScrollChangeListener { _, _, _, _, _ -> updateArrows() }
-        }
+        // La posición de la lista marca qué flecha está viva. OnScrollChangeListener del
+        // HorizontalScrollView es API 23+ y la app baja hasta la 21: el observer del árbol
+        // avisa en cada scroll en todas las versiones.
+        binding.rankingRangeScroll.viewTreeObserver.addOnScrollChangedListener { updateArrows() }
     }
 
     /**
-     * Pinta las dos listas. [selectedRange]/[selectedSort] son el valor del filtro elegido
-     * (null = sin elegir: queda activo el primero, Monthly y Views, como en la web).
+     * Pinta las dos listas. [selectedRange]/[selectedSort] son el valor elegido y
+     * [defaultRange]/[defaultSort] el que el proveedor aplica cuando no hay elección
+     * (null = el primero de la lista); el item activo es el elegido o, si no, el por
+     * defecto — así lo marcado coincide siempre con lo que se está cargando.
      */
     fun setData(
         ranges: List<RankingOption>,
@@ -84,12 +88,18 @@ class RankingFilterView @JvmOverloads constructor(
         sortLabel: String,
         selectedRange: String?,
         selectedSort: String?,
+        defaultRange: String? = null,
+        defaultSort: String? = null,
     ) {
-        currentRange = selectedRange ?: ranges.firstOrNull()?.value
-        currentSort = selectedSort ?: sorts.firstOrNull()?.value
+        currentRange = selectedRange ?: defaultRange ?: ranges.firstOrNull()?.value
+        currentSort = selectedSort ?: defaultSort ?: sorts.firstOrNull()?.value
 
         binding.rankingSortLabel.text = sortLabel
         binding.rankingSortLabel.setTextColor(dimTextColor)
+
+        // El usuario pudo haber desplazado la lista de rangos: reconstruir los items no
+        // debe devolverla al principio (scrollX se restaura cuando la vista ya mide lo mismo).
+        val rangeScrollX = binding.rankingRangeScroll.scrollX
 
         binding.rankingRangeList.removeAllViews()
         for (option in ranges) {
@@ -105,6 +115,10 @@ class RankingFilterView @JvmOverloads constructor(
             )
         }
 
+        if (rangeScrollX > 0) {
+            binding.rankingRangeScroll.post { binding.rankingRangeScroll.scrollX = rangeScrollX }
+        }
+
         // Tras medir la lista (p. ej. 9 rangos caben sin desplazar en pantallas anchas).
         binding.rankingRangeScroll.post { updateArrows() }
     }
@@ -118,6 +132,7 @@ class RankingFilterView @JvmOverloads constructor(
             gravity = Gravity.CENTER
             setPadding(dp(10), dp(4), dp(10), dp(4))
             background = itemBackground(isActive)
+            contentDescription = option.title
 
             val title = TextView(context).apply {
                 text = option.title
@@ -155,6 +170,7 @@ class RankingFilterView @JvmOverloads constructor(
             setTextColor(textColor)
             if (isActive) setTypeface(typeface, Typeface.BOLD)
             maxLines = 1
+            contentDescription = option.title
             setPadding(dp(10), dp(6), dp(10), dp(6))
             background = itemBackground(isActive)
             layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
@@ -166,12 +182,20 @@ class RankingFilterView @JvmOverloads constructor(
             }
         }
 
-    /** Fondo del item: activo = acento del tema; normal = tarjeta oscura sutil. */
-    private fun itemBackground(isActive: Boolean): GradientDrawable =
-        GradientDrawable().apply {
-            cornerRadius = dp(8).toFloat()
-            setColor(if (isActive) accentColor else cardColor)
-        }
+    /**
+     * Fondo del item: activo = acento del tema; normal = tarjeta sutil. Encima, un ripple
+     * tibio del color del texto: sin él un toque que no cambia nada (recarga en curso,
+     * item ya activo) se siente «roto» porque no hay respuesta visual alguna.
+     */
+    private fun itemBackground(isActive: Boolean): RippleDrawable =
+        RippleDrawable(
+            ColorStateList.valueOf(ColorUtils.setAlphaComponent(textColor, 70)),
+            GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(if (isActive) accentColor else cardColor)
+            },
+            null,
+        )
 
     // ================= Flechas del rank-range =================
 
@@ -200,10 +224,12 @@ class RankingFilterView @JvmOverloads constructor(
     }
 
     companion object {
-        private val LABEL_WITH_SMALL = Regex("""^([^()]+?)\s*\((.+)\)\s*$""")
+        /** Título y subtítulo: el paréntesis que cierra la etiqueta. «2 años 1/2 (366-548 días)»
+         *  lleva paréntesis también en el título, así que manda el ÚLTIMO paréntesis. */
+        private val LABEL_WITH_SMALL = Regex("""^(.+)\s*\(([^()]+)\)\s*$""")
 
         /**
-         * Separa «Monthly (≤30 Days)» en título («Monthly») y subtítulo («≤30 Days»);
+         * Separa «Mensual (≤30 días)» en título («Mensual») y subtítulo («≤30 días»);
          * las etiquetas sin paréntesis quedan tal cual con subtítulo null.
          */
         fun splitLabel(label: String): Pair<String, String?> {

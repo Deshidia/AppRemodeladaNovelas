@@ -21,11 +21,12 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * Diálogo de los filtros de un proveedor.
  *
- * La pantalla de búsqueda ya no ofrece filtros por proveedor (no están estandarizados entre
- * ellos): esto solo sirve a los desplegables de la pestaña de inicio ([MainAPI.pageFilterGroups]).
- * Un grupo con varios filtros abre un menú con cada uno y su valor actual más una entrada para
- * restablecerlos; cualquier cambio se aplica al momento por [onApply], y cancelar sin cambiar
- * nada no recarga nada.
+ * [show] es la entrada desde la pantalla de búsqueda (el botón de filtros junto a la lupa):
+ * abre el menú "Filtros de <proveedor>" con todos los [MainAPI.searchFilters] y su valor
+ * actual. Los desplegables de la pestaña de inicio ([MainAPI.pageFilterGroups]) usan [showAll]
+ * y [showGroup]. Un menú con varios filtros abre una lista con cada uno y su valor actual más
+ * entradas para restablecerlos y aplicar; cualquier cambio se aplica por [onApply], y cancelar
+ * sin cambiar nada no recarga nada.
  */
 object SearchFiltersDialog {
     private const val OP_MIN = "min"
@@ -54,6 +55,23 @@ object SearchFiltersDialog {
         showMain(context, api, working) { values ->
             if (values != current) onApply(values)
         }
+    }
+
+    /**
+     * Menú "Filtros de <proveedor>" de la pantalla de búsqueda (el botón de filtros junto a la
+     * lupa): lista todos los [MainAPI.searchFilters] con su valor actual, más "Restablecer
+     * filtros" y "Buscar con estos filtros". Al contrario que en [showAll], aplicar siempre
+     * notifica a [onApply] para relanzar la búsqueda aunque no se haya cambiado nada.
+     */
+    fun show(
+        context: Context,
+        api: MainAPI,
+        current: Map<String, List<String>>,
+        onApply: (Map<String, List<String>>) -> Unit
+    ) {
+        val working = LinkedHashMap<String, List<String>>()
+        working.putAll(current)
+        showMain(context, api, working, onApply)
     }
 
     /** Cuántos apartados ([PageFilterGroup]) tienen algún valor elegido. */

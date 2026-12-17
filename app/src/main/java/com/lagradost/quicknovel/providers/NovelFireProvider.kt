@@ -20,6 +20,9 @@ import com.lagradost.quicknovel.newReview
 import com.lagradost.quicknovel.newSearchResponse
 import com.lagradost.quicknovel.newStreamResponse
 import com.lagradost.quicknovel.setStatus
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import java.util.concurrent.ConcurrentHashMap
@@ -31,7 +34,10 @@ open class NovelFireAPI : MainAPI() {
     override val name = "NovelFire"
     override val mainUrl = "https://novelfire.net"
     override val iconId = R.drawable.icon_novelfire
-    override val rateLimitTime = 800L
+    // 150 ms entre peticiones al descargar (antes 800): novelfire está detrás de
+    // Cloudflare y aguanta sin problema ~6 peticiones/seg. Con 800 ms, descargar
+    // una novela de 500 capítulos son más de 7 minutos solo en esperas.
+    override val rateLimitTime = 150L
     override val usesCloudFlareKiller = true
     override val hasMainPage = true
     override val hasReviews = true
@@ -151,6 +157,129 @@ open class NovelFireAPI : MainAPI() {
         return "$mirror/$mirrorSection/${url.substring(ownPrefix.length)}"
     }
 
+    /**
+     * URL equivalente en el otro dominio (propio <-> espejo), en la dirección
+     * que toque. Permite reintentar la ficha en novelfire.net cuando la URL
+     * guardada viene del espejo (o al revés), cosa que [mirrorNovelUrl] no
+     * cubre porque solo mapea del dominio propio al espejo.
+     */
+    private fun alternateNovelUrl(url: String): String? {
+        val mirrorLink = mirrorNovelUrl(url)
+        if (mirrorLink != null) return mirrorLink
+
+        val mirror = mirrorUrl ?: return null
+        val mirrorSection = mirrorSectionUrl ?: return null
+        if (mirror == mainUrl) return null
+        val mirrorPrefix = "$mirror/$mirrorSection/"
+        if (!url.startsWith(mirrorPrefix)) return null
+        return "$mainUrl/$sectionUrl/${url.substring(mirrorPrefix.length)}"
+    }
+
+    // ------------------------------------------------------------------
+    // Disyuntor por dominio: cuando novelfire.net (o el espejo) está caído,
+    // cada petición falla tras el timeout completo (hasta 30 s) y eso se
+    // pagaba en CADA portada, búsqueda, ficha y capítulo. Aquí se recuerda
+    // qué dominio acaba de fallar: tras [DOMAIN_FAILURE_LIMIT] fallos
+    // seguidos se deja de intentar durante [DOMAIN_COOLDOWN_MS] y se va
+    // directo al otro. Cualquier acierto restablece el dominio al instante.
+    // ------------------------------------------------------------------
+
+    private fun domainAvailable(base: String): Boolean {
+        val until = domainCooldown[base] ?: return true
+        if (until <= System.currentTimeMillis()) {
+            domainCooldown.remove(base)
+            return true
+        }
+        return false
+    }
+
+    /** Un acierto (HTTP 2xx sin página de desafío) restablece el dominio. */
+    private fun markDomainOk(base: String) {
+        domainFailures.remove(base)
+        domainCooldown.remove(base)
+    }
+
+    /** Un fallo (excepción, HTTP de error o desafío de Cloudflare) suma al contador. */
+    private fun markDomainFailed(base: String) {
+        if (base.isBlank()) return
+        val fails = (domainFailures[base] ?: 0) + 1
+        if (fails >= DOMAIN_FAILURE_LIMIT) {
+            domainCooldown[base] = System.currentTimeMillis() + DOMAIN_COOLDOWN_MS
+            domainFailures.remove(base)
+        } else {
+            domainFailures[base] = fails
+        }
+    }
+
+    /**
+     * De una lista de URLs candidatas quita las de dominios desconectados por
+     * el disyuntor, para no pagar el timeout de un dominio caído en cada
+     * capítulo. Si todas quedan desconectadas se devuelven igualmente: mejor
+     * intentarlo que no cargar nada.
+     */
+    fun aliveCandidates(candidates: List<String>): List<String> {
+        val alive = candidates.filter { domainAvailable(baseUrlOf(it)) }
+        return alive.ifEmpty { candidates }
+    }
+
+    /**
+     * Descarga una página probando primero su propio dominio y luego el
+     * alternativo (espejo), saltándose los dominios desconectados por el
+     * disyuntor. Devuelve el documento y la URL que lo sirvió de verdad: el
+     * resto del provider la usa para resolver rutas relativas contra el
+     * dominio correcto (propio o espejo).
+     */
+    private suspend fun fetchDocWithFallback(
+        mainLink: String,
+        alternateLink: String?,
+        validate: (Document) -> Boolean
+    ): Pair<Document, String>? {
+        val candidates = mutableListOf<String>()
+        if (domainAvailable(baseUrlOf(mainLink))) candidates.add(mainLink)
+        if (alternateLink != null && alternateLink != mainLink &&
+            domainAvailable(baseUrlOf(alternateLink))
+        ) {
+            candidates.add(alternateLink)
+        }
+        // Ambos desconectados: se reintenta el original para no quedarse sin nada
+        if (candidates.isEmpty()) candidates.add(mainLink)
+
+        for (candidate in candidates) {
+            val base = baseUrlOf(candidate)
+            try {
+                val response = app.get(candidate)
+                val doc = response.document
+                when {
+                    looksLikeChallenge(doc) -> markDomainFailed(base)
+                    response.code in 200..299 -> {
+                        markDomainOk(base)
+                        if (validate(doc)) return doc to candidate
+                    }
+                    else -> markDomainFailed(base)
+                }
+            } catch (t: Throwable) {
+                logError(t)
+                markDomainFailed(base)
+            }
+        }
+        return null
+    }
+
+    /**
+     * Resuelve una URL contra el dominio que sirvio de verdad la pagina (propio o
+     * espejo): la plantilla devuelve hrefs absolutos, pero si vinieran relativos
+     * no se les pegaria el dominio equivocado.
+     */
+    private fun absoluteAgainst(url: String?, base: String): String? {
+        if (url.isNullOrBlank()) return null
+        return when {
+            url.startsWith("http") -> url
+            url.startsWith("//") -> "https:$url"
+            url.startsWith("/") -> "$base$url"
+            else -> "$base/$url"
+        }
+    }
+
     // ------------------------------------------------------------------
     // Portada
     // ------------------------------------------------------------------
@@ -162,11 +291,27 @@ open class NovelFireAPI : MainAPI() {
         tag: String?
     ): HeadMainPageResponse {
         val url = "$mainUrl/genre-${tag}/${orderBy}/${mainCategory}/all-novel?page=$page"
-        val document = app.get(url).document
 
-        val returnValue = document.select("li.novel-item").mapNotNull { select ->
+        // novelfire.net sufre caidas totales (Cloudflare 522): la portada se
+        // reintenta en el espejo con el mismo formato de URL (novelphoenix.com
+        // es la misma plataforma). El disyuntor salta directamente al espejo
+        // mientras el propio siga caído, sin pagar su timeout cada vez.
+        val mirror = mirrorUrl
+        val fetched = fetchDocWithFallback(
+            mainLink = url,
+            alternateLink = if (mirror != null && mirror != mainUrl) {
+                url.replaceFirst(mainUrl, mirror)
+            } else null,
+            validate = { it.select("li.novel-item").isNotEmpty() }
+        ) ?: throw ErrorLoadingException("The page could not be loaded")
+
+        val doc = fetched.first
+        val effectiveUrl = fetched.second
+        val base = baseUrlOf(effectiveUrl)
+
+        val returnValue = doc.select("li.novel-item").mapNotNull { select ->
             val node = select.selectFirst("a[title]") ?: return@mapNotNull null
-            val href = node.attr("href")
+            val href = absoluteAgainst(node.attr("href"), base) ?: return@mapNotNull null
             val title =
                 node.attr("title").takeIf { !it.isEmpty() } ?: node.selectFirst("h4.novel-title")
                     ?.text() ?: return@mapNotNull null
@@ -175,14 +320,15 @@ open class NovelFireAPI : MainAPI() {
                 name = title,
                 url = href
             ) {
-                posterUrl = fixUrlNull(
+                posterUrl = absoluteAgainst(
                     select.selectFirst("img")?.attr("data-src")
-                        ?: select.selectFirst("img")?.attr("src")
+                        ?: select.selectFirst("img")?.attr("src"),
+                    base
                 )
             }
 
         }
-        return HeadMainPageResponse(url, returnValue)
+        return HeadMainPageResponse(effectiveUrl, returnValue)
     }
 
     // ------------------------------------------------------------------
@@ -190,35 +336,21 @@ open class NovelFireAPI : MainAPI() {
     // ------------------------------------------------------------------
 
     override suspend fun load(url: String): LoadResponse {
-        // novelfire.net lleva sufriendo caídas temporales: si la ficha no se
-        // puede descargar (o no trae la información de la novela), se reintenta
-        // contra el espejo (novelphoenix.com, misma plataforma y biblioteca).
-        var doc: Document? = null
-        try {
-            doc = app.get(url).document
-        } catch (t: Throwable) {
-            logError(t)
-        }
+        // novelfire.net lleva sufriendo caídas temporales: la ficha se reintenta
+        // contra el espejo (novelphoenix.com, misma plataforma y biblioteca) y,
+        // si la URL guardada viene del espejo, también al revés. El disyuntor
+        // evita pagar el timeout del dominio caído en cada apertura.
+        val fetched = fetchDocWithFallback(
+            mainLink = url,
+            alternateLink = alternateNovelUrl(url),
+            validate = { it.selectFirst("div.novel-info h1.novel-title") != null }
+        ) ?: throw ErrorLoadingException("The page could not be loaded")
 
-        var usedMirror = false
-        var effectiveUrl = url
-        if (doc == null || doc.selectFirst("div.novel-info h1.novel-title") == null) {
-            val mirror = mirrorNovelUrl(url)
-            if (mirror != null && mirror != url) {
-                try {
-                    val mirrorDoc = app.get(mirror).document
-                    if (mirrorDoc.selectFirst("div.novel-info h1.novel-title") != null) {
-                        doc = mirrorDoc
-                        usedMirror = true
-                        effectiveUrl = mirror
-                    }
-                } catch (t: Throwable) {
-                    logError(t)
-                }
-            }
-        }
-
-        val document = doc ?: throw ErrorLoadingException("The page could not be loaded")
+        val document = fetched.first
+        val effectiveUrl = fetched.second
+        // Espejo tambien cuando la URL viene de la portada/busqueda del espejo:
+        // reseñas y sugerencias solo se piden en el dominio propio.
+        val usedMirror = baseUrlOf(effectiveUrl) != mainUrl
         val infoDiv = document.select("div.novel-info")
 
         val title = infoDiv.selectFirst("h1.novel-title")?.text()
@@ -284,8 +416,9 @@ open class NovelFireAPI : MainAPI() {
     // 20 sin el endpoint AJAX y luego volvió al "Table of Contents" completo
     // (dteviot/WebToEpub#2364). La cadena de estrategias cubre todos los estados:
     //   1. AJAX DataTables con los parámetros actuales (el camino que funciona hoy).
-    //   2. URL del AJAX leída del <script> de la página de capítulos (si la web
-    //      cambia el endpoint o sus parámetros, esto sigue funcionando).
+    //   2. URL del AJAX leída de un <script>: primero el de la propia ficha (no
+    //      cuesta ninguna petición extra) y luego el de la página de capítulos.
+    //      Si la web cambia el endpoint o sus parámetros, esto sigue funcionando.
     //   3. Índice HTML paginado (/chapters): numeración normal (novelfire) o el
     //      desplegable "Chapter range" (novelphoenix, dteviot/WebToEpub#3080).
     // ------------------------------------------------------------------
@@ -307,8 +440,21 @@ open class NovelFireAPI : MainAPI() {
             }
         }
 
-        // 2/3) Página de capítulos: sirve para localizar el AJAX del <script> y
-        // como índice paginado si el AJAX ha desaparecido.
+        // 2) URL del AJAX leída del <script> de la propia ficha: el documento
+        // ya está descargado, así que no cuesta ninguna petición extra y puede
+        // ahorrar la descarga de /chapters cuando el AJAX con post_id falló.
+        try {
+            val ajaxUrl = document?.let { ajaxUrlFromScript(it, base) }
+            if (ajaxUrl != null) {
+                val chapters = chaptersFromAjaxUrl(base, url, ajaxUrl)
+                if (chapters.isNotEmpty()) return chapters
+            }
+        } catch (t: Throwable) {
+            logError(t)
+        }
+
+        // 2b/3) Página de capítulos: descubre el AJAX si la ficha no lo traía y
+        // sirve como índice paginado si el AJAX ha desaparecido.
         val chaptersDoc: Document? = try {
             app.get("${url.trimEnd('/')}/chapters").document
         } catch (t: Throwable) {
@@ -317,10 +463,9 @@ open class NovelFireAPI : MainAPI() {
         }
 
         if (chaptersDoc != null) {
-            // 2) URL del AJAX extraída del <script> de la página
+            // 2b) URL del AJAX extraída del <script> de esa página
             try {
                 val ajaxUrl = ajaxUrlFromScript(chaptersDoc, base)
-                    ?: document?.let { ajaxUrlFromScript(it, base) }
                 if (ajaxUrl != null) {
                     val chapters = chaptersFromAjaxUrl(base, url, ajaxUrl)
                     if (chapters.isNotEmpty()) return chapters
@@ -453,17 +598,32 @@ open class NovelFireAPI : MainAPI() {
         tocDoc: Document
     ): List<ChapterData> {
         val base = baseUrlOf(bookUrl)
-        val chapters = parseTocChapters(tocDoc, base).toMutableList()
         val tocUrl = "${bookUrl.trimEnd('/')}/chapters"
+        val pageNumbers = tocPageNumbers(tocDoc)
 
-        for (pageNumber in tocPageNumbers(tocDoc)) {
-            val pageUrl = Uri.parse(tocUrl).buildUpon()
-                .appendQueryParameter("page", pageNumber.toString())
-                .build().toString()
-            try {
-                chapters.addAll(parseTocChapters(app.get(pageUrl).document, base))
-            } catch (t: Throwable) {
-                logError(t)
+        // La página 1 ya está en tocDoc: se parsea sin volver a pedirla. Las
+        // páginas 2..N se piden en paralelo en lotes de [TOC_PARALLEL_REQUESTS]:
+        // en serie, una novela larga con el índice paginado son decenas de
+        // peticiones encadenadas y varios minutos de espera.
+        val chapters = mutableListOf<ChapterData>()
+        chapters.addAll(parseTocChapters(tocDoc, base))
+        pageNumbers.chunked(TOC_PARALLEL_REQUESTS).forEach { batch ->
+            coroutineScope {
+                batch.map { pageNumber ->
+                    async {
+                        try {
+                            val pageUrl = Uri.parse(tocUrl).buildUpon()
+                                .appendQueryParameter("page", pageNumber.toString())
+                                .build().toString()
+                            parseTocChapters(app.get(pageUrl).document, base)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (t: Throwable) {
+                            logError(t)
+                            emptyList()
+                        }
+                    }
+                }.forEach { deferred -> chapters.addAll(deferred.await()) }
             }
         }
         return chapters.distinctBy { it.url }
@@ -549,22 +709,33 @@ open class NovelFireAPI : MainAPI() {
     /**
      * URLs donde probar el contenido de un capítulo, por orden de preferencia.
      * Por defecto: primero el espejo (novelfire.net bloquea el contenido con más
-     * ganas) y luego el propio dominio como respaldo.
+     * ganas) y luego el propio dominio como respaldo; NovelPhoenix invierte el
+     * orden. Los dominios caídos se saltan solos (disyuntor).
      */
     open fun chapterContentCandidates(url: String): List<String> =
-        listOfNotNull(mirrorNovelUrl(url), url).distinct()
+        aliveCandidates(listOfNotNull(mirrorNovelUrl(url), url).distinct())
 
     override suspend fun loadHtml(url: String): String? {
         var sawCloudflare = false
 
         for (candidate in chapterContentCandidates(url)) {
+            val base = baseUrlOf(candidate)
             try {
-                val document = app.get(candidate).document
+                val response = app.get(candidate)
+                if (response.code in 200..299) markDomainOk(base) else markDomainFailed(base)
+                val document = response.document
                 val content = extractChapterHtml(document)
                 if (content != null) return content
-                if (looksLikeChallenge(document)) sawCloudflare = true
+                if (looksLikeChallenge(document)) {
+                    // Un desafío de Cloudflare cuenta como fallo del dominio:
+                    // así el resto del libro va directo al otro en lugar de
+                    // pagar la espera en cada capítulo.
+                    markDomainFailed(base)
+                    sawCloudflare = true
+                }
             } catch (t: Throwable) {
                 logError(t)
+                markDomainFailed(base)
             }
         }
 
@@ -590,23 +761,23 @@ open class NovelFireAPI : MainAPI() {
                 document.selectFirst("div#content")
                     ?: document.selectFirst("div.chapter-content")
                 )?.apply {
-                    selectFirst("p")?.let { p ->
-                        if (normalize(p.text()) == normalize(title)) title = ""
-                    }
-                    select("img[src*=disable-blocker.jpg]").forEach { it.remove() }
-                    // Marcas de agua de la plataforma (reglas de WebToEpub para esta
-                    // misma familia de webs): párrafos con clase, <strong> anidado y
-                    // bloques <dl> de publicidad.
-                    select("p[class]").forEach { p ->
-                        if (p.className().isNotBlank()) p.remove()
-                    }
-                    select("strong").filter { e ->
-                        e.parent()?.tagName() == "strong"
-                    }.forEach { e -> e.parent()?.remove() }
-                    select("div > dl > dt").forEach { dt ->
-                        dt.parent()?.parent()?.remove()
-                    }
-                } ?: return null
+                selectFirst("p")?.let { p ->
+                    if (normalize(p.text()) == normalize(title)) title = ""
+                }
+                select("img[src*=disable-blocker.jpg]").forEach { it.remove() }
+                // Marcas de agua de la plataforma (reglas de WebToEpub para esta
+                // misma familia de webs): párrafos con clase, <strong> anidado y
+                // bloques <dl> de publicidad.
+                select("p[class]").forEach { p ->
+                    if (p.className().isNotBlank()) p.remove()
+                }
+                select("strong").filter { e ->
+                    e.parent()?.tagName() == "strong"
+                }.forEach { e -> e.parent()?.remove() }
+                select("div > dl > dt").forEach { dt ->
+                    dt.parent()?.parent()?.remove()
+                }
+            } ?: return null
 
         return if (title.isEmpty())
             contentElement.html()
@@ -622,6 +793,28 @@ open class NovelFireAPI : MainAPI() {
         /** Dirty, but otherwise we have to update the mainapi too much */
         private val reviewCursor: ConcurrentHashMap<Pair<String, Int>, String> = ConcurrentHashMap()
 
+        // ================= Disyuntor por dominio =================
+        // Estado compartido por NovelFire y NovelPhoenix (son espejos entre
+        // sí) para recordar qué dominio está caído.
+
+        /** Fallos consecutivos por dominio ("https://novelfire.net"). */
+        private val domainFailures = ConcurrentHashMap<String, Int>()
+
+        /** Dominios desconectados y hasta cuándo no se reintenta (ms Unix). */
+        private val domainCooldown = ConcurrentHashMap<String, Long>()
+
+        /** Fallos seguidos antes de desconectar un dominio. */
+        private const val DOMAIN_FAILURE_LIMIT = 2
+
+        /** Tiempo que un dominio caído se deja de intentar: 5 minutos. */
+        private const val DOMAIN_COOLDOWN_MS = 5 * 60 * 1000L
+
+        /**
+         * Páginas del índice de capítulos que se piden a la vez (lotes). 4 es
+         * un equilibrio razonable entre velocidad y no bombardear la web.
+         */
+        private const val TOC_PARALLEL_REQUESTS = 4
+
         /**
          * Parámetros DataTables que WebToEup concatena a la URL del AJAX extraída
          * de la página: pide TODOS los capítulos (length=-1) ordenados por n_sort.
@@ -635,6 +828,10 @@ open class NovelFireAPI : MainAPI() {
 
     override suspend fun loadReviews(url: String, page: Int, data: String?): List<UserReview> {
         val id = data ?: return emptyList()
+        // Las reseñas solo existen en el dominio propio: si el disyuntor lo
+        // tiene desconectado (acaba de fallar) no se espera su timeout, se
+        // responde sin reseñas y listo.
+        if (!domainAvailable(mainUrl)) return emptyList()
         val cursor = if (page == 1) {
             ""
         } else {
@@ -679,19 +876,39 @@ open class NovelFireAPI : MainAPI() {
 
     override suspend fun search(query: String): List<SearchResponse> {
         val url = "$mainUrl/search/?keyword=${Uri.encode(query.trim()).replace("%20", "+")}&page=1"
-        val document = app.get(url).document
 
-        return document.select("ul.novel-list.horizontal.col2.chapters li.novel-item")
-            .mapNotNull { element ->
-                val a = element.selectFirst("a") ?: return@mapNotNull null
-                val title = a.attr("title").takeIf { it.isNotBlank() }?.trim()
-                    ?: a.selectFirst("h4")?.text() ?: ""
-                val novelUrl = a.attr("href")
-                val coverUrl = fixUrlNull(a.selectFirst("img")?.attr("src"))
-                newSearchResponse(title, novelUrl) {
-                    posterUrl = coverUrl
-                }
+        // Igual que la portada: si novelfire.net esta caido, la busqueda se
+        // reintenta contra el espejo (misma plataforma, mismo formato). El
+        // disyuntor salta directamente al espejo mientras el propio siga caído.
+        val mirror = mirrorUrl
+        val fetched = fetchDocWithFallback(
+            mainLink = url,
+            alternateLink = if (mirror != null && mirror != mainUrl) {
+                url.replaceFirst(mainUrl, mirror)
+            } else null,
+            validate = { it.select("li.novel-item").isNotEmpty() }
+        ) ?: throw ErrorLoadingException("The page could not be loaded")
+
+        val doc = fetched.first
+        val effectiveUrl = fetched.second
+        val base = baseUrlOf(effectiveUrl)
+
+        // Selector estricto de novelfire; el espejo podria variar alguna clase,
+        // asi que si no aparece nada se cae al selector generico.
+        var items = doc.select("ul.novel-list.horizontal.col2.chapters li.novel-item")
+        if (items.isEmpty() && base != mainUrl) {
+            items = doc.select("li.novel-item")
+        }
+
+        return items.mapNotNull { element ->
+            val a = element.selectFirst("a") ?: return@mapNotNull null
+            val title = a.attr("title").takeIf { it.isNotBlank() }?.trim()
+                ?: a.selectFirst("h4")?.text() ?: ""
+            val novelUrl = absoluteAgainst(a.attr("href"), base) ?: return@mapNotNull null
+            newSearchResponse(title, novelUrl) {
+                posterUrl = absoluteAgainst(a.selectFirst("img")?.attr("src"), base)
             }
+        }
     }
 
     // ------------------------------------------------------------------

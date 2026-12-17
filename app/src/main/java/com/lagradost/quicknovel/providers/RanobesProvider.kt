@@ -58,19 +58,20 @@ import kotlin.random.Random
  * que sigue usándolos en 2026).
  *
  * FILTROS DE LA PESTAÑA (iguales al bloque «ranking-filter» de la web,
- * https://ranobes.net/ranking/):
- *  - «Ranking range» (rank-range): Monthly ≤30 d, Season 31-90 d, Quarter 91-180 d,
- *    Bi-annual 181-365 d, 2 Year 1/2 366-548 d, 2 Year 2/2 548-731 d, 3 Year 1/2 731-913 d,
- *    3 Year 2/2 913-1095 d y All-time >1095 d.
- *  - «Order by» (rank-sort): Rating, Comments, Views, Bookmarks y Chapters.
- *  - «Genre»: los géneros de siempre (`/tags/genre/<género>/`), que en la web conviven con
- *    el ranking.
+ * https://ranobes.net/ranking/, con las etiquetas en español):
+ *  - «Rango del ranking» (rank-range): Mensual ≤30 d, Temporada 31-90 d, Trimestre 91-180 d,
+ *    Semestral 181-365 d, 2 años 1/2 366-548 d, 2 años 2/2 549-731 d, 3 años 1/2 732-913 d,
+ *    3 años 2/2 914-1095 d y Histórico >1095 d.
+ *  - «Ordenar por» (rank-sort): Valoración, Comentarios, Vistas, Favoritos y Capítulos.
+ *  - «Género»: los géneros de siempre (`/tags/genre/<género>/`, con el nombre en español y
+ *    el valor original del sitio), que en la web conviven con el ranking.
  *
- * Las URLs siguen el patrón nativo del sitio: `/ranking/{orden}/{rango}/`, donde Views es el
- * orden por defecto (no lleva segmento) y Season el rango por defecto (`/ranking/` a secas);
- * la paginación es la estándar del CMS (`/page/N/`, la misma de los géneros). Con la pestaña
- * sin filtros se ve el ranking mensual por vistas, que es el estado por defecto de la propia
- * web («Monthly» y «Views» activos).
+ * Las URLs siguen el patrón nativo del sitio: `/ranking/{orden}/{rango}/`, donde Vistas es el
+ * orden por defecto (no lleva segmento) y Mensual el rango del estado inicial de la web
+ * (`/ranking/month/`); la excepción es Temporada, cuyo enlace propio es la URL corta
+ * `/ranking/` a secas. La paginación es la estándar del CMS (`/page/N/`, la misma de los
+ * géneros). Con la pestaña sin filtros se ve el ranking mensual por vistas y el filtro se
+ * pinta con «Mensual» y «Vistas» activos, exactamente el estado por defecto de la propia web.
  */
 object RanobesProvider : MainAPI() {
     override val name = "Ranobes"
@@ -95,36 +96,36 @@ object RanobesProvider : MainAPI() {
      * filtros propios ([pageFilterGroups]), que es la única superficie de filtros del tab.
      */
     private val genres = listOf(
-        "Action" to "Action",
-        "Adult" to "Adult",
-        "Adventure" to "Adventure",
-        "Comedy" to "Comedy",
+        "Acción" to "Action",
+        "Adulto" to "Adult",
+        "Aventura" to "Adventure",
+        "Comedia" to "Comedy",
         "Drama" to "Drama",
         "Ecchi" to "Ecchi",
-        "Fantasy" to "Fantasy",
-        "Game" to "Game",
-        "Gender Bender" to "Gender%20Bender",
+        "Fantasía" to "Fantasy",
+        "Juegos" to "Game",
+        "Cambio de género" to "Gender%20Bender",
         "Harem" to "Harem",
         "Josei" to "Josei",
-        "Historical" to "Historical",
-        "Horror" to "Horror",
-        "Martial Arts" to "Martial%20Arts",
-        "Mature" to "Mature",
+        "Histórico" to "Historical",
+        "Terror" to "Horror",
+        "Artes marciales" to "Martial%20Arts",
+        "Maduro" to "Mature",
         "Mecha" to "Mecha",
-        "Mystery" to "Mystery",
-        "Psychological" to "Psychological",
+        "Misterio" to "Mystery",
+        "Psicológico" to "Psychological",
         "Romance" to "Romance",
-        "School Life" to "School%20Life",
-        "Sci-fi" to "Sci-fi",
+        "Vida escolar" to "School%20Life",
+        "Ciencia ficción" to "Sci-fi",
         "Seinen" to "Seinen",
-        "Shoujo" to "Shoujo",
-        "Shounen" to "Shounen",
-        "Slice of Life" to "Slice%20of%20Life",
-        "Shounen Ai" to "Shounen%20Ai",
-        "Sports" to "Sports",
-        "Supernatural" to "Supernatural",
-        "Smut" to "Smut",
-        "Tragedy" to "Tragedy",
+        "Shōjo" to "Shoujo",
+        "Shōnen" to "Shounen",
+        "Vida cotidiana" to "Slice%20of%20Life",
+        "Shōnen Ai" to "Shounen%20Ai",
+        "Deportes" to "Sports",
+        "Sobrenatural" to "Supernatural",
+        "Erótico" to "Smut",
+        "Tragedia" to "Tragedy",
         "Xianxia" to "Xianxia",
         "Xuanhuan" to "Xuanhuan",
         "Wuxia" to "Wuxia",
@@ -135,49 +136,56 @@ object RanobesProvider : MainAPI() {
 
     /**
      * Rangos de días del «rank-range» de la web. `season` y `views` NO llevan segmento en la
-     * URL (`/ranking/`, `/ranking/{orden}/`): son los valores por defecto del sitio, pero se
-     * nombran para que el usuario pueda elegirlos (y el resumen del filtro los muestre).
+     * URL (`/ranking/`, `/ranking/{orden}/`): los enlaces propios de esas dos opciones de la
+     * web apuntan a la URL corta; se nombran igualmente para que el usuario pueda elegirlos
+     * (y el resumen del filtro los muestre).
      */
     private val rankingRanges = listOf(
-        SearchFilterOption("Monthly (≤30 Days)", "month"),
-        SearchFilterOption("Season (31-90 Days)", "season"),
-        SearchFilterOption("Quarter (91-180 Days)", "quarter"),
-        SearchFilterOption("Bi-annual (181-365 Days)", "bi_annual"),
-        SearchFilterOption("2 Year 1/2 (366-548 Days)", "two_years"),
-        SearchFilterOption("2 Year 2/2 (548-731 Days)", "two_years_2"),
-        SearchFilterOption("3 Year 1/2 (731-913 Days)", "three_years"),
-        SearchFilterOption("3 Year 2/2 (913-1095 Days)", "three_years_2"),
-        SearchFilterOption("All-time (>1095 Days)", "all_time"),
+        SearchFilterOption("Mensual (≤30 días)", "month"),
+        SearchFilterOption("Temporada (31-90 días)", "season"),
+        SearchFilterOption("Trimestre (91-180 días)", "quarter"),
+        SearchFilterOption("Semestral (181-365 días)", "bi_annual"),
+        SearchFilterOption("2 años 1/2 (366-548 días)", "two_years"),
+        SearchFilterOption("2 años 2/2 (549-731 días)", "two_years_2"),
+        SearchFilterOption("3 años 1/2 (732-913 días)", "three_years"),
+        SearchFilterOption("3 años 2/2 (914-1095 días)", "three_years_2"),
+        SearchFilterOption("Histórico (>1095 días)", "all_time"),
     )
 
-    /** Criterios del «rank-sort» de la web (Rating, Comments, Views, Bookmarks, Chapters). */
+    /** Criterios del «rank-sort» de la web (Valoración, Comentarios, Vistas, Favoritos, Capítulos). */
     private val rankingSorts = listOf(
-        SearchFilterOption("Rating", "rated"),
-        SearchFilterOption("Comments", "commented"),
-        SearchFilterOption("Views", "views"),
-        SearchFilterOption("Bookmarks", "bookmarks"),
-        SearchFilterOption("Chapters", "chapters"),
+        SearchFilterOption("Valoración", "rated"),
+        SearchFilterOption("Comentarios", "commented"),
+        SearchFilterOption("Vistas", "views"),
+        SearchFilterOption("Favoritos", "bookmarks"),
+        SearchFilterOption("Capítulos", "chapters"),
     )
+
+    /** Rango y orden que la web muestra al entrar sin elegir nada (Monthly y Views). */
+    private const val DEFAULT_RANGE = "month"
+    private const val DEFAULT_SORT = "views"
 
     override val searchFilters: List<SearchFilter> by lazy {
         listOf(
             SearchFilter(
                 key = "range",
-                label = "Ranking range",
+                label = "Rango del ranking",
                 type = SearchFilterType.SINGLE,
                 options = rankingRanges,
-                emptyLabel = "Monthly (por defecto)",
+                emptyLabel = "Mensual (por defecto)",
+                defaultValue = DEFAULT_RANGE,
             ),
             SearchFilter(
                 key = "sort",
-                label = "Order by",
+                label = "Ordenar por",
                 type = SearchFilterType.SINGLE,
                 options = rankingSorts,
-                emptyLabel = "Views (por defecto)",
+                emptyLabel = "Vistas (por defecto)",
+                defaultValue = DEFAULT_SORT,
             ),
             SearchFilter(
                 key = "genre",
-                label = "Genre",
+                label = "Género",
                 type = SearchFilterType.MULTI,
                 options = genres.map { SearchFilterOption(it.first, it.second) },
             ),
@@ -188,9 +196,9 @@ object RanobesProvider : MainAPI() {
     override val pageFilterGroups: List<PageFilterGroup> by lazy {
         fun filterOf(key: String) = searchFilters.first { it.key == key }
         listOf(
-            PageFilterGroup("Ranking range", listOf(filterOf("range"))),
-            PageFilterGroup("Order by", listOf(filterOf("sort"))),
-            PageFilterGroup("Genre", listOf(filterOf("genre"))),
+            PageFilterGroup("Rango del ranking", listOf(filterOf("range"))),
+            PageFilterGroup("Ordenar por", listOf(filterOf("sort"))),
+            PageFilterGroup("Género", listOf(filterOf("genre"))),
         )
     }
 
@@ -527,13 +535,18 @@ object RanobesProvider : MainAPI() {
 
     /**
      * URL del ranking con el patrón nativo del sitio: `/ranking/{orden}/{rango}/` + `/page/N/`.
-     * Views es el orden por defecto (sin segmento, como el enlace «Views» de la web, que
-     * apunta a `/ranking/{rango}/`) y Season el rango por defecto (`/ranking/` a secas).
+     * Vistas no lleva segmento (el enlace «Views» de la web apunta a `/ranking/{rango}/`) y
+     * Temporada es la única opción cuyo enlace propio es `/ranking/` a secas.
      */
     private fun rankingUrl(sort: String?, range: String?, page: Int): String = buildString {
         append(mainUrl).append("/ranking")
-        if (!sort.isNullOrBlank() && sort != "views") append('/').append(sort)
-        if (!range.isNullOrBlank() && range != "season") append('/').append(range)
+        // «Vistas» no lleva segmento (su enlace en la web es la URL corta con el rango solo);
+        // sin orden elegido la pestaña está viendo Vistas, que es el defecto de la web.
+        if (!sort.isNullOrBlank() && sort != DEFAULT_SORT) append('/').append(sort)
+        // Sin rango elegido la pestaña está viendo Mensual («Temporada» es la única opción
+        // cuyo enlace propio es la URL corta `/ranking/` a secas).
+        val rangeChosen = range?.takeIf { it.isNotBlank() } ?: DEFAULT_RANGE
+        if (rangeChosen != "season") append('/').append(rangeChosen)
         append('/')
         if (page > 1) append("page/").append(page).append('/')
     }

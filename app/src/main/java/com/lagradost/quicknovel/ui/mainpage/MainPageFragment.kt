@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.widget.SearchView
 import androidx.core.view.isGone
@@ -61,6 +62,10 @@ class MainPageFragment : BaseFragment<FragmentMainpageBinding>(
     var defTag: Int? = null
 
     var isInSearch = false
+
+    /** Convierte dp a px para los márgenes que se ponen por código (p. ej. el chip de género). */
+    private fun dp(value: Int): Int =
+        (value * resources.displayMetrics.density + 0.5f).toInt()
 
     override fun fixLayout(view: View) {
         val compactView = false //activity?.getGridIsCompact() ?: return
@@ -323,6 +328,21 @@ class MainPageFragment : BaseFragment<FragmentMainpageBinding>(
         if (pageFilterGroups.isNotEmpty()) {
             val mainApi = viewModel.mainApi
 
+            // El holder es un FlowLayout (chips en fila que salta de línea). El salto de línea
+            // del FlowLayout suma mal la altura cuando los hijos miden distinto y solapa el
+            // segundo con el primero: el ranking (dos filas altas) y el chip de género van
+            // dentro de UNA columna vertical, único hijo del FlowLayout, y ese caso ya no existe.
+            val filterColumn = LinearLayout(binding.mainpageFilterHolder.context).apply {
+                orientation = LinearLayout.VERTICAL
+                binding.mainpageFilterHolder.addView(
+                    this,
+                    ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                )
+            }
+
             // Ranobes declara los apartados «range» y «sort» de una sola elección: en vez
             // del botón genérico «Filtros de <proveedor>», la pestaña lleva el bloque
             // «ranking-filter» de la web (rank-range con flechas + rank-sort) en nativo.
@@ -332,8 +352,8 @@ class MainPageFragment : BaseFragment<FragmentMainpageBinding>(
                 mainApi.searchFilters.firstOrNull { it.key == "sort" && it.type == SearchFilterType.SINGLE }
 
             val rankingFilter = if (rangeFilter != null && sortFilter != null) {
-                RankingFilterView(binding.mainpageFilterHolder.context).apply {
-                    binding.mainpageFilterHolder.addView(
+                RankingFilterView(filterColumn.context).apply {
+                    filterColumn.addView(
                         this,
                         ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -346,17 +366,23 @@ class MainPageFragment : BaseFragment<FragmentMainpageBinding>(
             }
 
             // El género convive con el ranking en el proveedor (la web no los combina en
-            // una misma lista): queda como un desplegable aparte, con su contador.
+            // una misma lista): queda como un desplegable aparte, debajo del ranking y con
+            // su contador de opciones elegidas.
             val genreGroup = pageFilterGroups.firstOrNull { group ->
                 group.filters.any { it.key == "genre" }
             }
             val genreChip = if (genreGroup != null) {
                 (layoutInflater.inflate(
                     R.layout.view_page_filter_spinner,
-                    binding.mainpageFilterHolder,
+                    filterColumn,
                     false
                 ) as TextView).apply {
-                    binding.mainpageFilterHolder.addView(this)
+                    val lp = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                    if (rankingFilter != null) lp.topMargin = dp(4)
+                    filterColumn.addView(this, lp)
                     setOnClickListener { view ->
                         SearchFiltersDialog.showGroup(
                             view.context,
@@ -394,8 +420,10 @@ class MainPageFragment : BaseFragment<FragmentMainpageBinding>(
                             RankingFilterView.RankingOption(option.value, option.label)
                         },
                         sortLabel = sortFilter.label,
-                        selectedRange = values["range"]?.firstOrNull(),
-                        selectedSort = values["sort"]?.firstOrNull(),
+                        selectedRange = values["range"]?.firstOrNull { it.isNotBlank() },
+                        selectedSort = values["sort"]?.firstOrNull { it.isNotBlank() },
+                        defaultRange = rangeFilter.defaultValue,
+                        defaultSort = sortFilter.defaultValue,
                     )
                 }
                 observe(viewModel.currentFilters) { values -> refreshRanking(values.orEmpty()) }
