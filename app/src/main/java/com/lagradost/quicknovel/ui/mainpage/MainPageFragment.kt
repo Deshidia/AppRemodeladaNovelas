@@ -345,7 +345,7 @@ class MainPageFragment : BaseFragment<FragmentMainpageBinding>(
 
             // Ranobes declara los apartados «range» y «sort» de una sola elección: en vez
             // del botón genérico «Filtros de <proveedor>», la pestaña lleva el bloque
-            // «ranking-filter» de la web (rank-range con flechas + rank-sort) en nativo.
+            // «ranking-filter» de la web (rank-range + rank-sort) en nativo.
             val rangeFilter =
                 mainApi.searchFilters.firstOrNull { it.key == "range" && it.type == SearchFilterType.SINGLE }
             val sortFilter =
@@ -431,9 +431,11 @@ class MainPageFragment : BaseFragment<FragmentMainpageBinding>(
             } else if (genreChip == null) {
                 // Proveedor con apartados propios pero sin el ranking (p. ej. NovelUpdates):
                 // el botón único de siempre, «Filtros de <proveedor>», abre el menú de filtros.
+                // Va dentro de la columna, como el ranking y el género: el holder se queda
+                // con UN solo hijo y el FlowLayout no reparte alturas mezcladas.
                 val chip = layoutInflater.inflate(
                     R.layout.view_page_filter_spinner,
-                    binding.mainpageFilterHolder,
+                    filterColumn,
                     false
                 ) as TextView
                 chip.text = getString(R.string.search_filters_for, viewModel.api.name)
@@ -444,7 +446,7 @@ class MainPageFragment : BaseFragment<FragmentMainpageBinding>(
                         viewModel.currentFilters.value.orEmpty()
                     ) { values -> viewModel.setPageFilters(values) }
                 }
-                binding.mainpageFilterHolder.addView(chip)
+                filterColumn.addView(chip)
                 observe(viewModel.currentFilters) { values ->
                     val active = SearchFiltersDialog.activeGroups(pageFilterGroups, values)
                     chip.text = if (active == 0) {

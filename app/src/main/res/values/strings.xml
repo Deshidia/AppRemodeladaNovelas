@@ -527,6 +527,4 @@
     <string name="untranslated_search_next">Next match</string>
     <string name="untranslated_search_close">Close search</string>
     <string name="site_verification_title">Complete the site verification</string>
-    <string name="ranking_filter_scroll_left">Scroll ranking range left</string>
-    <string name="ranking_filter_scroll_right">Scroll ranking range right</string>
 </resources>

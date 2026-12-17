@@ -32,17 +32,20 @@ class FlowLayout : ViewGroup {
             measureChild(child, widthMeasureSpec, heightMeasureSpec)
             val childWidth = child.measuredWidth
             val childHeight = child.measuredHeight
-            currentHeight = max(currentHeight, currentChildHookPointy + childHeight)
 
             //check if child can be placed in the current row, else go to next line
             if (currentChildHookPointx + childWidth - child.marginEnd - child.paddingEnd > realWidth) {
                 //new line
                 currentWidth = max(currentWidth, currentChildHookPointx)
 
-                //reset for new line
+                //reset for new line: la fila nueva empieza en la altura YA ocupada por las
+                //filas anteriores (currentHeight). Sumar la altura del propio hijo que salta
+                //lo empujaba más abajo de lo que después medía el holder y quedaba recortado
+                //(invisible) cuando los hijos miden distinto.
                 currentChildHookPointx = 0
-                currentChildHookPointy += childHeight
+                currentChildHookPointy = currentHeight
             }
+            currentHeight = max(currentHeight, currentChildHookPointy + childHeight)
             val nextChildHookPointx =
                 currentChildHookPointx + childWidth + if (childWidth == 0) 0 else itemSpacing
 

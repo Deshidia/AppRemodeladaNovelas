@@ -9,7 +9,6 @@ import android.util.AttributeSet
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.LayoutInflater
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.graphics.ColorUtils
@@ -21,9 +20,9 @@ import com.lagradost.quicknovel.databinding.ViewRankingFilterBinding
  * nativo para la pestaña del proveedor (MainPageFragment):
  *
  *  - «rank-range»: el rango temporal del ranking (Mensual, Temporada, Trimestre, Semestral,
- *    2 años 1/2, 2 años 2/2, 3 años 1/2, 3 años 2/2 e Histórico) en una lista desplazable
- *    con las flechas izquierda/derecha de la web; cada item lleva su título y los días
- *    debajo («Mensual» / «≤30 días»).
+ *    2 años 1/2, 2 años 2/2, 3 años 1/2, 3 años 2/2 e Histórico) en una lista que se
+ *    desplaza con el dedo; cada item lleva su título y los días debajo
+ *    («Mensual» / «≤30 días»).
  *  - «rank-sort»: la etiqueta «Ordenar por» y los criterios Valoración, Comentarios, Vistas,
  *    Favoritos y Capítulos (en la web los iconos van ocultos: solo el texto).
  *
@@ -63,17 +62,6 @@ class RankingFilterView @JvmOverloads constructor(
 
     init {
         orientation = VERTICAL
-
-        binding.rankingLeftArrow.setOnClickListener {
-            binding.rankingRangeScroll.smoothScrollBy(-scrollStep(), 0)
-        }
-        binding.rankingRightArrow.setOnClickListener {
-            binding.rankingRangeScroll.smoothScrollBy(scrollStep(), 0)
-        }
-        // La posición de la lista marca qué flecha está viva. OnScrollChangeListener del
-        // HorizontalScrollView es API 23+ y la app baja hasta la 21: el observer del árbol
-        // avisa en cada scroll en todas las versiones.
-        binding.rankingRangeScroll.viewTreeObserver.addOnScrollChangedListener { updateArrows() }
     }
 
     /**
@@ -118,9 +106,6 @@ class RankingFilterView @JvmOverloads constructor(
         if (rangeScrollX > 0) {
             binding.rankingRangeScroll.post { binding.rankingRangeScroll.scrollX = rangeScrollX }
         }
-
-        // Tras medir la lista (p. ej. 9 rangos caben sin desplazar en pantallas anchas).
-        binding.rankingRangeScroll.post { updateArrows() }
     }
 
     // ================= Items =================
@@ -196,22 +181,6 @@ class RankingFilterView @JvmOverloads constructor(
             },
             null,
         )
-
-    // ================= Flechas del rank-range =================
-
-    private fun scrollStep(): Int =
-        (binding.rankingRangeScroll.width * 0.7f).toInt().coerceAtLeast(dp(60))
-
-    /** Flechas apagadas cuando no hay lista que desplazar en esa dirección. */
-    private fun updateArrows() {
-        val scroll = binding.rankingRangeScroll
-        val canLeft = scroll.canScrollHorizontally(-1)
-        val canRight = scroll.canScrollHorizontally(1)
-        binding.rankingLeftArrow.alpha = if (canLeft) 1f else 0.25f
-        binding.rankingRightArrow.alpha = if (canRight) 1f else 0.25f
-        binding.rankingLeftArrow.isEnabled = canLeft
-        binding.rankingRightArrow.isEnabled = canRight
-    }
 
     // ================= Utilidades =================
 
