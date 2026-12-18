@@ -22,6 +22,9 @@ class FlowLayout : ViewGroup {
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val realWidth = MeasureSpec.getSize(widthMeasureSpec)
+        // El ancho que pueden ocupar los hijos es el del holder menos su padding propio;
+        // si no se resta, la última fila se pasa y se corta por la derecha.
+        val usableWidth = realWidth - paddingLeft - paddingRight
         var currentHeight = 0
         var currentWidth = 0
         var currentChildHookPointx = 0
@@ -34,7 +37,7 @@ class FlowLayout : ViewGroup {
             val childHeight = child.measuredHeight
 
             //check if child can be placed in the current row, else go to next line
-            if (currentChildHookPointx + childWidth - child.marginEnd - child.paddingEnd > realWidth) {
+            if (currentChildHookPointx + childWidth - child.marginEnd - child.paddingEnd > usableWidth) {
                 //new line
                 currentWidth = max(currentWidth, currentChildHookPointx)
 
@@ -57,9 +60,12 @@ class FlowLayout : ViewGroup {
             currentChildHookPointy = nextChildHookPointy
         }
         currentWidth = max(currentChildHookPointx, currentWidth)
+        // La altura/anchura medidas deben incluir el padding del holder; sin esto, el
+        // contenido empieza pegado al borde superior (por el layout de abajo) y el
+        // primer chip queda rozando —y a la vista, cortado por— la fila anterior.
         setMeasuredDimension(
-            resolveSize(currentWidth, widthMeasureSpec),
-            resolveSize(currentHeight, heightMeasureSpec)
+            resolveSize(currentWidth + paddingLeft + paddingRight, widthMeasureSpec),
+            resolveSize(currentHeight + paddingTop + paddingBottom, heightMeasureSpec)
         )
     }
 
@@ -69,7 +75,14 @@ class FlowLayout : ViewGroup {
         for (i in 0 until childCount) {
             val child = getChildAt(i)
             val lp = child.layoutParams as LayoutParams
-            child.layout(lp.x, lp.y, lp.x + child.measuredWidth, lp.y + child.measuredHeight)
+            // Los hijos se colocan dentro del padding: sin el desplazamiento, el primero
+            // se pinta sobre el borde superior del holder y parece recortado.
+            child.layout(
+                paddingLeft + lp.x,
+                paddingTop + lp.y,
+                paddingLeft + lp.x + child.measuredWidth,
+                paddingTop + lp.y + child.measuredHeight
+            )
         }
     }
 
