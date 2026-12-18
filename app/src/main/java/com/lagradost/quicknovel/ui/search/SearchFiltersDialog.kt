@@ -145,6 +145,37 @@ object SearchFiltersDialog {
         }
     }
 
+    /**
+     * Descarga (una sola vez, con [optionsCache]) las opciones de un filtro «lazy» y las
+     * entrega en el hilo principal; si falla NO avisa: quien llama decide qué enseñar
+     * mientras tanto. Lo usa el carrusel de filtros para meter en su fila las etiquetas de
+     * NovelUpdates (cientos de opciones de la web) en cuanto llegan.
+     */
+    fun loadOptions(
+        api: MainAPI,
+        filter: SearchFilter,
+        onLoaded: (List<SearchFilterOption>) -> Unit
+    ) {
+        val cacheKey = "${api.name}/${filter.key}"
+        optionsCache[cacheKey]?.let {
+            onLoaded(it)
+            return
+        }
+        ioSafe {
+            val loaded = try {
+                api.loadSearchFilterOptions(filter)
+            } catch (e: Exception) {
+                emptyList()
+            }
+            main {
+                if (loaded.isNotEmpty()) {
+                    optionsCache[cacheKey] = loaded
+                    onLoaded(loaded)
+                }
+            }
+        }
+    }
+
     /** Texto corto del desplegable de un grupo: "Cualquiera" o cuántos valores hay elegidos
      *  (se cuentan las listas incluir/excluir y también los filtros de valor único con algo
      *  elegido, como el orden; el Y/O es cómo se combinan, no una elección). */

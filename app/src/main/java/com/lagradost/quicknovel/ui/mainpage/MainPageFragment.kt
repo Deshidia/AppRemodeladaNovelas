@@ -14,7 +14,10 @@ import androidx.core.view.isVisible
 import androidx.fragment.app.viewModels
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.lagradost.quicknovel.PageFilterGroup
 import com.lagradost.quicknovel.R
+import com.lagradost.quicknovel.SearchFilter
+import com.lagradost.quicknovel.SearchFilterOption
 import com.lagradost.quicknovel.SearchFilterType
 import com.lagradost.quicknovel.databinding.FragmentMainpageBinding
 import com.lagradost.quicknovel.mvvm.Resource
@@ -25,6 +28,7 @@ import com.lagradost.quicknovel.ui.search.SearchFiltersDialog
 import com.lagradost.quicknovel.ui.setRecycledViewPool
 import com.lagradost.quicknovel.util.SingleSelectionHelper.showDialog
 import com.lagradost.quicknovel.util.UIHelper.fixPaddingStatusbar
+import com.lagradost.quicknovel.widget.FilterCarouselView
 import com.lagradost.quicknovel.widget.RankingFilterView
 
 
@@ -430,31 +434,59 @@ class MainPageFragment : BaseFragment<FragmentMainpageBinding>(
                 refreshRanking(emptyMap())
             } else if (genreChip == null) {
                 // Proveedor con apartados propios pero sin el ranking (p. ej. NovelUpdates):
-                // el botón único de siempre, «Filtros de <proveedor>», abre el menú de filtros.
-                // Va dentro de la columna, como el ranking y el género: el holder se queda
-                // con UN solo hijo y el FlowLayout no reparte alturas mezcladas.
-                val chip = layoutInflater.inflate(
-                    R.layout.view_page_filter_spinner,
-                    filterColumn,
-                    false
-                ) as TextView
-                chip.text = getString(R.string.search_filters_for, viewModel.api.name)
-                chip.setOnClickListener { view ->
-                    SearchFiltersDialog.showAll(
-                        view.context,
-                        viewModel.mainApi,
-                        viewModel.currentFilters.value.orEmpty()
-                    ) { values -> viewModel.setPageFilters(values) }
-                }
-                filterColumn.addView(chip)
-                observe(viewModel.currentFilters) { values ->
-                    val active = SearchFiltersDialog.activeGroups(pageFilterGroups, values)
-                    chip.text = if (active == 0) {
-                        chip.context.getString(R.string.search_filters_for, viewModel.api.name)
+                // sus opciones van en un carrusel, una fila por apartado, al estilo del
+                // ranking-filter de Ranobes: cada carrusel se desplaza con el dedo y cada
+                // opción se elige tocándola, sin pasar por la ventana de filtros.
+                val carousel = FilterCarouselView(filterColumn.context)
+                filterColumn.addView(
+                    carousel,
+                    ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                )
+                carousel.onChipTapped = { chip ->
+                    if (chip.isAction && chip.key == FilterCarouselView.ACTION_RESET) {
+                        viewModel.setPageFilters(emptyMap())
+                    } else if (chip.isAction) {
+                        // Chips de acción que no cambian valores: abrir el editor de ese
+                        // filtro (queda como respaldo de los que aún no tienen opciones).
+                        val filter = viewModel.mainApi.searchFilters
+                            .firstOrNull { it.key == chip.key }
+                        if (filter != null) {
+                            SearchFiltersDialog.showFilterEditor(
+                                carousel.context,
+                                viewModel.mainApi,
+                                filter,
+                                viewModel.currentFilters.value.orEmpty(),
+                            ) { values -> viewModel.setPageFilters(values) }
+                        }
                     } else {
-                        chip.context.getString(
-                            R.string.search_filters_for_count, viewModel.api.name, active
+                        viewModel.setPageFilters(
+                            applyChipTap(viewModel.currentFilters.value.orEmpty(), chip)
                         )
+                    }
+                }
+
+                // Las etiquetas de NovelUpdates son cientos de opciones que se descargan de
+                // la web: en cuanto llegan, sus chips entran en la fila como los demás
+                // (incluir/excluir con toque). Mientras tanto —o si la descarga falla— la
+                // fila enseña el chip que abre su editor de siempre.
+                val loadedOptions = HashMap<String, List<SearchFilterOption>>()
+                val refreshCarousel = { values: Map<String, List<String>> ->
+                    carousel.setRows(
+                        carouselRows(pageFilterGroups, carousel.context, values, loadedOptions)
+                    )
+                }
+                observe(viewModel.currentFilters) { values -> refreshCarousel(values.orEmpty()) }
+                refreshCarousel(emptyMap())
+                for (group in pageFilterGroups) {
+                    for (filter in group.filters) {
+                        if (!filter.lazyOptions) continue
+                        SearchFiltersDialog.loadOptions(viewModel.mainApi, filter) { options ->
+                            loadedOptions[filter.key] = options
+                            refreshCarousel(viewModel.currentFilters.value.orEmpty())
+                        }
                     }
                 }
             }
@@ -484,5 +516,185 @@ class MainPageFragment : BaseFragment<FragmentMainpageBinding>(
             binding.mainpageSortbyHolder.isGone = it || !hasLegacySpinners
             binding.mainpageFilterHolder.isGone = it || pageFilterGroups.isEmpty()
         }
+    }
+
+    /**
+     * Filas del carrusel para los apartados del proveedor, con el valor actual de cada
+     * filtro pintado en el estado de sus chips:
+     *
+     *  - Pareja incluir/excluir con las mismas opciones (Género y Etiquetas de
+     *    NovelUpdates): un chip por opción que recorre libre → incluir → excluir → libre,
+     *    más el Y/O de combinar al principio de la fila.
+     *  - Multi sencillo (Tipo de novela, Idioma): un chip por opción, se acumulan.
+     *  - Elección única: chips que se sustituyen entre sí (tocar el activo la suelta).
+     *  - Las opciones «lazy» (Etiquetas: cientos, se descargan de la web) entran como
+     *    chips en cuanto están en [loaded]; mientras no lleguen, un chip que abre su
+     *    editor. Números y fechas (valores escritos) siempre abren su editor.
+     *
+     * Cierra con un chip «Restablecer filtros» en su propia fila.
+     */
+    private fun carouselRows(
+        groups: List<PageFilterGroup>,
+        context: android.content.Context,
+        values: Map<String, List<String>>,
+        loaded: Map<String, List<SearchFilterOption>>,
+    ): List<FilterCarouselView.Row> {
+        val rows = ArrayList<FilterCarouselView.Row>()
+        for (group in groups) {
+            val multi = group.filters.filter { it.type == SearchFilterType.MULTI }
+            val singles = group.filters.filter { it.type == SearchFilterType.SINGLE }
+
+            // Multis con opciones a mano: las suyas o, si son «lazy» (Etiquetas), las
+            // descargadas; mientras no lleguen van a [pending] como chips de editor.
+            val pending = ArrayList<SearchFilter>()
+            val ready = ArrayList<Pair<SearchFilter, List<SearchFilterOption>>>()
+            for (filter in multi) {
+                val options = if (filter.lazyOptions) loaded[filter.key] else filter.options
+                if (options == null) pending += filter else ready += filter to options
+            }
+
+            val chips = ArrayList<FilterCarouselView.Chip>()
+
+            // «Combinar con» (Y/O): al principio de la fila, junto a la etiqueta.
+            for (single in singles) {
+                for (option in single.options) {
+                    chips += FilterCarouselView.Chip(
+                        key = single.key,
+                        value = option.value,
+                        label = option.label,
+                        state = if (values[single.key]?.firstOrNull() == option.value) {
+                            FilterCarouselView.STATE_ON
+                        } else {
+                            FilterCarouselView.STATE_OFF
+                        },
+                        isSingle = true,
+                    )
+                }
+            }
+
+            // Pareja incluir/excluir con las mismas opciones → chips tri-estado.
+            val pair = ready.size == 2 && ready[0].second == ready[1].second
+            if (pair) {
+                for (option in ready[0].second) {
+                    chips += FilterCarouselView.Chip(
+                        key = ready[0].first.key,
+                        value = option.value,
+                        label = option.label,
+                        state = when {
+                            option.value in values[ready[0].first.key].orEmpty() ->
+                                FilterCarouselView.STATE_ON
+                            option.value in values[ready[1].first.key].orEmpty() ->
+                                FilterCarouselView.STATE_EXCLUDED
+                            else -> FilterCarouselView.STATE_OFF
+                        },
+                        altKey = ready[1].first.key,
+                    )
+                }
+            } else {
+                for ((filter, options) in ready) {
+                    for (option in options) {
+                        chips += FilterCarouselView.Chip(
+                            key = filter.key,
+                            value = option.value,
+                            label = option.label,
+                            state = if (option.value in values[filter.key].orEmpty()) {
+                                FilterCarouselView.STATE_ON
+                            } else {
+                                FilterCarouselView.STATE_OFF
+                            },
+                        )
+                    }
+                }
+            }
+
+            // Sin opciones todavía (Etiquetas mientras se descargan, o si falló): chip que
+            // abre su editor de siempre, con cuántas hay elegidas.
+            for (filter in pending) {
+                val count = values[filter.key].orEmpty().size
+                chips += FilterCarouselView.Chip(
+                    key = filter.key,
+                    value = null,
+                    label = if (count == 0) filter.label else "${filter.label} ($count)",
+                    isAction = true,
+                )
+            }
+            for (filter in group.filters.filter {
+                it.type == SearchFilterType.NUMBER || it.type == SearchFilterType.DATE
+            }) {
+                chips += FilterCarouselView.Chip(
+                    key = filter.key,
+                    value = null,
+                    label = filter.label,
+                    isAction = true,
+                )
+            }
+
+            if (chips.isNotEmpty()) {
+                rows += FilterCarouselView.Row(
+                    id = group.filters.first().key,
+                    label = group.label,
+                    chips = chips,
+                )
+            }
+        }
+
+        rows += FilterCarouselView.Row(
+            id = FilterCarouselView.ACTION_RESET,
+            label = null,
+            chips = listOf(
+                FilterCarouselView.Chip(
+                    key = FilterCarouselView.ACTION_RESET,
+                    value = null,
+                    label = context.getString(R.string.search_filters_reset),
+                    isAction = true,
+                )
+            ),
+        )
+        return rows
+    }
+
+    /** Nuevo valor de los filtros tras tocar un chip del carrusel (no acción). */
+    private fun applyChipTap(
+        values: Map<String, List<String>>,
+        chip: FilterCarouselView.Chip,
+    ): Map<String, List<String>> {
+        val out = LinkedHashMap(values)
+        fun put(key: String, list: List<String>) {
+            if (list.isEmpty()) out.remove(key) else out[key] = list
+        }
+
+        if (chip.altKey != null) {
+            // Tri-estado: libre → incluir → excluir → libre.
+            val value = chip.value ?: return values
+            val include = out[chip.key].orEmpty().toMutableList()
+            val exclude = out[chip.altKey].orEmpty().toMutableList()
+            when (chip.state) {
+                FilterCarouselView.STATE_ON -> {
+                    include.remove(value)
+                    exclude.add(value)
+                }
+
+                FilterCarouselView.STATE_EXCLUDED -> exclude.remove(value)
+
+                else -> include.add(value)
+            }
+            put(chip.key, include)
+            put(chip.altKey, exclude)
+        } else if (chip.isSingle) {
+            // Elección única: tocar la activa la suelta; tocar otra la sustituye.
+            out[chip.key] = if (chip.state == FilterCarouselView.STATE_ON || chip.value == null) {
+                emptyList()
+            } else {
+                listOf(chip.value)
+            }
+            put(chip.key, out[chip.key].orEmpty())
+        } else {
+            // Multi: se acumulan opciones.
+            val list = out[chip.key].orEmpty().toMutableList()
+            if (chip.state == FilterCarouselView.STATE_ON) list.remove(chip.value)
+            else chip.value?.let { list.add(it) }
+            put(chip.key, list)
+        }
+        return out
     }
 }

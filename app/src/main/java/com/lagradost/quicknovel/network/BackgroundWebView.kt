@@ -2,6 +2,7 @@ package com.lagradost.quicknovel.network
 
 import android.annotation.SuppressLint
 import android.net.Uri
+import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -36,9 +37,28 @@ import kotlin.time.Duration.Companion.seconds
  * cualquier proveedor detrás de un managed challenge de Cloudflare puede usarlo.
  */
 object BackgroundWebView {
+    private const val TAG = "BackgroundWebView"
+
     // Dos páginas a la vez como mucho: una ficha larga (hasta 150 s) ya no deja esperando al
     // ranking o a la búsqueda. Las cookies las comparte el CookieManager, que es seguro entre hilos.
     private val slots = Semaphore(2)
+
+    /**
+     * Motivo del último fallo de [run]. Cada punto en que la carga termina en null lo rellena con
+     * la causa concreta (timeout, sin actividad, error de red, challenge no resuelto...), y el
+     * proveedor lo copia en el mensaje de error: la pantalla de error pasa a ser el diagnóstico.
+     */
+    @Volatile
+    private var lastFailure: String = ""
+
+    /** Motivo del último fallo; "" si la última carga no falló. Para el mensaje de error. */
+    fun lastFailureText(): String = lastFailure
+
+    /** Registra un motivo de fallo (lo usan también los puntos fuera de [run]). */
+    fun noteFailure(reason: String) {
+        lastFailure = reason
+        Log.d(TAG, reason)
+    }
 
     /** Cada cuánto se reintenta inyectar el script sin esperar a `onPageFinished`. */
     private const val INJECT_EVERY_MS = 700L
@@ -102,13 +122,21 @@ object BackgroundWebView {
         referer: String? = null,
         lockTimeoutSeconds: Long = timeoutSeconds
     ): String? {
+        lastFailure = ""
         // acquire() es cancelable: si vence el plazo, la corrutina se cancela SIN llegar a
         // ocupar el hueco y withTimeoutOrNull devuelve null.
         val acquired = withTimeoutOrNull(lockTimeoutSeconds.seconds) { slots.acquire() } != null
-        if (!acquired) return null
+        if (!acquired) {
+            noteFailure("espera de hueco libre agotada (${lockTimeoutSeconds}s)")
+            return null
+        }
 
         val deferred = CompletableDeferred<String?>()
         var webView: WebView? = null // solo se toca en el hilo principal
+        // Última página que llegó a terminar de cargar (y su título): en un timeout dejan ver
+        // si el WebView se quedó atascado en el challenge ("Just a moment...") o no cargó nada.
+        var lastPageUrl: String? = null
+        var lastPageTitle: String? = null
         // Host permitido además de Cloudflare: el del propio destino (ver shouldBlock).
         val targetBase = baseHost(url)
         // El script se instala una sola vez por documento, se inyecte cuantas veces se inyecte
@@ -120,6 +148,7 @@ object BackgroundWebView {
                 val activity = CommonActivity.activity
                 val host = activity?.window?.decorView as? ViewGroup
                 if (activity == null || activity.isFinishing || host == null) {
+                    noteFailure("sin actividad en pantalla para montar el WebView")
                     deferred.complete(null)
                     return@main
                 }
@@ -156,23 +185,37 @@ object BackgroundWebView {
 
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 super.onPageFinished(view, url)
+                                lastPageUrl = url
+                                view?.evaluateJavascript("document.title") { title ->
+                                    lastPageTitle = title?.trim()?.trim('"')
+                                    Log.d(TAG, "página lista: $lastPageUrl — título: \"$lastPageTitle\"")
+                                }
                                 view?.evaluateJavascript(guarded, null)
                             }
 
                             // Sin red / DNS / conexión cortada: fallar ya, no agotar el plazo.
-                            // (El desafío de Cloudflare es un error HTTP y no pasa por aquí.)
+                            // Un HTTP >= 400 del frame principal SÍ pasa por aquí desde API 23:
+                            // Chromium lo notifica con net::ERR_HTTP_RESPONSE_CODE_FAILURE y
+                            // el body se renderiza igual. El desafío de Cloudflare llega justo
+                            // así (403/503 con su página de challenge), así que NO se aborta:
+                            // se deja que Turnstile la resuelva solo, como en un navegador.
                             override fun onReceivedError(
                                 view: WebView?,
                                 request: WebResourceRequest?,
                                 error: WebResourceError?
                             ) {
-                                if (request?.isForMainFrame == true) deferred.complete(null)
+                                if (request?.isForMainFrame != true) return
+                                val description = error?.description?.toString().orEmpty()
+                                if (description.contains("ERR_HTTP_RESPONSE_CODE_FAILURE")) return
+                                noteFailure("error de red del frame principal: $description")
+                                deferred.complete(null)
                             }
 
                             override fun onRenderProcessGone(
                                 view: WebView?,
                                 detail: RenderProcessGoneDetail?
                             ): Boolean {
+                                noteFailure("el proceso de render del WebView murió")
                                 deferred.complete(null)
                                 return true
                             }
@@ -187,16 +230,18 @@ object BackgroundWebView {
                         )
                     )
                     webView = view
+                    Log.d(TAG, "cargando $url (UA: ${view.settings.userAgentString?.take(100)})")
                     if (referer != null) view.loadUrl(url, mapOf("Referer" to referer))
                     else view.loadUrl(url)
                 } catch (e: Exception) {
+                    noteFailure("excepción creando el WebView: ${e.message ?: e.javaClass.simpleName}")
                     deferred.complete(null)
                 }
             }
 
             // `onPageFinished` espera a todos los recursos y a veces tarda muchísimo (o no llega)
             // aunque la página ya se pueda leer: se inyecta también periódicamente.
-            return withTimeoutOrNull(timeoutSeconds.seconds) {
+            val result = withTimeoutOrNull(timeoutSeconds.seconds) {
                 while (!deferred.isCompleted) {
                     withTimeoutOrNull(INJECT_EVERY_MS) { deferred.join() }
                     runOnMainThread {
@@ -205,6 +250,18 @@ object BackgroundWebView {
                 }
                 deferred.await()
             }
+            if (result != null) {
+                lastFailure = ""
+            } else if (!deferred.isCompleted) {
+                // El plazo venció sin que el script entregara ni un cliente abortara: lo habitual
+                // es un challenge de Cloudflare que no llega a resolverse (o una página que no
+                // es la esperada). La última URL/título dejan distinguir ambos casos.
+                noteFailure(
+                    "timeout de ${timeoutSeconds}s sin página real; última página: " +
+                        "${lastPageUrl ?: "ninguna"} (título: \"$lastPageTitle\")"
+                )
+            }
+            return result
         } finally {
             // En finally: también al CANCELAR (salir de la pantalla, cambiar de filtro). Antes el
             // WebView se quedaba vivo en la ventana, descargando páginas sin que nadie esperase.

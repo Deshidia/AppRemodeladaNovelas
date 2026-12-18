@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.text.TextUtils
 import android.util.AttributeSet
 import android.util.TypedValue
 import android.view.Gravity
@@ -19,12 +20,19 @@ import com.lagradost.quicknovel.R
 /**
  * Carrusel de filtros de un proveedor en la pestaña de inicio (p. ej. NovelUpdates), al estilo
  * del «ranking-filter» de Ranobes: una fila por apartado, con la etiqueta a la izquierda y los
- * chips que se desplazan con el dedo, en vez del botón que abría la ventana de filtros.
+ * chips que se desplazan con el dedo, en vez del botón que abría la ventana de filtros. Cada
+ * opción se elige tocándola, como se hacía dentro de la ventana.
  *
- * El widget es tonto: quien lo usa construye las filas y las repinta con [setRows] cada vez
+ * El widget es tinto: quien lo usa construye las filas y las repinta con [setRows] cada vez
  * que cambian los valores; él solo pinta chips según su estado y avisa de los toques en
- * [onChipTapped]. Reconstruir no devuelve los carruseles al principio: cada fila recuerda
- * su scroll por [Row.id].
+ * [onChipTapped]. Dos detalles que se notan con listas largas (las etiquetas de NovelUpdates
+ * son cientos):
+ *
+ *  - Si lo único que cambia es el estado de los chips (tocar una opción), se repinta EN
+ *    SITIO, sin reconstruir la fila: el toque responde al momento y el carrusel ni salta
+ *    ni pierde su posición.
+ *  - Solo se reconstruye la fila cuyo contenido cambió (una opción nueva, un chip que pasa
+ *    de editor a opciones): su carrusel vuelve al scroll que el usuario había dejado.
  */
 class FilterCarouselView @JvmOverloads constructor(
     context: Context,
@@ -63,6 +71,14 @@ class FilterCarouselView @JvmOverloads constructor(
     /** Un chip fue tocado; quien lo escucha decide el nuevo estado de los filtros. */
     var onChipTapped: ((Chip) -> Unit)? = null
 
+    /** Una fila ya construida. [chips] es la lista viva que leen los toques de sus chips. */
+    private class RenderedRow(
+        val view: LinearLayout,
+        val scroll: HorizontalScrollView,
+        val chipViews: List<TextView>,
+        val chips: MutableList<Chip>,
+    )
+
     // Colores sacados del tema (la app tiene tema claro y oscuro), como en RankingFilterView.
     private val accentColor = attrColor(R.attr.colorPrimary)
     private val textColor = attrColor(R.attr.textColor)
@@ -71,77 +87,138 @@ class FilterCarouselView @JvmOverloads constructor(
 
     private val density = resources.displayMetrics.density
 
-    /** Scroll de cada fila: reconstruir las listas no mueve los carruseles. */
+    /** Filas ya construidas, por id de fila. */
+    private val renderedRows = LinkedHashMap<String, RenderedRow>()
+
+    /** Scroll que el usuario había dejado en cada carrusel (para las filas reconstruidas). */
     private val savedScrolls = HashMap<String, Int>()
-    private val rowScrolls = LinkedHashMap<String, HorizontalScrollView>()
 
     init {
         orientation = VERTICAL
     }
 
     fun setRows(rows: List<Row>) {
-        for ((id, scroll) in rowScrolls) savedScrolls[id] = scroll.scrollX
+        // Guarda el scroll de cada carrusel antes de tocar nada.
+        for ((id, rendered) in renderedRows) savedScrolls[id] = rendered.scroll.scrollX
 
-        removeAllViews()
-        rowScrolls.clear()
-
-        for (row in rows) {
-            if (row.chips.isEmpty()) continue
-
-            val rowView = LinearLayout(context).apply {
-                orientation = HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
+        // Fuera las filas que ya no van, o cuyo contenido cambió (nuevas opciones, otro chip,
+        // otra etiqueta): esas se reconstruyen desde cero.
+        for (id in renderedRows.keys.toList()) {
+            val rendered = renderedRows.getValue(id)
+            val wanted = rows.firstOrNull { it.id == id }
+            if (wanted == null || !sameChips(rendered.chips, wanted.chips)) {
+                removeView(rendered.view)
+                renderedRows.remove(id)
             }
-            if (!row.label.isNullOrBlank()) {
-                rowView.addView(TextView(context).apply {
-                    text = row.label
+        }
+
+        // Las filas que quedan solo cambiaron de estado: repintado en sitio. Las nuevas van
+        // en su posición con el scroll que el usuario había dejado en ellas.
+        for ((index, row) in rows.withIndex()) {
+            val rendered = renderedRows[row.id]
+            if (rendered == null) {
+                val new = buildRow(row)
+                renderedRows[row.id] = new
+                addView(new.view, index.coerceAtMost(childCount))
+                val saved = savedScrolls[row.id] ?: 0
+                if (saved > 0) new.scroll.post { new.scroll.scrollX = saved }
+            } else {
+                if (indexOfChild(rendered.view) != index) {
+                    removeView(rendered.view)
+                    addView(rendered.view, index.coerceAtMost(childCount))
+                }
+                for (i in row.chips.indices) {
+                    val chip = row.chips[i]
+                    rendered.chips[i] = chip
+                    style(rendered.chipViews[i], chip)
+                }
+            }
+        }
+    }
+
+    /** Igualdad de contenido de dos listas de chips, IGNORANDO el estado (el que se repinta). */
+    private fun sameChips(a: List<Chip>, b: List<Chip>): Boolean {
+        if (a.size != b.size) return false
+        for (i in a.indices) {
+            if (a[i].copy(state = 0) != b[i].copy(state = 0)) return false
+        }
+        return true
+    }
+
+    // ================= Construcción de una fila =================
+
+    private fun buildRow(row: Row): RenderedRow {
+        val rowView = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            tag = row.id
+        }
+        if (!row.label.isNullOrBlank()) {
+            rowView.addView(TextView(context).apply {
+                text = row.label
+                textSize = 13f
+                setTextColor(dimTextColor)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(dp(8), dp(6), dp(6), dp(6))
+            })
+        }
+
+        // La lista viva que el toque de cada chip consulta: al repintar en sitio solo se
+        // sustituyen sus elementos, así el chip siempre avisa el estado ACTUAL.
+        val chips = row.chips.toMutableList()
+        val chipViews = ArrayList<TextView>(row.chips.size)
+        val chipsRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            for ((position, chip) in row.chips.withIndex()) {
+                val view = TextView(context).apply {
                     textSize = 13f
-                    setTextColor(dimTextColor)
                     maxLines = 1
-                    setPadding(dp(8), dp(6), dp(6), dp(6))
-                })
+                    setPadding(dp(10), dp(6), dp(10), dp(6))
+                    layoutParams = LayoutParams(
+                        LayoutParams.WRAP_CONTENT,
+                        LayoutParams.WRAP_CONTENT
+                    ).apply { rightMargin = dp(6) }
+                    tag = position
+                    setOnClickListener {
+                        onChipTapped?.invoke(chips[it.tag as Int])
+                    }
+                }
+                style(view, chip)
+                chipViews += view
+                addView(view)
             }
-
-            val chips = LinearLayout(context).apply {
-                orientation = HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                for (chip in row.chips) addView(chipView(chip))
-            }
-            val scroll = HorizontalScrollView(context).apply {
-                clipToPadding = false
-                overScrollMode = OVER_SCROLL_NEVER
-                isHorizontalScrollBarEnabled = false
-                isVerticalScrollBarEnabled = false
-                addView(chips)
-            }
-            rowScrolls[row.id] = scroll
-            rowView.addView(
-                scroll,
-                LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
-            )
-            addView(rowView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
-
-        // Cuando cada fila vuelva a medir lo mismo, el carrusel vuelve a donde estaba.
-        for ((id, scroll) in rowScrolls) {
-            val target = savedScrolls[id] ?: continue
-            if (target > 0) scroll.post { scroll.scrollX = target }
+        val scroll = HorizontalScrollView(context).apply {
+            clipToPadding = false
+            overScrollMode = OVER_SCROLL_NEVER
+            isHorizontalScrollBarEnabled = false
+            isVerticalScrollBarEnabled = false
+            addView(chipsRow)
         }
+        rowView.addView(scroll, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        return RenderedRow(rowView, scroll, chipViews, chips)
     }
 
     // ================= Chips =================
 
-    private fun chipView(chip: Chip): TextView = TextView(context).apply {
-        text = chip.label
-        textSize = 13f
-        maxLines = 1
-        setTextColor(textColor)
-        setPadding(dp(10), dp(6), dp(10), dp(6))
-        layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-            rightMargin = dp(6)
+    /**
+     * Pinta [view] según el estado de [chip]: texto, tachado, negrita y fondo. Se llama al
+     * construir la fila y en cada repintado en sitio (por eso LIMPIA el tachado y la negrita:
+     * las flags de un TextView reutilizado no se quitan solas).
+     */
+    private fun style(view: TextView, chip: Chip) {
+        view.text = chip.label
+        view.setTextColor(if (chip.state == STATE_EXCLUDED) dimTextColor else textColor)
+        view.paintFlags = if (chip.state == STATE_EXCLUDED) {
+            view.paintFlags or Paint.STRIKE_THRU_TEXT_FLAG
+        } else {
+            view.paintFlags and Paint.STRIKE_THRU_TEXT_FLAG.inv()
         }
+        view.setTypeface(view.typeface, if (chip.state == STATE_ON) Typeface.BOLD else Typeface.NORMAL)
 
-        background = RippleDrawable(
+        view.background = RippleDrawable(
             ColorStateList.valueOf(ColorUtils.setAlphaComponent(textColor, 70)),
             when (chip.state) {
                 STATE_ON -> GradientDrawable().apply {
@@ -149,13 +226,10 @@ class FilterCarouselView @JvmOverloads constructor(
                     setColor(accentColor)
                 }
 
-                STATE_EXCLUDED -> {
-                    paint.flags = paint.flags or Paint.STRIKE_THRU_TEXT_FLAG
-                    GradientDrawable().apply {
-                        cornerRadius = dp(8).toFloat()
-                        setColor(Color.TRANSPARENT)
-                        setStroke(dp(1), ColorUtils.setAlphaComponent(accentColor, 200))
-                    }
+                STATE_EXCLUDED -> GradientDrawable().apply {
+                    cornerRadius = dp(8).toFloat()
+                    setColor(Color.TRANSPARENT)
+                    setStroke(dp(1), ColorUtils.setAlphaComponent(accentColor, 200))
                 }
 
                 else -> GradientDrawable().apply {
@@ -165,9 +239,6 @@ class FilterCarouselView @JvmOverloads constructor(
             },
             null,
         )
-        if (chip.state == STATE_ON) setTypeface(typeface, Typeface.BOLD)
-
-        setOnClickListener { onChipTapped?.invoke(chip) }
     }
 
     // ================= Utilidades =================
