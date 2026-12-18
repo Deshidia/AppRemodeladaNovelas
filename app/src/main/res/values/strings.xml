@@ -162,6 +162,13 @@
     <string name="library_list_last_one">You need at least one library list</string>
 
     <!-- Library categories locked with fingerprint (like the phone lock screen) -->
+    <string name="library_lock_timeout_key" translatable="false">library_lock_timeout_key</string>
+    <string name="library_lock_timeout_title">Auto-lock protected lists</string>
+    <string name="library_lock_timeout_dialog">Lock again after leaving the library</string>
+    <string name="library_lock_timeout_0">Immediately</string>
+    <string name="library_lock_timeout_60">After 1 minute</string>
+    <string name="library_lock_timeout_300">After 5 minutes</string>
+    <string name="library_lock_timeout_900">After 15 minutes</string>
     <string name="library_list_lock">Protect with fingerprint</string>
     <string name="library_list_lock_confirm">Protect "%s" with your fingerprint? Its novels will be hidden (pixelated cover and hidden title) until you unlock them.</string>
     <string name="library_lock_unlock_chip">Unlock with fingerprint</string>

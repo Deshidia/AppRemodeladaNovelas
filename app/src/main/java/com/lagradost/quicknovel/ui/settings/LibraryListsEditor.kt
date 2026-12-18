@@ -49,7 +49,11 @@ object LibraryListsEditor {
                     showToast(R.string.library_list_last_one, Toast.LENGTH_SHORT)
                     return@LibraryListsAdapter
                 }
-                showDeleteListDialog(context, list, adapter)
+                // Borrar una categoría protegida mueve sus novelas a otra lista y las deja a la
+                // vista: equivale a quitar el candado, así que pide la misma huella.
+                LibraryLockManager.requireAuthFor(CommonActivity.activity, list.id, list.name) {
+                    showDeleteListDialog(context, list, adapter)
+                }
             },
             onToggleLock = { list ->
                 showToggleLockDialog(context, list)

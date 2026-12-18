@@ -5,9 +5,13 @@ import android.view.LayoutInflater
 import android.view.ViewGroup
 import android.widget.ImageView
 import androidx.recyclerview.widget.DiffUtil
+import androidx.core.view.isVisible
+import com.lagradost.quicknovel.CommonActivity
 import com.lagradost.quicknovel.R
 import com.lagradost.quicknovel.databinding.HistoryResultCompactBinding
 import com.lagradost.quicknovel.ui.LibraryCategoriesDialog
+import com.lagradost.quicknovel.ui.LibraryListManager
+import com.lagradost.quicknovel.ui.LibraryLockManager
 import com.lagradost.quicknovel.ui.NoStateAdapter
 import com.lagradost.quicknovel.ui.ViewHolderState
 import com.lagradost.quicknovel.ui.newSharedPool
@@ -38,38 +42,68 @@ class HistoryAdapter(private val viewModel: HistoryViewModel) :
         val binding = holder.view as? HistoryResultCompactBinding ?: return
 
         binding.apply {
-            imageText.text = item.name
+            // Censura de categorías protegidas con huella: el historial también delataba el
+            // nombre y la portada de las novelas de una categoría bloqueada.
+            val hidden = lockedListFor(item) != null
+            imageText.text =
+                if (hidden) root.context.getString(R.string.library_lock_hidden_name) else item.name
+            censorOverlay.isVisible = hidden
             // currentTotalChapters (getter) lee la tarjeta guardada en el momento del bind:
             // si la web añadió capítulos y el refresco los detectó, aquí se ve el total nuevo;
             // item.totalChapters era la instantánea con la que se escribió la tarjeta y podía
             // quedarse desfasado para siempre.
             historyExtraText.text = "${item.currentTotalChapters} " + root.context.getString(R.string.read_action_chapters)
+            historyExtraText.isVisible = !hidden
             // La tarjeta pudo guardarse con la URL de portada muerta de la
             // migración de la CDN de FuckNovelpia (PosterUrlRepair la reescribe
             // al thumb vivo); si no es de esa CDN queda intacta.
-            imageView.setImage(PosterUrlRepair.repair(item.poster))
+            imageView.setImage(PosterUrlRepair.repair(item.poster), censored = hidden)
 
             updateBookmarkIcon(historyBookmark, item)
             historyBookmark.setOnClickListener { view ->
-                LibraryCategoriesDialog.show(view.context, viewModel.getLibraryStates(item)) { states ->
-                    viewModel.setLibraryStates(item, states)
-                    updateBookmarkIcon(historyBookmark, item)
+                guarded(item) {
+                    LibraryCategoriesDialog.show(view.context, viewModel.getLibraryStates(item)) { states ->
+                        viewModel.setLibraryStates(item, states)
+                        updateBookmarkIcon(historyBookmark, item)
+                    }
                 }
             }
             historyPlay.setOnClickListener {
-                viewModel.stream(item)
+                guarded(item) { viewModel.stream(item) }
             }
             imageView.setOnClickListener {
-                viewModel.open(item)
+                guarded(item) { viewModel.open(item) }
             }
             historyDelete.setOnClickListener {
-                viewModel.deleteAlert(item)
+                guarded(item) { viewModel.deleteAlert(item) }
             }
             imageView.setOnLongClickListener {
-                viewModel.showMetadata(item)
+                guarded(item) { viewModel.showMetadata(item) }
                 return@setOnLongClickListener true
             }
         }
+    }
+
+    /** Primera categoría protegida aún bloqueada a la que pertenece la novela, si la hay. */
+    private fun lockedListFor(item: ResultCached): Int? {
+        if (!LibraryLockManager.hasHiddenCategories()) return null
+        return LibraryLockManager.firstLockedCategoryFor(LibraryListManager.getNovelLists(item.id))
+    }
+
+    /** Ejecuta [action] salvo que la novela esté censurada: entonces pide la huella y repinta
+     * (el estado se comprueba al pulsar, no al pintar, por si se bloqueó entre medias). */
+    @SuppressLint("NotifyDataSetChanged")
+    private fun guarded(item: ResultCached, action: () -> Unit) {
+        val listId = lockedListFor(item)
+        if (listId == null) {
+            action()
+            return
+        }
+        LibraryLockManager.requestUnlock(
+            CommonActivity.activity,
+            listId,
+            LibraryListManager.getLists().firstOrNull { it.id == listId }?.name,
+        ) { notifyDataSetChanged() }
     }
 
     private fun updateBookmarkIcon(icon: ImageView, item: ResultCached) {

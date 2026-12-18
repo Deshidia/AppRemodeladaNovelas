@@ -1,5 +1,6 @@
 package com.lagradost.quicknovel.ui.history
 
+import android.annotation.SuppressLint
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.res.Configuration
@@ -15,6 +16,7 @@ import com.lagradost.quicknovel.R
 import com.lagradost.quicknovel.databinding.FragmentHistoryBinding
 import com.lagradost.quicknovel.mvvm.observe
 import com.lagradost.quicknovel.ui.BaseFragment
+import com.lagradost.quicknovel.ui.LibraryLockManager
 import com.lagradost.quicknovel.ui.setRecycledViewPool
 import com.lagradost.quicknovel.util.UIHelper.fixPaddingStatusbar
 import com.lagradost.quicknovel.util.UIHelper.popupMenu
@@ -24,13 +26,27 @@ class HistoryFragment : BaseFragment<FragmentHistoryBinding>(
     BindingCreator.Inflate(FragmentHistoryBinding::inflate)
 ) {
     private val viewModel: HistoryViewModel by viewModels()
+    private var historyAdapter: HistoryAdapter? = null
 
+    @SuppressLint("NotifyDataSetChanged")
     override fun onResume() {
         super.onResume()
+        // La censura no forma parte del contenido de las tarjetas (DiffUtil no la ve): al
+        // volver se repinta para que lo que se volvió a bloquear en la pausa quede oculto.
+        LibraryLockManager.reloadFromStorage()
+        LibraryLockManager.onLibraryEntered()
+        if (LibraryLockManager.hasLockedLists()) historyAdapter?.notifyDataSetChanged()
         // Al volver del lector el progreso guardado ya cambió: se vuelve a leer el historial
         // para que las portadas muestren el capítulo y el total actuales, no los de cuando
         // se abrió la pantalla.
         viewModel.reload()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        // Misma regla que la biblioteca: salir de la pantalla vuelve a bloquear (al instante o
+        // pasado el plazo de Ajustes); girar la pantalla no cuenta.
+        LibraryLockManager.onLibraryLeft(activity?.isChangingConfigurations == true)
     }
 
     override fun fixLayout(view: View) {
@@ -49,7 +65,7 @@ class HistoryFragment : BaseFragment<FragmentHistoryBinding>(
     override fun onBindingCreated(binding: FragmentHistoryBinding) {
         activity?.fixPaddingStatusbar(binding.historyToolbar)
 
-        val historyAdapter = HistoryAdapter(viewModel)
+        val historyAdapter = HistoryAdapter(viewModel).also { this.historyAdapter = it }
 
         binding.historyCardSpace.apply {
             setRecycledViewPool(HistoryAdapter.sharedPool)

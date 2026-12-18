@@ -107,6 +107,9 @@ object LibraryListManager {
         // Hay que averiguar qué novelas la usaban antes de borrarla.
         val affected = getNovelsInList(id)
         saveLists(getLists().filter { it.id != id })
+        // El candado pertenece a la lista: si no se olvida, una lista nueva que reutilice
+        // este id (addList usa max+1) nacería protegida sin que el usuario lo hubiera pedido.
+        LibraryLockManager.forget(id)
 
         val target = moveNovelsToId?.takeIf { it != 0 }
         for (novelId in affected) {

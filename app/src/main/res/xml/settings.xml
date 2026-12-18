@@ -71,6 +71,10 @@
                 android:key="@string/library_lists_key"
                 android:title="@string/library_lists_settings"
                 android:summary="@string/library_lists_settings_desc" />
+        <Preference
+                app:icon="@drawable/ic_baseline_lock_24"
+                android:key="@string/library_lock_timeout_key"
+                android:title="@string/library_lock_timeout_title" />
         <SwitchPreference
                 app:key="@string/auto_update_key"
                 android:title="@string/show_app_updates"

@@ -179,6 +179,9 @@ class DownloadViewModel : ViewModel() {
     /** Primera categoría protegida aún bloqueada a la que pertenece la novela, si la hay:
      * mientras exista, la novela se muestra censurada (portada pixelada y nombre oculto). */
     fun hiddenLockedListFor(item: Any): Int? {
+        // Camino rápido: se llama por cada tarjeta que se pinta y getNovelLists lee y
+        // deserializa preferencias. Sin categorías bloqueadas no hay nada que consultar.
+        if (!LibraryLockManager.hasHiddenCategories()) return null
         val novelId = novelIdOf(item) ?: return null
         return LibraryLockManager.firstLockedCategoryFor(
             LibraryListManager.getNovelLists(novelId)
@@ -190,8 +193,25 @@ class DownloadViewModel : ViewModel() {
     /** Nombre de la categoría que hay que desbloquear para ver [item], para el prompt. */
     fun lockedListName(item: Any): CharSequence? {
         val listId = hiddenLockedListFor(item) ?: return null
-        return readList.firstOrNull { it.id == listId }?.name
+        return listName(listId)
+    }
+
+    fun listName(listId: Int): CharSequence? =
+        readList.firstOrNull { it.id == listId }?.name
             ?: LibraryListManager.getLists().firstOrNull { it.id == listId }?.name
+
+    /** Primera categoría protegida aún bloqueada entre las novelas de lista seleccionadas.
+     * Cambiar las categorías de una novela censurada la sacaría de la categoría protegida
+     * (y la mostraría) sin haber pasado por el desbloqueo, así que antes se exige la huella. */
+    fun lockedListForSelection(): Int? {
+        if (!LibraryLockManager.hasHiddenCategories()) return null
+        val sel = _selectedNovels.value ?: return null
+        return sel.asSequence()
+            .filter { !it.isDownload }
+            .mapNotNull {
+                LibraryLockManager.firstLockedCategoryFor(LibraryListManager.getNovelLists(it.id))
+            }
+            .firstOrNull()
     }
 
     // ==== Modo selección de la biblioteca (Aniyomi) ====

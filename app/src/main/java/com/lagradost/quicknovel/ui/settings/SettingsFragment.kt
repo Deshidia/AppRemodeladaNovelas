@@ -23,6 +23,7 @@ import com.lagradost.quicknovel.R
 import com.lagradost.quicknovel.databinding.LogcatBinding
 import com.lagradost.quicknovel.mvvm.logError
 import com.lagradost.quicknovel.mvvm.safe
+import com.lagradost.quicknovel.ui.LibraryLockManager
 import com.lagradost.quicknovel.ui.clear
 import com.lagradost.quicknovel.ui.download.AnyAdapter
 import com.lagradost.quicknovel.ui.history.HistoryAdapter
@@ -542,6 +543,36 @@ class SettingsFragment : PreferenceFragmentCompat() {
         getPref(R.string.library_lists_key)?.setOnPreferenceClickListener { pref ->
             LibraryListsEditor.show(pref.context)
             return@setOnPreferenceClickListener true
+        }
+
+        // Bloqueo automático de las categorías protegidas con huella: cuánto tiempo siguen
+        // abiertas tras salir de la biblioteca (0 = se bloquean al salir).
+        getPref(R.string.library_lock_timeout_key)?.let { pref ->
+            val seconds = intArrayOf(0, 60, 300, 900)
+            val names = listOf(
+                R.string.library_lock_timeout_0,
+                R.string.library_lock_timeout_60,
+                R.string.library_lock_timeout_300,
+                R.string.library_lock_timeout_900,
+            ).map { getString(it) }
+            fun refreshSummary() {
+                val index = seconds.indexOf(LibraryLockManager.getTimeoutSeconds()).coerceAtLeast(0)
+                pref.summary = names[index]
+            }
+            refreshSummary()
+            pref.setOnPreferenceClickListener {
+                val current = seconds.indexOf(LibraryLockManager.getTimeoutSeconds()).coerceAtLeast(0)
+                activity?.showBottomDialog(
+                    names,
+                    current,
+                    getString(R.string.library_lock_timeout_dialog),
+                    false,
+                    {}) { index ->
+                    LibraryLockManager.setTimeoutSeconds(seconds[index])
+                    refreshSummary()
+                }
+                return@setOnPreferenceClickListener true
+            }
         }
 
         /*getPref(R.string.theme_key)?.setOnPreferenceClickListener {

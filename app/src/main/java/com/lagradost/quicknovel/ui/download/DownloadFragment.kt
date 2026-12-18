@@ -268,6 +268,10 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
         // this fragment was in the background.
         val previousIds = viewModel.readList.map { it.id to it.name }
         viewModel.reloadLibraryLists()
+        // Los candados pudieron cambiar fuera (restaurar copia de seguridad) y, si el bloqueo
+        // automático tiene plazo, puede que ya haya vencido mientras se estaba fuera.
+        LibraryLockManager.reloadFromStorage()
+        if (LibraryLockManager.onLibraryEntered()) viewModel.bumpLockState()
         val binding = binding ?: return
         // También cuando cambiaron los candados de las categorías (editados en Ajustes)
         val signature = tabSignature()
@@ -290,19 +294,21 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
         // capítulos: así el total de las portadas se actualiza solo, sin depender del swipe.
         // Si la web no está accesible, cada tarjeta conserva el último total detectado.
         viewModel.refreshChapterTotalsSilently()
-        // La biblioteca se volvió a bloquear en onPause: si la pestaña actual es una
-        // protegida, se pide la huella otra vez al volver (como el móvil al encenderse).
+        // Si la categoría de la pestaña actual sigue bloqueada (se bloqueó al salir o venció
+        // el plazo del bloqueo automático) se pide la huella (como el móvil al encenderse).
         updateUnlockUi(showPrompt = true)
     }
 
     override fun onPause() {
         super.onPause()
-        // Igual que un móvil al apagarse: todo lo desbloqueado en la sesión se vuelve a
-        // bloquear al salir de la biblioteca (abrir una novela, ir a Ajustes, pasar a otra
-        // pestaña de la app o cerrar la pantalla). El bump repinta las tarjetas censuradas
-        // al volver (el LiveData entrega el último valor al reactivarse los observadores).
-        LibraryLockManager.relockAll()
-        viewModel.bumpLockState()
+        // Igual que un móvil al apagarse: al salir de la biblioteca (abrir una novela, ir a
+        // Ajustes, pasar a otra pestaña o cerrar la pantalla) lo desbloqueado se vuelve a
+        // bloquear, al instante o pasado el plazo elegido en Ajustes. Girar la pantalla no
+        // cuenta como salir. El bump repinta las tarjetas censuradas al volver (el LiveData
+        // entrega el último valor al reactivarse los observadores).
+        if (LibraryLockManager.onLibraryLeft(activity?.isChangingConfigurations == true)) {
+            viewModel.bumpLockState()
+        }
     }
 
     override fun onBindingCreated(binding: FragmentDownloadsBinding) {
@@ -756,6 +762,16 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
      * ya tienen en común todas las novelas seleccionadas premarcadas. */
     private fun showSelectionCategoriesDialog() {
         val ctx = context ?: return
+        // Quitar de su categoría una novela censurada la mostraría sin desbloquear nada:
+        // primero se pide la huella de la categoría protegida y luego se vuelve a intentar.
+        val lockedId = viewModel.lockedListForSelection()
+        if (lockedId != null) {
+            LibraryLockManager.requestUnlock(activity, lockedId, viewModel.listName(lockedId)) {
+                viewModel.bumpLockState()
+                showSelectionCategoriesDialog()
+            }
+            return
+        }
         LibraryCategoriesDialog.show(ctx, viewModel.selectionCommonCategories()) { states ->
             viewModel.setSelectionCategories(states)
         }

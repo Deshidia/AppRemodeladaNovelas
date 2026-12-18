@@ -128,6 +128,12 @@
     <string name="library_list_last_one">Necesitas al menos una lista de biblioteca</string>
 
     <!-- Categorías de la biblioteca protegidas con huella (como la pantalla de bloqueo del móvil) -->
+    <string name="library_lock_timeout_title">Bloqueo automático de categorías protegidas</string>
+    <string name="library_lock_timeout_dialog">Volver a bloquear tras salir de la biblioteca</string>
+    <string name="library_lock_timeout_0">Inmediatamente</string>
+    <string name="library_lock_timeout_60">Tras 1 minuto</string>
+    <string name="library_lock_timeout_300">Tras 5 minutos</string>
+    <string name="library_lock_timeout_900">Tras 15 minutos</string>
     <string name="library_list_lock">Proteger con la huella</string>
     <string name="library_list_lock_confirm">¿Proteger \"%s\" con tu huella? Sus novelas quedarán ocultas (portada pixelada y título oculto) hasta que las desbloquees.</string>
     <string name="library_lock_unlock_chip">Desbloquear con la huella</string>
