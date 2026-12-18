@@ -278,18 +278,18 @@ class NovelUpdatesProvider : MainAPI() {
     override val searchFilters: List<SearchFilter> by lazy { buildSearchFilters() }
 
     /**
-     * Los desplegables de la pestaña de NovelUpdates, en el mismo sitio (y con el mismo estilo)
-     * que los desplegables de otros proveedores. Solo los cuatro apartados del series-finder:
-     * Novel Type y Language son listas múltiples; Genre y Tags son grupos con incluir, excluir
-     * y su combinación Y/O, tal cual los maneja el formulario web.
+     * El carrusel de filtros de la pestaña de NovelUpdates (FilterCarouselView, una fila por
+     * apartado). Solo los cuatro apartados del series-finder: Tipo de novela e Idioma son
+     * listas múltiples; Género y Etiquetas son grupos con incluir, excluir y su combinación
+     * Y/O, tal cual los maneja el formulario web.
      */
     override val pageFilterGroups: List<PageFilterGroup> by lazy {
         fun filterOf(key: String) = searchFilters.first { it.key == key }
         listOf(
-            PageFilterGroup("Novel Type", listOf(filterOf("nt"))),
-            PageFilterGroup("Language", listOf(filterOf("org"))),
-            PageFilterGroup("Genre", listOf(filterOf("gi"), filterOf("ge"), filterOf("mgi"))),
-            PageFilterGroup("Tags", listOf(filterOf("tgi"), filterOf("tge"), filterOf("mtgi"))),
+            PageFilterGroup("Tipo de novela", listOf(filterOf("nt"))),
+            PageFilterGroup("Idioma", listOf(filterOf("org"))),
+            PageFilterGroup("Género", listOf(filterOf("gi"), filterOf("ge"), filterOf("mgi"))),
+            PageFilterGroup("Etiquetas", listOf(filterOf("tgi"), filterOf("tge"), filterOf("mtgi"))),
         )
     }
 
@@ -392,50 +392,50 @@ class NovelUpdatesProvider : MainAPI() {
             pairs.map { SearchFilterOption(it.first, it.second) }
 
         val genres = options(
-            "Action" to "8", "Adult" to "280", "Adventure" to "13", "Comedy" to "17",
-            "Drama" to "9", "Ecchi" to "292", "Fantasy" to "5", "Gender Bender" to "168",
-            "Harem" to "3", "Historical" to "330", "Horror" to "343", "Josei" to "324",
-            "Martial Arts" to "14", "Mature" to "4", "Mecha" to "10", "Mystery" to "245",
-            "Psychological" to "486", "Romance" to "15", "School Life" to "6", "Sci-fi" to "11",
+            "Acción" to "8", "Adulto" to "280", "Aventura" to "13", "Comedia" to "17",
+            "Drama" to "9", "Ecchi" to "292", "Fantasía" to "5", "Cambio de género" to "168",
+            "Harén" to "3", "Histórico" to "330", "Terror" to "343", "Josei" to "324",
+            "Artes marciales" to "14", "Maduro" to "4", "Mecha" to "10", "Misterio" to "245",
+            "Psicológico" to "486", "Romance" to "15", "Vida escolar" to "6", "Ciencia ficción" to "11",
             "Seinen" to "18", "Shoujo" to "157", "Shoujo Ai" to "851", "Shounen" to "12",
-            "Shounen Ai" to "1692", "Slice of Life" to "7", "Smut" to "281", "Sports" to "1357",
-            "Supernatural" to "16", "Tragedy" to "132", "Wuxia" to "479", "Xianxia" to "480",
+            "Shounen Ai" to "1692", "Vida cotidiana" to "7", "Erótico" to "281", "Deportes" to "1357",
+            "Sobrenatural" to "16", "Tragedia" to "132", "Wuxia" to "479", "Xianxia" to "480",
             "Xuanhuan" to "3954", "Yaoi" to "560", "Yuri" to "922",
         )
-        val andOr = options("And" to "and", "Or" to "or")
+        val andOr = options("Y" to "and", "O" to "or")
 
-        // Solo los apartados pedidos: Novel Type, Language, Genre y Tags (incluir/excluir).
+        // Solo los apartados pedidos: Tipo de novela, Idioma, Género y Etiquetas (incluir/excluir).
         // El resto del finder (orden, estado, números y fechas) se deja fuera a propósito.
         return listOf(
             SearchFilter(
-                "nt", "Novel type", SearchFilterType.MULTI,
+                "nt", "Tipo de novela", SearchFilterType.MULTI,
                 options(
-                    "Light Novel" to "2443", "Published Novel" to "26874", "Web Novel" to "2444",
+                    "Novela ligera" to "2443", "Novela publicada" to "26874", "Novela web" to "2444",
                 ),
             ),
             SearchFilter(
-                "org", "Language", SearchFilterType.MULTI,
+                "org", "Idioma", SearchFilterType.MULTI,
                 options(
-                    "Chinese" to "495", "Filipino" to "9181", "Indonesian" to "9179",
-                    "Japanese" to "496", "Khmer" to "18657", "Korean" to "497",
-                    "Malaysian" to "9183", "Thai" to "9954", "Vietnamese" to "9177",
+                    "Chino" to "495", "Filipino" to "9181", "Indonesio" to "9179",
+                    "Japonés" to "496", "Jemer" to "18657", "Coreano" to "497",
+                    "Malayo" to "9183", "Tailandés" to "9954", "Vietnamita" to "9177",
                 ),
             ),
-            SearchFilter("gi", "Genres (include)", SearchFilterType.MULTI, genres),
-            SearchFilter("ge", "Genres (exclude)", SearchFilterType.MULTI, genres),
+            SearchFilter("gi", "Géneros (incluir)", SearchFilterType.MULTI, genres),
+            SearchFilter("ge", "Géneros (excluir)", SearchFilterType.MULTI, genres),
             SearchFilter(
-                "mgi", "Genres: combine with", SearchFilterType.SINGLE, andOr,
-                emptyLabel = "And (default)",
+                "mgi", "Géneros: combinar con", SearchFilterType.SINGLE, andOr,
+                emptyLabel = "Y (por defecto)",
             ),
             SearchFilter(
-                "tgi", "Tags (include)", SearchFilterType.MULTI, lazyOptions = true,
+                "tgi", "Etiquetas (incluir)", SearchFilterType.MULTI, lazyOptions = true,
             ),
             SearchFilter(
-                "tge", "Tags (exclude)", SearchFilterType.MULTI, lazyOptions = true,
+                "tge", "Etiquetas (excluir)", SearchFilterType.MULTI, lazyOptions = true,
             ),
             SearchFilter(
-                "mtgi", "Tags: combine with", SearchFilterType.SINGLE, andOr,
-                emptyLabel = "And (default)",
+                "mtgi", "Etiquetas: combinar con", SearchFilterType.SINGLE, andOr,
+                emptyLabel = "Y (por defecto)",
             ),
         )
     }

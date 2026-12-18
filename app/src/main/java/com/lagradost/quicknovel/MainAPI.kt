@@ -98,8 +98,9 @@ abstract class MainAPI {
 
     /**
      * Filtros de búsqueda que ofrece el proveedor (género, orden...), usados por sus propios
-     * desplegables ([pageFilterGroups]), por el botón de filtros de la pantalla de búsqueda
-     * (p. ej. "Filtros de NovelUpdates") y por [search] (con filtros) como `clave -> valores`.
+     * desplegables ([pageFilterGroups]) y por [search] (con filtros) como `clave -> valores`.
+     * La pantalla de búsqueda no muestra filtros por proveedor: no están estandarizados entre
+     * ellos, y ahí se piden todos los resultados.
      */
     open val searchFilters: List<SearchFilter> = emptyList()
 

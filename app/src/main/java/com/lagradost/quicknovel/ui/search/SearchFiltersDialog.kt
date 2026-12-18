@@ -21,12 +21,11 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * Diálogo de los filtros de un proveedor.
  *
- * [show] es la entrada desde la pantalla de búsqueda (el botón de filtros junto a la lupa):
- * abre el menú "Filtros de <proveedor>" con todos los [MainAPI.searchFilters] y su valor
- * actual. Los desplegables de la pestaña de inicio ([MainAPI.pageFilterGroups]) usan [showAll]
- * y [showGroup]. Un menú con varios filtros abre una lista con cada uno y su valor actual más
- * entradas para restablecerlos y aplicar; cualquier cambio se aplica por [onApply], y cancelar
- * sin cambiar nada no recarga nada.
+ * La pantalla de búsqueda ya no ofrece filtros por proveedor (no están estandarizados entre
+ * ellos): esto solo sirve a los desplegables de la pestaña de inicio ([MainAPI.pageFilterGroups]).
+ * Un grupo con varios filtros abre un menú con cada uno y su valor actual más una entrada para
+ * restablecerlos; cualquier cambio se aplica al momento por [onApply], y cancelar sin cambiar
+ * nada no recarga nada.
  */
 object SearchFiltersDialog {
     private const val OP_MIN = "min"
@@ -55,23 +54,6 @@ object SearchFiltersDialog {
         showMain(context, api, working) { values ->
             if (values != current) onApply(values)
         }
-    }
-
-    /**
-     * Menú "Filtros de <proveedor>" de la pantalla de búsqueda (el botón de filtros junto a la
-     * lupa): lista todos los [MainAPI.searchFilters] con su valor actual, más "Restablecer
-     * filtros" y "Buscar con estos filtros". Al contrario que en [showAll], aplicar siempre
-     * notifica a [onApply] para relanzar la búsqueda aunque no se haya cambiado nada.
-     */
-    fun show(
-        context: Context,
-        api: MainAPI,
-        current: Map<String, List<String>>,
-        onApply: (Map<String, List<String>>) -> Unit
-    ) {
-        val working = LinkedHashMap<String, List<String>>()
-        working.putAll(current)
-        showMain(context, api, working, onApply)
     }
 
     /** Cuántos apartados ([PageFilterGroup]) tienen algún valor elegido. */
@@ -134,6 +116,33 @@ object SearchFiltersDialog {
                 }
             }
         )
+    }
+
+    /**
+     * Editor de UN filtro suelto, sin menú intermedio ni vuelta a la ventana principal:
+     * lo usa el carrusel de filtros para los valores que no caben en chips (p. ej. las
+     * etiquetas de NovelUpdates, cientos de opciones que se descargan de la web). Aplica
+     * solo si la edición cambió algo; cancelar sin cambiar no recarga nada.
+     */
+    fun showFilterEditor(
+        context: Context,
+        api: MainAPI,
+        filter: SearchFilter,
+        current: Map<String, List<String>>,
+        onApply: (Map<String, List<String>>) -> Unit
+    ) {
+        val working = LinkedHashMap<String, List<String>>()
+        working.putAll(current)
+        val snapshot = LinkedHashMap(working)
+        val applyIfChanged = {
+            if (working != snapshot) onApply(LinkedHashMap(working))
+        }
+        when (filter.type) {
+            SearchFilterType.SINGLE -> editSingle(context, filter, working, applyIfChanged)
+            SearchFilterType.MULTI -> editMulti(context, api, filter, working, applyIfChanged)
+            SearchFilterType.NUMBER, SearchFilterType.DATE ->
+                editValue(context, filter, working, applyIfChanged)
+        }
     }
 
     /** Texto corto del desplegable de un grupo: "Cualquiera" o cuántos valores hay elegidos
