@@ -236,18 +236,14 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
         }
     }
 
-    /** Pinta el chip de desbloqueo de la pestaña actual. Con [showPrompt], además lanza
-     * el BiometricPrompt: es el comportamiento "pantalla de bloqueo del móvil" al entrar
-     * en una categoría protegida que sigue bloqueada. */
-    private fun updateUnlockUi(showPrompt: Boolean = false) {
+    /** Pinta el chip de desbloqueo de la pestaña actual. El desbloqueo es manual: la huella
+     * sólo se pide al tocar el chip o una tarjeta censurada, nunca al entrar en la pestaña. */
+    private fun updateUnlockUi() {
         val binding = binding ?: return
         val listId = currentTabListId()
         val protected = listId != 0 && LibraryLockManager.isLocked(listId)
         val stillLocked = protected && !LibraryLockManager.isUnlocked(listId)
         binding.libraryUnlockChip.isVisible = stillLocked
-        if (showPrompt && stillLocked) {
-            requestUnlockForCurrentTab()
-        }
     }
 
     /** Pide la huella para la única novela seleccionada censurada (tap en la ficha del
@@ -295,8 +291,8 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
         // Si la web no está accesible, cada tarjeta conserva el último total detectado.
         viewModel.refreshChapterTotalsSilently()
         // Si la categoría de la pestaña actual sigue bloqueada (se bloqueó al salir o venció
-        // el plazo del bloqueo automático) se pide la huella (como el móvil al encenderse).
-        updateUnlockUi(showPrompt = true)
+        // el plazo del bloqueo automático) se muestra el chip; el usuario la desbloquea a mano.
+        updateUnlockUi()
     }
 
     override fun onPause() {
@@ -496,9 +492,8 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
                 // La selección se mantiene al cambiar de categoría (Aniyomi): repinta las
                 // tarjetas visibles de la página nueva con su estado de selección.
                 (binding.viewpager.adapter as? ViewpagerAdapter)?.refreshSelectionOfPage(position)
-                // Categoría protegida: chip + prompt de huella al aterrizar en la pestaña,
-                // igual que la pantalla de bloqueo del móvil al encender.
-                updateUnlockUi(showPrompt = true)
+                // Categoría protegida: se muestra el chip de desbloqueo (manual).
+                updateUnlockUi()
             }
 
             override fun onPageScrollStateChanged(state: Int) {

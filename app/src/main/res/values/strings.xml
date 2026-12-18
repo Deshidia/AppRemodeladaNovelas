@@ -174,7 +174,7 @@
     <string name="library_lock_unlock_chip">Unlock with fingerprint</string>
     <string name="library_lock_prompt_title">Verify it\'s you</string>
     <string name="library_lock_prompt_subtitle">Unlock the category "%s"</string>
-    <string name="library_lock_hidden_name">••••••</string>
+    <string name="library_lock_hidden_name"></string>
     <string name="library_lock_cover_desc">Hidden novel, locked with fingerprint</string>
     <string name="library_lock_enable_no_auth">Set up a fingerprint or a screen lock on this device first</string>
     <string name="library_lock_unavailable">The fingerprint reader is not available right now</string>

@@ -128,13 +128,14 @@
 
         <!-- Chip "Desbloquear con la huella": aparece en las categorías protegidas que
              siguen bloqueadas. Tocarlo lanza el BiometricPrompt, igual que tocar cualquier
-             tarjeta censurada o entrar en la pestaña. -->
+             tarjeta censurada. Va abajo, por encima del botón de ordenar. El desbloqueo es
+             siempre manual: no se pide la huella solo al entrar en la pestaña. -->
         <TextView
                 android:id="@+id/libraryUnlockChip"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_gravity="center_horizontal|top"
-                android:layout_marginTop="18dp"
+                android:layout_gravity="center_horizontal|bottom"
+                android:layout_marginBottom="88dp"
                 android:paddingStart="18dp"
                 android:paddingEnd="18dp"
                 android:paddingTop="10dp"

@@ -139,7 +139,7 @@
     <string name="library_lock_unlock_chip">Desbloquear con la huella</string>
     <string name="library_lock_prompt_title">Verifica que eres tú</string>
     <string name="library_lock_prompt_subtitle">Desbloquear la categoría \"%s\"</string>
-    <string name="library_lock_hidden_name">••••••</string>
+    <string name="library_lock_hidden_name"></string>
     <string name="library_lock_cover_desc">Novela oculta, bloqueada con la huella</string>
     <string name="library_lock_enable_no_auth">Configura primero una huella o un bloqueo de pantalla en este dispositivo</string>
     <string name="library_lock_unavailable">El lector de huella no está disponible en este momento</string>
