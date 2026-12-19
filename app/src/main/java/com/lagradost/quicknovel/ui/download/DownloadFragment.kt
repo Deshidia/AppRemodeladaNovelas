@@ -182,34 +182,16 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
 
     // ==== Categorías protegidas con huella ====
 
-    /** Nombre de pestaña con icono de candado cuando la categoría está protegida. */
-    private fun tabTitle(name: String, protected: Boolean): CharSequence {
-        if (!protected) return name
-        val context = context ?: return name
-        val icon = AppCompatResources.getDrawable(context, R.drawable.ic_baseline_lock_24)
-            ?.mutate() ?: return name
-        icon.setTint(context.colorFromAttribute(R.attr.textColor))
-        icon.setBounds(0, 0, icon.intrinsicWidth, icon.intrinsicHeight)
-        val title = SpannableString("  $name")
-        title.setSpan(
-            ImageSpan(icon, ImageSpan.ALIGN_BOTTOM),
-            0,
-            1,
-            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-        )
-        return title
-    }
-
     private fun tabSignature(): Pair<List<Pair<Int, String>>, Set<Int>> =
         viewModel.readList.map { it.id to it.name } to LibraryLockManager.getLockedIds()
 
-    /** Construye las pestañas del TabLayout (Descargas + listas), con candado en las
-     * categorías protegidas con huella. */
+    /** Construye las pestañas del TabLayout (Descargas + listas). Las categorías protegidas
+     * se ven igual que las demás: nada delata que lo están. */
     private fun buildTabs(binding: FragmentDownloadsBinding) {
         binding.bookmarkTabs.apply {
             val tabs = mutableListOf<CharSequence>(getString(R.string.tab_downloads))
             for (read in viewModel.readList) {
-                tabs.add(tabTitle(read.name, LibraryLockManager.isLocked(read.id)))
+                tabs.add(read.name)
             }
             tabLayoutMediator?.detach()
             removeAllTabs()
@@ -236,14 +218,31 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
         }
     }
 
-    /** Pinta el chip de desbloqueo de la pestaña actual. El desbloqueo es manual: la huella
-     * sólo se pide al tocar el chip o una tarjeta censurada, nunca al entrar en la pestaña. */
-    private fun updateUnlockUi() {
+    /** Categoría de la última página seleccionada; null hasta que se selecciona la primera. */
+    private var lastSelectedListId: Int? = null
+
+    /** Pinta el chip de desbloqueo de la pestaña [listId] (por defecto la actual). Sólo se
+     * muestra en una categoría protegida que siga bloqueada. El desbloqueo es manual: la
+     * huella sólo se pide al tocar el chip o una tarjeta censurada, nunca al entrar. */
+    private fun updateUnlockUi(listId: Int = currentTabListId()) {
         val binding = binding ?: return
-        val listId = currentTabListId()
         val protected = listId != 0 && LibraryLockManager.isLocked(listId)
         val stillLocked = protected && !LibraryLockManager.isUnlocked(listId)
         binding.libraryUnlockChip.isVisible = stillLocked
+        // Con todo censurado ordenar no sirve de nada: se oculta mientras dura el bloqueo.
+        tabLocked = stillLocked
+        updateFabVisibility()
+    }
+
+    /** La pestaña actual es una categoría protegida que sigue bloqueada. */
+    private var tabLocked = false
+
+    /** Hay novelas seleccionadas (el botón ya se ocultaba en ese caso). */
+    private var selectionActive = false
+
+    /** "Ordenar" sólo se ve fuera del modo selección y con la categoría desbloqueada. */
+    private fun updateFabVisibility() {
+        binding?.downloadFab?.isGone = tabLocked || selectionActive
     }
 
     /** Pide la huella para la única novela seleccionada censurada (tap en la ficha del
@@ -492,8 +491,19 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
                 // La selección se mantiene al cambiar de categoría (Aniyomi): repinta las
                 // tarjetas visibles de la página nueva con su estado de selección.
                 (binding.viewpager.adapter as? ViewpagerAdapter)?.refreshSelectionOfPage(position)
-                // Categoría protegida: se muestra el chip de desbloqueo (manual).
-                updateUnlockUi()
+                // Se usa la categoría de la página que se acaba de seleccionar: currentTab
+                // todavía apunta a la anterior (ver arriba), por eso el chip de la categoría
+                // protegida se quedaba también en la pestaña siguiente.
+                val listId = viewModel.listIdForTab(position)
+                // Salir de una categoría la vuelve a bloquear al instante: al cambiar de
+                // pestaña no queda nada desbloqueado. La primera selección y las repetidas
+                // (recrear la vista, repintar las pestañas) no cuentan como salir.
+                val previous = lastSelectedListId
+                lastSelectedListId = listId
+                if (previous != null && previous != listId && LibraryLockManager.relockAll()) {
+                    viewModel.bumpLockState()
+                }
+                updateUnlockUi(listId)
             }
 
             override fun onPageScrollStateChanged(state: Int) {
@@ -620,7 +630,8 @@ class DownloadFragment : BaseFragment<FragmentDownloadsBinding>(
             root.animate().alpha(1f).translationY(0f).setDuration(220L).start()
         }
 
-        binding?.downloadFab?.isGone = selecting
+        selectionActive = selecting
+        updateFabVisibility()
         selectionBackCallback?.isEnabled = selecting
 
         // Aniyomi: la mini ficha sólo es parte del carrusel con UNA novela seleccionada;

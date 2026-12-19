@@ -22,7 +22,6 @@ import com.lagradost.nicehttp.requestCreator
 import com.lagradost.quicknovel.BaseApplication.Companion.getKey
 import com.lagradost.quicknovel.BaseApplication.Companion.removeKey
 import com.lagradost.quicknovel.BaseApplication.Companion.setKey
-import com.lagradost.quicknovel.USER_AGENT
 import android.util.Log
 import android.webkit.CookieManager
 import com.lagradost.quicknovel.network.BackgroundWebView
@@ -37,7 +36,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
@@ -367,11 +368,31 @@ class NovelUpdatesProvider : MainAPI() {
         return "$mainUrl/series-finder/?$queryString"
     }
 
-    /** Las etiquetas son cientos: se leen del propio formulario de la web (select#tags_include). */
+    /**
+     * Las etiquetas son cientos: se leen del propio formulario de la web (select#tags_include).
+     * El carrusel pide «incluir» y «excluir» a la vez y los dos comparten la MISMA lista: con
+     * el mutex solo se descarga una vez — el segundo entra al acabar el primero y encuentra
+     * [cachedTags] llena — y si la web se resiste (Cloudflare, red lenta) hay un reintento.
+     */
     override suspend fun loadSearchFilterOptions(filter: SearchFilter): List<SearchFilterOption> {
         if (!filter.lazyOptions) return filter.options
         cachedTags?.let { return it }
+        return tagsMutex.withLock {
+            cachedTags?.let { return it }
+            try {
+                fetchTagOptions()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Un respiro y se vuelve a intentar: la primera suele quedar a medias
+                // cuando el WebView aún está resolviendo el bloqueo de la web.
+                delay(1500)
+                fetchTagOptions()
+            }
+        }
+    }
 
+    private suspend fun fetchTagOptions(): List<SearchFilterOption> {
         val document = getDocument("$mainUrl/series-finder/?sf=1")
         val options = document
             .select("select#tags_include option, select[name=tgi] option, select#tags_exclude option")
@@ -1152,17 +1173,15 @@ class NovelUpdatesProvider : MainAPI() {
 
     /**
      * El User-Agent con el que se piden las páginas: la cookie `cf_clearance` solo vale con el
-     * mismo que la obtuvo. Las fichas y los /extnu/ ganan la clearance en el [BackgroundWebView],
-     * que NO modifica el UA del sistema: las réplicas directas tienen que presentarse con ese
-     * MISMO UA real. Antes se usaba el de WebViewResolver —que el bypass desacoplado deja
-     * "chromeificado"— y Cloudflare rechazaba la clearance recién ganada en pantalla: la ficha
-     * cargaba bien por WebView y el /extnu/ inmediatamente después daba 403 directo.
+     * mismo que la obtuvo. La clearance la gana el [BackgroundWebView], cuyo UA ya NO es el del
+     * sistema: se le quitaron las marcas de WebView ("; wv" y " Version/4.0") porque con ellas
+     * Cloudflare clasifica al WebView como bot y su desafío no se completa nunca (ver
+     * [BackgroundWebView.userAgent]). Estas réplicas directas tienen que presentarse con ese
+     * MISMO UA chromeizado, o Cloudflare rechaza la clearance recién ganada: la ficha cargaba
+     * bien por WebView y el /extnu/ inmediatamente después daba 403 directo.
      */
     private fun browserHeaders(): Map<String, String> {
-        val ua = WebViewResolver.getSystemUserAgent()
-            ?: WebViewResolver.webViewUserAgent
-            ?: WebViewResolver.getWebViewUserAgent()
-            ?: USER_AGENT
+        val ua = BackgroundWebView.userAgent()
         return MainActivity.app.defaultHeaders + mapOf("user-agent" to ua)
     }
 
@@ -1213,8 +1232,17 @@ class NovelUpdatesProvider : MainAPI() {
     private fun isRealPage(document: Document): Boolean =
         document.title().contains("Novel Updates", ignoreCase = true)
 
-    private fun blockedError() = ErrorLoadingException(
-        "NovelUpdates no respondió (Cloudflare). Inténtalo de nuevo en unos segundos"
+    /**
+     * El motivo ([reason]) entra en el mensaje visible: la pantalla de error pasa a decir en qué
+     * paso murió la carga (timeout del WebView, error de red, página no real...) en vez del
+     * genérico "no respondió (Cloudflare)", que no distingue un challenge de una red caída.
+     */
+    private fun blockedError(reason: String? = null) = ErrorLoadingException(
+        buildString {
+            append("NovelUpdates no respondió (Cloudflare)")
+            if (!reason.isNullOrBlank()) append(" — $reason")
+            append(". Inténtalo de nuevo en unos segundos")
+        }
     )
 
     /**
@@ -1238,8 +1266,14 @@ class NovelUpdatesProvider : MainAPI() {
         script: (Int) -> String
     ): String? {
         if (BackgroundWebView.isAvailable()) {
-            return BackgroundWebView.run(url, script(polls), timeoutSeconds, referer, lockTimeoutSeconds)
+            val html = BackgroundWebView.run(
+                url, script(polls), timeoutSeconds, referer, lockTimeoutSeconds
+            )
+            if (html == null) dbg("WebView en ventana falló: ${BackgroundWebView.lastFailureText()}")
+            return html
         }
+        dbg("sin pantalla: WebView desacoplado (no pasa Turnstile)")
+        BackgroundWebView.noteFailure("sin pantalla; se usó el WebView desacoplado, que no pasa Turnstile")
         return WebViewResolver(
             scriptToFinish = script(DETACHED_POLLS),
             useOkhttp = false,
@@ -1255,8 +1289,15 @@ class NovelUpdatesProvider : MainAPI() {
         val html = browserFetch(url, LIST_TIMEOUT_SECONDS, LIST_LOCK_SECONDS, polls = LIST_POLLS) { polls ->
             pageScript(polls)
         }
-        val document = html?.let { Jsoup.parse(it, url) }
-        if (document == null || !isRealPage(document)) throw blockedError()
+        if (html == null) {
+            throw blockedError("WebView: ${BackgroundWebView.lastFailureText().ifBlank { "sin resultado" }}")
+        }
+        val document = Jsoup.parse(html, url)
+        if (!isRealPage(document)) {
+            throw blockedError(
+                "WebView: la página cargada no es la real (título: \"${document.title().take(80)}\")"
+            )
+        }
         return document
     }
 
@@ -1774,6 +1815,9 @@ class NovelUpdatesProvider : MainAPI() {
 
         @Volatile
         var cachedTags: List<SearchFilterOption>? = null
+
+        /** Una sola descarga de etiquetas aunque «incluir» y «excluir» la pidan a la vez. */
+        val tagsMutex = Mutex()
 
         // "(4.4)"
         val RATING_REGEX = Regex("(\\d+(?:\\.\\d+)?)")

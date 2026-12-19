@@ -78,6 +78,10 @@ fun Long.divCeil(other: Long): Long {
 }
 
 object UIHelper {
+    /** Fuerza de la censura de portadas: factor de reducción previo y radio del desenfoque. */
+    private const val CENSOR_BLUR_SCALE = 0.125f
+    private const val CENSOR_BLUR_RADIUS = 6
+
     fun String?.html(): Spanned {
         return getHtmlText(this?.trim()?.replace("\n", "<br>") ?: return "".toSpanned())
     }
@@ -252,7 +256,7 @@ object UIHelper {
         radius: Int = 0,
         sample: Int = 3,
         skipCache: Boolean = true,
-        /** Censura por pixelado (categorías de la biblioteca protegidas con huella). */
+        /** Censura por desenfoque (categorías de la biblioteca protegidas con huella). */
         censored: Boolean = false,
 
         //colorCallback: ((Palette) -> Unit)? = null,
@@ -270,7 +274,9 @@ object UIHelper {
                     radius = radius
                 )
             )
-            if (censored) add(PixelationTransformation())
+            // Desenfoque fuerte: se reduce a 1/8 y se difumina con radio 6, de modo que sólo
+            // queda la mancha de color de la portada. El ImageView la amplía suavizada.
+            if (censored) add(BlurTransformation(radius = CENSOR_BLUR_RADIUS, scale = CENSOR_BLUR_SCALE))
         }
 
         when (uiImage) {

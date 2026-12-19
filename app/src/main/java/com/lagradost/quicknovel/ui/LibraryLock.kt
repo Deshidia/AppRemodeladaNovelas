@@ -130,9 +130,12 @@ object LibraryLockManager {
     /** La novela se censura si pertenece a alguna categoría protegida aún bloqueada. */
     fun isNovelHidden(listIds: Set<Int>): Boolean = firstLockedCategoryFor(listIds) != null
 
-    /** Vuelve a bloquear todas las categorías desbloqueadas. */
-    fun relockAll() {
+    /** Vuelve a bloquear todas las categorías desbloqueadas.
+     * @return true si había alguna desbloqueada (y por tanto hay que repintar). */
+    fun relockAll(): Boolean {
+        val hadUnlocked = unlockedNow.isNotEmpty()
         unlockedNow.clear()
+        return hadUnlocked
     }
 
     private fun markUnlocked(listId: Int) {

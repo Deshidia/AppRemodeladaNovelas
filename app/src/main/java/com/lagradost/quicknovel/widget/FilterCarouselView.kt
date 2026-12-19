@@ -18,10 +18,10 @@ import androidx.core.graphics.ColorUtils
 import com.lagradost.quicknovel.R
 
 /**
- * Carrusel de filtros de un proveedor en la pestaña de inicio (p. ej. NovelUpdates), al estilo
- * del «ranking-filter» de Ranobes: una fila por apartado, con la etiqueta a la izquierda y los
- * chips que se desplazan con el dedo, en vez del botón que abría la ventana de filtros. Cada
- * opción se elige tocándola, como se hacía dentro de la ventana.
+ * Carrusel de filtros de un proveedor en la pestaña de inicio (p. ej. NovelUpdates): UNA fila
+ * horizontal con todos los apartados dentro —el nombre de cada uno como chip de título no
+ * tocable ([Chip.isHeader])— que se desplaza con el dedo, en vez del botón que abría la
+ * ventana de filtros. Cada opción se elige tocándola, como se hacía dentro de la ventana.
  *
  * El widget es tinto: quien lo usa construye las filas y las repinta con [setRows] cada vez
  * que cambian los valores; él solo pinta chips según su estado y avisa de los toques en
@@ -54,7 +54,8 @@ class FilterCarouselView @JvmOverloads constructor(
      * Un chip. Con [altKey] es tri-estado: elegir la opción en [key] (incluir) o en [altKey]
      * (excluir). Las [isAction] no cambian valores: su toque lo resuelve quien puso las filas
      * (abrir un diálogo, restablecer). [isSingle] marca elección única (p. ej. Y/O): tocar
-     * otra opción sustituye a la elegida, no se acumula.
+     * otra opción sustituye a la elegida, no se acumula. Las [isHeader] son los títulos de
+     * cada apartado dentro de la fila: no se tocan ni llevan fondo.
      */
     data class Chip(
         val key: String,
@@ -64,6 +65,7 @@ class FilterCarouselView @JvmOverloads constructor(
         val altKey: String? = null,
         val isSingle: Boolean = false,
         val isAction: Boolean = false,
+        val isHeader: Boolean = false,
     )
 
     data class Row(val id: String, val label: String?, val chips: List<Chip>)
@@ -181,8 +183,10 @@ class FilterCarouselView @JvmOverloads constructor(
                         LayoutParams.WRAP_CONTENT
                     ).apply { rightMargin = dp(6) }
                     tag = position
-                    setOnClickListener {
-                        onChipTapped?.invoke(chips[it.tag as Int])
+                    if (!chip.isHeader) {
+                        setOnClickListener {
+                            onChipTapped?.invoke(chips[it.tag as Int])
+                        }
                     }
                 }
                 style(view, chip)
@@ -210,6 +214,15 @@ class FilterCarouselView @JvmOverloads constructor(
      */
     private fun style(view: TextView, chip: Chip) {
         view.text = chip.label
+        if (chip.isHeader) {
+            // Título de apartado dentro de la fila: texto tenue y en negrita, sin fondo ni
+            // sombra de toque. No se elige: solo ordena el carrusel.
+            view.setTextColor(dimTextColor)
+            view.paintFlags = view.paintFlags and Paint.STRIKE_THRU_TEXT_FLAG.inv()
+            view.setTypeface(view.typeface, Typeface.BOLD)
+            view.background = null
+            return
+        }
         view.setTextColor(if (chip.state == STATE_EXCLUDED) dimTextColor else textColor)
         view.paintFlags = if (chip.state == STATE_EXCLUDED) {
             view.paintFlags or Paint.STRIKE_THRU_TEXT_FLAG

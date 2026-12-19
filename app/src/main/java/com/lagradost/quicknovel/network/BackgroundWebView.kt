@@ -14,6 +14,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.lagradost.quicknovel.CommonActivity
+import com.lagradost.quicknovel.USER_AGENT
 import com.lagradost.quicknovel.util.Coroutines.main
 import com.lagradost.quicknovel.util.Coroutines.runOnMainThread
 import kotlinx.coroutines.CompletableDeferred
@@ -67,6 +68,26 @@ object BackgroundWebView {
     fun isAvailable(): Boolean {
         val activity = CommonActivity.activity
         return activity != null && !activity.isFinishing
+    }
+
+    /**
+     * El UA con el que el WebView de fondo carga las páginas, y el MISMO que después deben
+     * usar las réplicas directas del proveedor (la cookie `cf_clearance` va ligada al UA que
+     * la ganó).
+     *
+     * Se parte del UA del sistema quitándole las dos marcas que delatan un WebView —
+     * "; wv" y " Version/4.0"—: con ellas Cloudflare clasifica el navegador como bot y le
+     * da un desafío que no se completa nunca en segundo plano. Con el UA resultante,
+     * idéntico al Chrome real del dispositivo, el desafío se resuelve solo igual que en el
+     * navegador. (Antes el UA no se tocaba y el ranking se quedaba en "Just a moment..."
+     * hasta el timeout.)
+     */
+    fun userAgent(): String {
+        val system = WebViewResolver.getSystemUserAgent()
+            ?: WebViewResolver.webViewUserAgent
+            ?: WebViewResolver.getWebViewUserAgent()
+            ?: USER_AGENT
+        return system.replace("; wv)", ")").replace(" Version/4.0", "").trim()
     }
 
     private val STATIC_EXTENSIONS = listOf(
@@ -166,7 +187,9 @@ object BackgroundWebView {
                         settings.databaseEnabled = true
                         settings.loadsImagesAutomatically = false
                         settings.blockNetworkImage = true
-                        // El user agent no se toca: Cloudflare se rompe si se cambia
+                        // UA chromeizado (ver [userAgent]): sin "; wv" ni " Version/4.0",
+                        // Cloudflare deja resolver el desafío; el del sistema no pasa nunca
+                        settings.userAgentString = userAgent()
                         CookieManager.getInstance().setAcceptCookie(true)
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                         addJavascriptInterface(Bridge(deferred), "NativeAndroid")

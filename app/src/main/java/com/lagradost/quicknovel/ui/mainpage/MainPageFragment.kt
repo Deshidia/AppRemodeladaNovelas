@@ -434,8 +434,8 @@ class MainPageFragment : BaseFragment<FragmentMainpageBinding>(
                 refreshRanking(emptyMap())
             } else if (genreChip == null) {
                 // Proveedor con apartados propios pero sin el ranking (p. ej. NovelUpdates):
-                // sus opciones van en un carrusel, una fila por apartado, al estilo del
-                // ranking-filter de Ranobes: cada carrusel se desplaza con el dedo y cada
+                // sus opciones van en UNA única fila (carrusel) que se desplaza con el dedo,
+                // con el nombre de cada apartado como título dentro de la propia fila; cada
                 // opción se elige tocándola, sin pasar por la ventana de filtros.
                 val carousel = FilterCarouselView(filterColumn.context)
                 filterColumn.addView(
@@ -519,19 +519,21 @@ class MainPageFragment : BaseFragment<FragmentMainpageBinding>(
     }
 
     /**
-     * Filas del carrusel para los apartados del proveedor, con el valor actual de cada
-     * filtro pintado en el estado de sus chips:
+     * La ÚNICA fila del carrusel, con todos los apartados del proveedor seguidos y el valor
+     * actual de cada filtro pintado en el estado de sus chips. Cada apartado empieza con un
+     * chip de título no tocable (el nombre del apartado), para que la fila se entienda al
+     * desplazarla:
      *
      *  - Pareja incluir/excluir con las mismas opciones (Género y Etiquetas de
      *    NovelUpdates): un chip por opción que recorre libre → incluir → excluir → libre,
-     *    más el Y/O de combinar al principio de la fila.
+     *    más el Y/O de combinar tras el título.
      *  - Multi sencillo (Tipo de novela, Idioma): un chip por opción, se acumulan.
      *  - Elección única: chips que se sustituyen entre sí (tocar el activo la suelta).
      *  - Las opciones «lazy» (Etiquetas: cientos, se descargan de la web) entran como
      *    chips en cuanto están en [loaded]; mientras no lleguen, un chip que abre su
      *    editor. Números y fechas (valores escritos) siempre abren su editor.
      *
-     * Cierra con un chip «Restablecer filtros» en su propia fila.
+     * Cierra con un chip «Restablecer filtros» al final de la fila.
      */
     private fun carouselRows(
         groups: List<PageFilterGroup>,
@@ -539,10 +541,18 @@ class MainPageFragment : BaseFragment<FragmentMainpageBinding>(
         values: Map<String, List<String>>,
         loaded: Map<String, List<SearchFilterOption>>,
     ): List<FilterCarouselView.Row> {
-        val rows = ArrayList<FilterCarouselView.Row>()
+        val chips = ArrayList<FilterCarouselView.Chip>()
         for (group in groups) {
             val multi = group.filters.filter { it.type == SearchFilterType.MULTI }
             val singles = group.filters.filter { it.type == SearchFilterType.SINGLE }
+
+            // Título del apartado dentro de la propia fila (no se toca).
+            chips += FilterCarouselView.Chip(
+                key = group.filters.first().key,
+                value = null,
+                label = group.label,
+                isHeader = true,
+            )
 
             // Multis con opciones a mano: las suyas o, si son «lazy» (Etiquetas), las
             // descargadas; mientras no lleguen van a [pending] como chips de editor.
@@ -553,9 +563,7 @@ class MainPageFragment : BaseFragment<FragmentMainpageBinding>(
                 if (options == null) pending += filter else ready += filter to options
             }
 
-            val chips = ArrayList<FilterCarouselView.Chip>()
-
-            // «Combinar con» (Y/O): al principio de la fila, junto a la etiqueta.
+            // «Combinar con» (Y/O): tras el título del apartado.
             for (single in singles) {
                 for (option in single.options) {
                     chips += FilterCarouselView.Chip(
@@ -628,29 +636,16 @@ class MainPageFragment : BaseFragment<FragmentMainpageBinding>(
                     isAction = true,
                 )
             }
-
-            if (chips.isNotEmpty()) {
-                rows += FilterCarouselView.Row(
-                    id = group.filters.first().key,
-                    label = group.label,
-                    chips = chips,
-                )
-            }
         }
 
-        rows += FilterCarouselView.Row(
-            id = FilterCarouselView.ACTION_RESET,
-            label = null,
-            chips = listOf(
-                FilterCarouselView.Chip(
-                    key = FilterCarouselView.ACTION_RESET,
-                    value = null,
-                    label = context.getString(R.string.search_filters_reset),
-                    isAction = true,
-                )
-            ),
+        // «Restablecer filtros» cierra la fila, al final del carrusel.
+        chips += FilterCarouselView.Chip(
+            key = FilterCarouselView.ACTION_RESET,
+            value = null,
+            label = context.getString(R.string.search_filters_reset),
+            isAction = true,
         )
-        return rows
+        return listOf(FilterCarouselView.Row(id = "carrusel", label = null, chips = chips))
     }
 
     /** Nuevo valor de los filtros tras tocar un chip del carrusel (no acción). */
