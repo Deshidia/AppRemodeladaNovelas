@@ -83,6 +83,7 @@ dependencies {
     //noinspection NewerVersionAvailable
     implementation "com.fasterxml.jackson.module:jackson-module-kotlin:2.13.1" // DO NOT CHANGE
     implementation "androidx.preference:preference-ktx:1.2.1"
+    implementation "androidx.webkit:webkit:1.12.1" // quitar la cabecera X-Requested-With de los WebView
     implementation "me.xdrop:fuzzywuzzy:1.4.0"
 
     //implementation('com.positiondev.epublib:epublib-core:3.1') {

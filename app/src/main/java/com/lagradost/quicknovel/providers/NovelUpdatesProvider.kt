@@ -26,6 +26,7 @@ import android.util.Log
 import android.webkit.CookieManager
 import com.lagradost.quicknovel.network.BackgroundWebView
 import com.lagradost.quicknovel.network.LoginWebView
+import com.lagradost.quicknovel.network.VerificationWebView
 import com.lagradost.quicknovel.network.WebViewResolver
 import com.lagradost.quicknovel.network.utils.CookiesUtils
 import com.lagradost.quicknovel.newChapterData
@@ -164,6 +165,17 @@ class NovelUpdatesProvider : MainAPI() {
      */
     @Volatile
     private var extnuBlockedUntil = 0L
+
+    /** Un solo diálogo de verificación a la vez ([browserFetchVerified]). */
+    private val verifyMutex = Mutex()
+
+    /** Cuándo la persona superó la última verificación (sin segundo diálogo durante un rato). */
+    @Volatile
+    private var verifiedAt = 0L
+
+    /** Cuándo cerró o dejó caducar el último diálogo: no se le insiste durante un rato. */
+    @Volatile
+    private var verifyDismissedAt = 0L
 
     /** Última ficha abierta: es el `Referer` natural al abrir un capítulo. */
     @Volatile
@@ -550,6 +562,11 @@ class NovelUpdatesProvider : MainAPI() {
 
         if (parsed.chapters.isEmpty()) {
             when {
+                // Sin tabla en la ficha: no es una serie vacía, es una carga incompleta
+                parsed.rowCount == -1 -> throw ErrorLoadingException(
+                    "La ficha de NovelUpdates cargó sin la lista de capítulos (verificación de " +
+                            "Cloudflare a medias). Inténtalo de nuevo en unos segundos"
+                )
                 // Con la tabla sin filas: serie sin capítulos publicados todavía
                 parsed.rowCount == 0 -> Unit
                 // Sin sesión ni la API ni nada entrega enlaces: solo aquí el login es imprescindible
@@ -700,10 +717,10 @@ class NovelUpdatesProvider : MainAPI() {
 
         dbg("ficha por WebView: $url")
         val started = System.currentTimeMillis()
-        val combined = browserFetch(
+        val combined = browserFetchVerified(
             url, SERIES_TIMEOUT_SECONDS, SERIES_LOCK_SECONDS, polls = SERIES_POLLS
         ) { polls -> seriesScript(polls) }
-            ?: throw blockedError()
+            ?: throw blockedError(BackgroundWebView.lastFailureText().ifBlank { null })
         dbg("WebView devolvió ${combined.length} bytes en ${System.currentTimeMillis() - started} ms")
         val page = Jsoup.parse(combined.substringBefore(CHAPTERS_MARKER), url)
         if (!isRealPage(page)) throw blockedError()
@@ -741,7 +758,8 @@ class NovelUpdatesProvider : MainAPI() {
         }
 
         val pair = page to raw
-        seriesCache[url] = pair
+        // Una ficha sin tabla no se recuerda: reabrirla tiene que volver a pedirla
+        if (raw?.contains("#DIAG\t-1") != true) seriesCache[url] = pair
         return pair
     }
 
@@ -1268,7 +1286,10 @@ class NovelUpdatesProvider : MainAPI() {
     ): String? {
         if (BackgroundWebView.isAvailable()) {
             val html = BackgroundWebView.run(
-                url, script(polls), timeoutSeconds, referer, lockTimeoutSeconds
+                url, script(polls), timeoutSeconds, referer, lockTimeoutSeconds,
+                // Si hay quien pueda resolver la verificación a mano, no se espera al timeout
+                // entero con el desafío atascado: se le cede el turno enseguida
+                challengeGiveUpSeconds = if (canVerifyInDialog()) CHALLENGE_GIVE_UP_SECONDS else 0L
             )
             if (html == null) dbg("WebView en ventana falló: ${BackgroundWebView.lastFailureText()}")
             return html
@@ -1282,12 +1303,91 @@ class NovelUpdatesProvider : MainAPI() {
         ).resolveUsingWebView(requestCreator("GET", url)).first as? String
     }
 
+    /** Hay pantalla donde mostrar el diálogo y la persona no lo descartó hace poco. */
+    private fun canVerifyInDialog(): Boolean =
+        BackgroundWebView.isAvailable() &&
+            System.currentTimeMillis() - verifyDismissedAt > VERIFY_COOLDOWN_MS
+
+    /**
+     * Expresión para [VerificationWebView]: instala en la página visible el puente
+     * `NativeAndroid` que esperan los scripts del WebView de fondo (aquí solo guarda el
+     * resultado) y arranca el script UNA vez por documento; devuelve el resultado cuando exista.
+     * Así la misma lógica (ranking, ficha + tabla, /extnu/) vale dentro del diálogo.
+     */
+    private fun dialogExpression(script: String) = """
+        (function() {
+            if (!window.__nuDialog) {
+                window.__nuDialog = true;
+                window.__nuResult = null;
+                window.NativeAndroid = { onElementFound: function(r) { if (r) { window.__nuResult = r; } } };
+                $script
+            }
+            return window.__nuResult;
+        })()
+    """.trimIndent()
+
+    /**
+     * Nivel 3 de la red. Primero el WebView invisible ([browserFetch]); si no consigue pasar
+     * Cloudflare (Turnstile no se resuelve solo en segundo plano en muchos dispositivos) se abre
+     * el diálogo VISIBLE ([VerificationWebView]) para que la persona marque la verificación, y
+     * dentro del propio diálogo corre el mismo script, así que devuelve lo mismo que
+     * [browserFetch]. Antes aquí no había plan B: la carga moría con "NovelUpdates no respondió".
+     *
+     * Con la verificación superada la cf_clearance queda en las cookies del sistema, se levantan
+     * las pausas del camino directo y de /extnu/, y las cargas siguientes ya pasan sin diálogo.
+     * Si otra carga la superó hace un momento no se abre un segundo diálogo, solo se reintenta
+     * el WebView oculto; si la persona lo cierra, no se le vuelve a abrir durante [VERIFY_COOLDOWN_MS].
+     */
+    private suspend fun browserFetchVerified(
+        url: String,
+        timeoutSeconds: Long,
+        lockTimeoutSeconds: Long,
+        referer: String? = null,
+        polls: Int,
+        script: (Int) -> String
+    ): String? {
+        browserFetch(url, timeoutSeconds, lockTimeoutSeconds, referer, polls, script)?.let { return it }
+        if (!canVerifyInDialog()) return null
+
+        dbg("el WebView oculto no pasó Cloudflare; se pide la verificación a la persona")
+        val fromDialog: String = verifyMutex.withLock {
+            val now = System.currentTimeMillis()
+            when {
+                now - verifyDismissedAt < VERIFY_COOLDOWN_MS -> null
+                // Otra carga acaba de superarla: "" = sin resultado propio, solo reintentar
+                now - verifiedAt < VERIFY_FRESH_MS -> ""
+                else -> {
+                    val value = VerificationWebView.open(
+                        url, dialogExpression(script(VERIFY_POLLS)), VERIFY_TIMEOUT_SECONDS
+                    )
+                    if (value == null) {
+                        verifyDismissedAt = System.currentTimeMillis()
+                    } else {
+                        verifiedAt = System.currentTimeMillis()
+                        runCatching { CookieManager.getInstance().flush() }
+                    }
+                    value
+                }
+            }
+        } ?: run {
+            BackgroundWebView.noteFailure("verificación manual cancelada o sin completar")
+            return null
+        }
+
+        // Clearance ganada: Cloudflare está dejando pasar, se levantan las pausas
+        directBlockedUntil = 0L
+        directFailures = 0
+        extnuBlockedUntil = 0L
+        if (fromDialog.isNotEmpty()) return fromDialog
+        return browserFetch(url, timeoutSeconds, lockTimeoutSeconds, referer, polls, script)
+    }
+
     private suspend fun getDocument(url: String, allowWebView: Boolean = true): Document {
         // [directDocument] ya solo devuelve páginas reales y gestiona el bloqueo exponencial
         directDocument(url)?.let { return it }
         if (!allowWebView) throw blockedError()
 
-        val html = browserFetch(url, LIST_TIMEOUT_SECONDS, LIST_LOCK_SECONDS, polls = LIST_POLLS) { polls ->
+        val html = browserFetchVerified(url, LIST_TIMEOUT_SECONDS, LIST_LOCK_SECONDS, polls = LIST_POLLS) { polls ->
             pageScript(polls)
         }
         if (html == null) {
@@ -1446,7 +1546,7 @@ class NovelUpdatesProvider : MainAPI() {
 
         dbg("extnu por WebView")
         val started = System.currentTimeMillis()
-        val href = browserFetch(
+        val href = browserFetchVerified(
             extnuUrl, EXTNU_TIMEOUT_SECONDS, EXTNU_LOCK_SECONDS, referer, polls = EXTNU_POLLS
         ) { polls -> extnuScript(polls) }
         val target = href?.takeIf { it.startsWith("http") && !it.contains("novelupdates.com", true) }
@@ -1553,6 +1653,18 @@ class NovelUpdatesProvider : MainAPI() {
          * Turnstile ya en mejor momento—.
          */
         const val EXTNU_BACKOFF_MS = 30_000L
+
+        /**
+         * Verificación manual ([browserFetchVerified]). El WebView oculto cede el turno si pasados
+         * [CHALLENGE_GIVE_UP_SECONDS] sigue en el intersticial; el diálogo espera a la persona
+         * [VERIFY_TIMEOUT_SECONDS]; tras superarla no se abre otro durante [VERIFY_FRESH_MS], y
+         * si lo cierra no se le insiste durante [VERIFY_COOLDOWN_MS].
+         */
+        const val CHALLENGE_GIVE_UP_SECONDS = 15L
+        const val VERIFY_TIMEOUT_SECONDS = 120L
+        const val VERIFY_POLLS = 400 // consultas cada 300 ms (~120 s)
+        const val VERIFY_FRESH_MS = 60_000L
+        const val VERIFY_COOLDOWN_MS = 3 * 60_000L
 
         /** Fichas en memoria ([seriesCache]). */
         const val SERIES_CACHE_SIZE = 12
@@ -1775,7 +1887,10 @@ class NovelUpdatesProvider : MainAPI() {
                             } else {
                                 var all = document.querySelectorAll('table#myTable > tbody > tr');
                                 var sample = all.length > 0 ? all[0].outerHTML.replace(/\s+/g, ' ').slice(0, 400) : '';
-                                chapters = '$ROWS_HEADER\n#DIAG\t' + all.length + '\t' + sample;
+                                // -1 = la tabla NO está en la página (desafío de Cloudflare a medias o
+                                // cambio de la web); 0 = la tabla está pero sin filas (serie vacía)
+                                var nrows = document.querySelector('table#myTable') ? all.length : -1;
+                                chapters = '$ROWS_HEADER\n#DIAG\t' + nrows + '\t' + sample;
                             }
                         }
                         NativeAndroid.onElementFound(page + '$CHAPTERS_MARKER' + chapters);

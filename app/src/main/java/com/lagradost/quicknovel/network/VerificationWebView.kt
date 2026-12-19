@@ -71,6 +71,10 @@ object VerificationWebView {
                         webViewClient = WebViewClient()
                     }
                     webView = view
+                    // Misma identidad que el WebView de fondo (UA chromeizado, sin X-Requested-With):
+                    // la cf_clearance que gane la persona aquí tiene que valer para las peticiones
+                    // posteriores, que van con ese UA; con el UA de WebView no valdría
+                    BackgroundWebView.applyBrowserIdentity(view.settings, url)
                     val created = AlertDialog.Builder(activity)
                         .setTitle(R.string.site_verification_title)
                         .setView(view)

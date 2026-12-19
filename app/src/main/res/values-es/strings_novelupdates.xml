@@ -2,6 +2,7 @@
 <!-- Textos del proveedor NovelUpdates y de los filtros de búsqueda. Archivo aparte a propósito:
      así no hay que tocar strings.xml. -->
 <resources>
+    <string name="site_verification_title">Completa la verificación del sitio</string>
     <string name="search_filters_title">Opciones de búsqueda</string>
     <string name="search_filters_for">Filtros de %1$s</string>
     <string name="search_filters_for_count">Filtros de %1$s (%2$d)</string>

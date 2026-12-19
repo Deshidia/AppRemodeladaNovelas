@@ -11,8 +11,11 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewFeature
 import com.lagradost.quicknovel.CommonActivity
 import com.lagradost.quicknovel.USER_AGENT
 import com.lagradost.quicknovel.util.Coroutines.main
@@ -106,6 +109,33 @@ object BackgroundWebView {
         CloudflareKiller.hostUserAgent[host] = ua
     }
 
+    /**
+     * Identidad de navegador para un WebView que va a pasar por Cloudflare: el UA chromeizado
+     * ([userAgent]), anotado como el del host de [url] (la clearance va ligada a él), y sin la
+     * cabecera `X-Requested-With: <paquete de la app>` que Android WebView añade a TODAS sus
+     * peticiones y que Chrome no envía: es una de las señales con las que Cloudflare distingue
+     * un WebView embebido de un navegador, y con ella el desafío puede no completarse nunca.
+     * Lo usan [BackgroundWebView] y [LoginWebView], para que el desafío del login y el de las
+     * fichas se resuelvan con la MISMA identidad y su cf_clearance valga para las réplicas.
+     */
+    fun applyBrowserIdentity(settings: WebSettings, url: String) {
+        settings.userAgentString = userAgent()
+        rememberUserAgentFor(url)
+        runCatching {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                // Lista vacía: no se envía X-Requested-With a ningún origen
+                WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, emptySet())
+            }
+        }.onFailure { Log.d(TAG, "no se pudo quitar X-Requested-With: ${it.message}") }
+    }
+
+    /** El título de la página es el de un intersticial de Cloudflare (aún sin resolver). */
+    private fun isChallengeTitle(title: String?): Boolean {
+        val t = title?.lowercase().orEmpty()
+        return t.contains("just a moment") || t.contains("un momento") ||
+            t.contains("attention required") || t.contains("checking your browser")
+    }
+
     private val STATIC_EXTENSIONS = listOf(
         ".css", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico",
         ".woff", ".woff2", ".ttf", ".otf", ".mp4", ".webm", ".mp3"
@@ -157,9 +187,14 @@ object BackgroundWebView {
         script: String,
         timeoutSeconds: Long = 45,
         referer: String? = null,
-        lockTimeoutSeconds: Long = timeoutSeconds
+        lockTimeoutSeconds: Long = timeoutSeconds,
+        // > 0: si pasado ese plazo la página sigue siendo el intersticial de Cloudflare, se
+        // abandona al instante (en vez de esperar el timeout entero) para que quien llama pueda
+        // pedir la verificación a la persona. 0 = esperar siempre hasta el timeout.
+        challengeGiveUpSeconds: Long = 0
     ): String? {
         lastFailure = ""
+        val startedAt = System.currentTimeMillis()
         // acquire() es cancelable: si vence el plazo, la corrutina se cancela SIN llegar a
         // ocupar el hueco y withTimeoutOrNull devuelve null.
         val acquired = withTimeoutOrNull(lockTimeoutSeconds.seconds) { slots.acquire() } != null
@@ -176,7 +211,6 @@ object BackgroundWebView {
         var lastPageTitle: String? = null
         // Host permitido además de Cloudflare: el del propio destino (ver shouldBlock).
         val targetBase = baseHost(url)
-        rememberUserAgentFor(url)
         // El script se instala una sola vez por documento, se inyecte cuantas veces se inyecte
         val guarded = "if(!window.__bgInjected){window.__bgInjected=true;\n$script\n}"
         try {
@@ -206,7 +240,6 @@ object BackgroundWebView {
                         settings.blockNetworkImage = true
                         // UA chromeizado (ver [userAgent]): sin "; wv" ni " Version/4.0",
                         // Cloudflare deja resolver el desafío; el del sistema no pasa nunca
-                        settings.userAgentString = userAgent()
                         CookieManager.getInstance().setAcceptCookie(true)
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                         addJavascriptInterface(Bridge(deferred), "NativeAndroid")
@@ -261,6 +294,9 @@ object BackgroundWebView {
                             }
                         }
                     }
+                    // UA chromeizado y sin X-Requested-With (ver [applyBrowserIdentity]); fuera del
+                    // apply de arriba para que `url` sea el parámetro y no `WebView.getUrl()`
+                    applyBrowserIdentity(view.settings, url)
                     // Índice 0 = por debajo de todo el contenido de la app
                     host.addView(
                         view, 0,
@@ -284,6 +320,17 @@ object BackgroundWebView {
             val result = withTimeoutOrNull(timeoutSeconds.seconds) {
                 while (!deferred.isCompleted) {
                     withTimeoutOrNull(INJECT_EVERY_MS) { deferred.join() }
+                    if (challengeGiveUpSeconds > 0 && !deferred.isCompleted &&
+                        System.currentTimeMillis() - startedAt > challengeGiveUpSeconds * 1000 &&
+                        isChallengeTitle(lastPageTitle)
+                    ) {
+                        noteFailure(
+                            "desafío de Cloudflare sin resolver tras ${challengeGiveUpSeconds}s " +
+                                "(título: \"$lastPageTitle\")"
+                        )
+                        deferred.complete(null)
+                        break
+                    }
                     runOnMainThread {
                         if (!deferred.isCompleted) webView?.evaluateJavascript(guarded, null)
                     }

@@ -52,6 +52,10 @@ object LoginWebView {
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.databaseEnabled = true
+                        // Misma identidad que el WebView de fondo: con el UA de WebView el
+                        // desafío de Cloudflare del login no se completa, y la clearance ganada
+                        // aquí no valdría para las peticiones posteriores
+                        BackgroundWebView.applyBrowserIdentity(settings, loginUrl)
                         // Terceros: el captcha (reCAPTCHA / Turnstile) los necesita
                         CookieManager.getInstance().setAcceptCookie(true)
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
