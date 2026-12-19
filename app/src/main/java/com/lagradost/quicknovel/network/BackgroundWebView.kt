@@ -90,6 +90,22 @@ object BackgroundWebView {
         return system.replace("; wv)", ")").replace(" Version/4.0", "").trim()
     }
 
+    /**
+     * Anota el UA de este WebView como el de [url]: lo que gane aquí (cf_clearance) queda ligado a
+     * ese UA, y [CloudflareKiller] —el interceptor de TODAS las peticiones de la app— rehace las
+     * cabeceras de cada réplica OkHttp con su propio UA, ignorando el que ponga el proveedor.
+     * Sin esta anotación replicaba con el UA del sistema ("; wv", "Version/4.0") una clearance
+     * ganada con el UA chromeizado: 403, y el interceptor borraba la cookie recién ganada.
+     */
+    private fun rememberUserAgentFor(url: String) {
+        val host = Uri.parse(url).host?.lowercase() ?: return
+        val bare = host.removePrefix("www.")
+        val ua = userAgent()
+        CloudflareKiller.hostUserAgent[bare] = ua
+        CloudflareKiller.hostUserAgent["www.$bare"] = ua
+        CloudflareKiller.hostUserAgent[host] = ua
+    }
+
     private val STATIC_EXTENSIONS = listOf(
         ".css", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico",
         ".woff", ".woff2", ".ttf", ".otf", ".mp4", ".webm", ".mp3"
@@ -160,6 +176,7 @@ object BackgroundWebView {
         var lastPageTitle: String? = null
         // Host permitido además de Cloudflare: el del propio destino (ver shouldBlock).
         val targetBase = baseHost(url)
+        rememberUserAgentFor(url)
         // El script se instala una sola vez por documento, se inyecte cuantas veces se inyecte
         val guarded = "if(!window.__bgInjected){window.__bgInjected=true;\n$script\n}"
         try {

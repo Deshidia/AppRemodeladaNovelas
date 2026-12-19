@@ -91,9 +91,9 @@ object RanobesProvider : MainAPI() {
     }
 
     /**
-     * Géneros del sitio (navegación `/tags/genre/<valor>/`). Ya no alimenta el desplegable
-     * antiguo de la pestaña ([tags] queda vacío): los géneros, como el ranking, van por los
-     * filtros propios ([pageFilterGroups]), que es la única superficie de filtros del tab.
+     * Géneros del sitio (navegación `/tags/genre/<valor>/`). La pestaña ya no ofrece el
+     * apartado «Género»: la lista queda solo para el camino por género de [loadMainPage],
+     * que atiende valores que lleguen por otra vía (p. ej. un listado abierto por enlace).
      */
     private val genres = listOf(
         "Acción" to "Action",
@@ -192,13 +192,12 @@ object RanobesProvider : MainAPI() {
         )
     }
 
-    /** Un desplegable por apartado, como en la web: rango y orden juntos forman su filtro. */
+    /** Desplegables de la pestaña: solo el ranking (rango y orden); el género no se ofrece. */
     override val pageFilterGroups: List<PageFilterGroup> by lazy {
         fun filterOf(key: String) = searchFilters.first { it.key == key }
         listOf(
             PageFilterGroup("Rango del ranking", listOf(filterOf("range"))),
             PageFilterGroup("Ordenar por", listOf(filterOf("sort"))),
-            PageFilterGroup("Género", listOf(filterOf("genre"))),
         )
     }
 

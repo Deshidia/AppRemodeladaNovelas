@@ -279,10 +279,11 @@ class NovelUpdatesProvider : MainAPI() {
     override val searchFilters: List<SearchFilter> by lazy { buildSearchFilters() }
 
     /**
-     * El carrusel de filtros de la pestaña de NovelUpdates (FilterCarouselView, una fila por
-     * apartado). Solo los cuatro apartados del series-finder: Tipo de novela e Idioma son
-     * listas múltiples; Género y Etiquetas son grupos con incluir, excluir y su combinación
-     * Y/O, tal cual los maneja el formulario web.
+     * Los apartados del carrusel de la pestaña de NovelUpdates (una fila única con un chip
+     * por apartado; tocar el chip abre su ventana de filtros). Solo los cuatro del
+     * series-finder: Tipo de novela e Idioma son listas múltiples; Género y Etiquetas son
+     * grupos con incluir, excluir y su combinación Y/O, tal cual los maneja el formulario
+     * web.
      */
     override val pageFilterGroups: List<PageFilterGroup> by lazy {
         fun filterOf(key: String) = searchFilters.first { it.key == key }
@@ -436,10 +437,10 @@ class NovelUpdatesProvider : MainAPI() {
             ),
             SearchFilter(
                 "org", "Idioma", SearchFilterType.MULTI,
+                // Solo los idiomas con traducciones relevantes; el resto del finder
+                // (filipino, indonesio, jemer, malayo, tailandés, vietnamita) se queda fuera.
                 options(
-                    "Chino" to "495", "Filipino" to "9181", "Indonesio" to "9179",
-                    "Japonés" to "496", "Jemer" to "18657", "Coreano" to "497",
-                    "Malayo" to "9183", "Tailandés" to "9954", "Vietnamita" to "9177",
+                    "Chino" to "495", "Japonés" to "496", "Coreano" to "497",
                 ),
             ),
             SearchFilter("gi", "Géneros (incluir)", SearchFilterType.MULTI, genres),

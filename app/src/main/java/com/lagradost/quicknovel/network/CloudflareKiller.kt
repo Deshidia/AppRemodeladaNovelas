@@ -88,8 +88,11 @@ class CloudflareKiller : Interceptor {
 
         if (host.removePrefix("www.") in browserSessionHosts) {
             val builder = cleanRequest.newBuilder()
-            // El mismo UA que usa el WebView: la clearance va ligada a él
-            context?.let { builder.header("User-Agent", WebSettings.getDefaultUserAgent(it)) }
+            // El mismo UA que usa el WebView: la clearance va ligada a él. Si lo ganó el
+            // BackgroundWebView, ese UA es el chromeizado y está en hostUserAgent.
+            context?.let {
+                builder.header("User-Agent", hostUserAgent[host] ?: WebSettings.getDefaultUserAgent(it))
+            }
             CookieManager.getInstance().getCookie(url)?.let { builder.header("Cookie", it) }
             return@runBlocking chain.proceed(builder.build())
         }
@@ -228,9 +231,9 @@ class CloudflareKiller : Interceptor {
     ): Response {
         val host = request.url.host
         // El UA DEBE ser el mismo que resolvió el challenge (cf_clearance va ligado a él).
-        // Orden: el nuestro si lo ganamos nosotros (hostUserAgent); si la clearance la ganó
-        // otro WebView de la app que no toca el UA (BackgroundWebView/LoginWebView), el UA
-        // REAL del sistema; y solo como último recurso el "chromeificado".
+        // Orden: el del host si lo anotó quien ganó la clearance (hostUserAgent: el bypass de
+        // aquí o el BackgroundWebView); si la ganó otro WebView que no toca el UA
+        // (LoginWebView), el UA REAL del sistema; y solo como último recurso el "chromeificado".
         val ua = uaOverride
             ?: hostUserAgent[host]
             ?: WebViewResolver.getSystemUserAgent()
@@ -360,11 +363,10 @@ class CloudflareKiller : Interceptor {
         // dos huecos del BackgroundWebView con las fichas y /extnu/ de los proveedores está
         // acotado por [BYPASS_BG_LOCK_SECONDS]. ---
         if (BackgroundWebView.isAvailable()) {
-            // El BackgroundWebView NO modifica el User-Agent: la clearance queda ligada al
-            // UA REAL del sistema, y la réplica OkHttp debe presentarse exactamente con él.
-            val bgUa = WebViewResolver.getSystemUserAgent()
-                ?: WebViewResolver.chromeifyUserAgent(WebViewResolver.webViewUserAgent)
-                ?: USER_AGENT
+            // El BackgroundWebView navega con el UA de [BackgroundWebView.userAgent] (el del
+            // sistema sin "; wv" ni "Version/4.0"): la clearance queda ligada a ESE UA, y la
+            // réplica OkHttp debe presentarse exactamente con él.
+            val bgUa = BackgroundWebView.userAgent()
             Log.d(TAG, "Resolviendo Cloudflare en pantalla para $host...")
             runCatching {
                 BackgroundWebView.run(
