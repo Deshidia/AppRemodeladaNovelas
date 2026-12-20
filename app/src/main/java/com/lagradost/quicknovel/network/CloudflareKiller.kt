@@ -86,12 +86,17 @@ class CloudflareKiller : Interceptor {
             .removeHeader(CommonHeaders.cloudflareKillerWaitScriptHeader)
             .build()
 
-        if (host.removePrefix("www.") in browserSessionHosts) {
+        if (isBrowserSessionHost(host)) {
             val builder = cleanRequest.newBuilder()
             // El mismo UA que usa el WebView: la clearance va ligada a él. Si lo ganó el
-            // BackgroundWebView, ese UA es el chromeizado y está en hostUserAgent.
+            // BackgroundWebView, ese UA es el chromeizado y está en hostUserAgent (del host o,
+            // para un subdominio como cdn.<sitio>, el de su dominio padre).
             context?.let {
-                builder.header("User-Agent", hostUserAgent[host] ?: WebSettings.getDefaultUserAgent(it))
+                builder.header(
+                    "User-Agent",
+                    hostUserAgent[host] ?: hostUserAgent[host.substringAfter('.')]
+                        ?: WebSettings.getDefaultUserAgent(it)
+                )
             }
             CookieManager.getInstance().getCookie(url)?.let { builder.header("Cookie", it) }
             return@runBlocking chain.proceed(builder.build())
@@ -147,6 +152,18 @@ class CloudflareKiller : Interceptor {
             return@runBlocking proceed(cleanRequest, finalCookies)
         }
         return@runBlocking chain.proceed(cleanRequest)
+    }
+
+    /**
+     * ¿[host] (o su dominio padre) se verifica en el WebView? Incluye los subdominios: las
+     * portadas de NovelUpdates salen de cdn.novelupdates.com, y como TODAS las imágenes de la
+     * app pasan por este interceptor, si ese host no contaba como "de navegador" un desafío a
+     * una portada llegaba al camino de limpieza y borraba las cookies de TODO el dominio
+     * (la cf_clearance recién ganada y la sesión de login), obligando a verificar otra vez.
+     */
+    private fun isBrowserSessionHost(host: String): Boolean {
+        val bare = host.lowercase().removePrefix("www.")
+        return browserSessionHosts.any { bare == it || bare.endsWith(".$it") }
     }
 
     private fun looksLikeCloudflareChallenge(response: Response, selectorToWait: String? = null): Boolean {
