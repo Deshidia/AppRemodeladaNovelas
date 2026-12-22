@@ -2,35 +2,22 @@ package com.lagradost.quicknovel
 
 import android.app.Activity
 import android.content.Intent
-import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.net.Uri
 import android.os.Bundle
-import android.view.HapticFeedbackConstants
-import android.view.Menu
-import android.view.MenuItem
 import android.view.WindowManager
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.annotation.IdRes
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.view.isVisible
 import androidx.fragment.app.FragmentActivity
-import androidx.lifecycle.MediatorLiveData
-import androidx.lifecycle.MutableLiveData
-import androidx.navigation.NavController
-import androidx.navigation.NavDestination
-import androidx.navigation.NavDestination.Companion.hierarchy
-import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavOptions
-import androidx.navigation.fragment.NavHostFragment
 import androidx.preference.PreferenceManager
 import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
-import com.google.android.material.bottomnavigation.BottomNavigationView
-import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.lagradost.nicehttp.Requests
 import com.lagradost.nicehttp.ResponseParser
 import com.lagradost.nicehttp.ignoreAllSSLErrors
@@ -47,21 +34,15 @@ import com.lagradost.quicknovel.CommonActivity.updateLocale
 import com.lagradost.quicknovel.DataStore.getKey
 import com.lagradost.quicknovel.DataStore.getKeys
 import com.lagradost.quicknovel.NotificationHelper.requestNotifications
-import com.lagradost.quicknovel.databinding.ActivityMainBinding
-import com.lagradost.quicknovel.databinding.BottomPreviewBinding
-import com.lagradost.quicknovel.mvvm.Resource
 import com.lagradost.quicknovel.mvvm.logError
-import com.lagradost.quicknovel.mvvm.observe
-import com.lagradost.quicknovel.mvvm.observeNullable
 import com.lagradost.quicknovel.mvvm.safe
 import com.lagradost.quicknovel.network.CloudflareKiller
 import com.lagradost.quicknovel.providers.RedditProvider
-import com.lagradost.quicknovel.ui.TTSMiniPlayerBinder
-import com.lagradost.quicknovel.ui.LibraryCategoriesDialog
-import com.lagradost.quicknovel.ui.LibraryListManager
+import com.lagradost.quicknovel.ui.compose.AppNav
+import com.lagradost.quicknovel.ui.compose.QuickNovelApp
+import com.lagradost.quicknovel.ui.compose.QuickNovelTheme
 import com.lagradost.quicknovel.ui.download.DownloadFragment
 import com.lagradost.quicknovel.ui.result.MigrationSource
-import com.lagradost.quicknovel.ui.result.NovelMigration
 import com.lagradost.quicknovel.ui.result.ResultFragment
 import com.lagradost.quicknovel.ui.result.ResultViewModel
 import com.lagradost.quicknovel.ui.search.SearchFragment
@@ -74,13 +55,7 @@ import com.lagradost.quicknovel.util.Coroutines.ioSafe
 import com.lagradost.quicknovel.util.Coroutines.main
 import com.lagradost.quicknovel.util.InAppUpdater.Companion.runAutoUpdate
 import com.lagradost.quicknovel.util.ResultCached
-import com.lagradost.quicknovel.util.SettingsHelper.getRating
 import com.lagradost.quicknovel.util.UIHelper.colorFromAttribute
-import com.lagradost.quicknovel.util.UIHelper.dismissSafe
-import com.lagradost.quicknovel.util.UIHelper.getResourceColor
-import com.lagradost.quicknovel.util.UIHelper.html
-import com.lagradost.quicknovel.util.UIHelper.popupMenu
-import com.lagradost.quicknovel.util.UIHelper.setImage
 import com.lagradost.safefile.SafeFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -90,6 +65,12 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlin.reflect.KClass
 
+/**
+ * Actividad principal. Toda la UI vive en Compose ([QuickNovelApp]): barra de navegación,
+ * NavHost, mini reproductor TTS y popup de vista previa. Esta clase conserva la lógica de
+ * la app (intents compartidos, permisos, actualizaciones, registro de APIs, navegación
+ * puente para código no-Compose).
+ */
 class MainActivity : AppCompatActivity() {
     companion object {
         private var _mainActivity: WeakReference<MainActivity>? = null
@@ -165,7 +146,15 @@ class MainActivity : AppCompatActivity() {
         }
 
         // === API ===
-        lateinit var navOptions: NavOptions
+        /**
+         * Opciones de navegación equivalentes a las de la barra inferior antigua.
+         * Antes dependía del NavHostFragment; ahora se construye sin controlador y la
+         * [navigate] puente ignora sus animaciones (Compose usa las suyas).
+         */
+        var navOptions: NavOptions = NavOptions.Builder()
+            .setLaunchSingleTop(true)
+            .setPopUpTo(R.id.navigation_download, false)
+            .build()
 
         fun loadResult(
             url: String,
@@ -176,16 +165,64 @@ class MainActivity : AppCompatActivity() {
             (activity as? AppCompatActivity)?.loadResult(url, apiName, startAction, migrationSource)
         }
 
+        /**
+         * Puente de navegación: traduce los ids del grafo XML antiguo (que el código legacy
+         * sigue usando) a rutas de Navigation Compose a través de [AppNav].
+         */
         fun Activity?.navigate(
             @IdRes navigation: Int,
             arguments: Bundle? = null,
             navOptions: NavOptions? = null
         ) {
             try {
-                if (this is FragmentActivity) {
-                    val navHostFragment =
-                        supportFragmentManager.findFragmentById(R.id.nav_host_fragment) as? NavHostFragment?
-                    navHostFragment?.navController?.navigate(navigation, arguments, navOptions)
+                when (navigation) {
+                    R.id.navigation_download -> {
+                        // La biblioteca puede abrirse pre-filtrada por proveedor
+                        val query = arguments?.getString(DownloadFragment.ARG_PROVIDER_QUERY)
+                        if (query.isNullOrBlank()) {
+                            AppNav.navigateTab(AppNav.ROUTE_BIBLIOTECA)
+                        } else {
+                            AppNav.navigate("biblioteca?providerQuery=${Uri.encode(query)}")
+                        }
+                    }
+
+                    R.id.navigation_search -> {
+                        // La búsqueda puede abrirse con una consulta ya lanzada (migración).
+                        // ARG_QUERY es privado en SearchFragment: se usa el mismo literal "query".
+                        val query = arguments?.getString("query")
+                        if (query.isNullOrBlank()) {
+                            AppNav.navigateTab(AppNav.ROUTE_BUSQUEDA)
+                        } else {
+                            AppNav.navigateTab("${AppNav.ROUTE_BUSQUEDA}?query=${Uri.encode(query)}")
+                        }
+                    }
+
+                    R.id.navigation_history -> AppNav.navigateTab(AppNav.ROUTE_HISTORIAL)
+                    R.id.navigation_settings -> AppNav.navigateTab(AppNav.ROUTE_AJUSTES)
+                    R.id.navigation_homepage -> AppNav.navigateTab(AppNav.ROUTE_INICIO)
+
+                    R.id.navigation_mainpage,
+                    R.id.global_to_navigation_mainpage -> {
+                        val apiName = arguments?.getString("apiName") ?: return
+                        val mainCategory = arguments.getInt("mainCategory", 0)
+                        val orderBy = arguments.getInt("orderBy", 0)
+                        val tag = arguments.getInt("tag", 0)
+                        AppNav.navigate(
+                            AppNav.routeExplorar(apiName, mainCategory, orderBy, tag)
+                        )
+                    }
+
+                    R.id.global_to_navigation_results -> {
+                        val url = arguments?.getString("url") ?: return
+                        val apiName = arguments.getString("apiName") ?: return
+                        val startAction = arguments.getInt("startAction", 0)
+                        AppNav.navigate(AppNav.routeResultado(url, apiName, startAction))
+                    }
+
+                    else -> {
+                        // Destino desconocido: no hay equivalente en Compose
+                        logError(Throwable("navigate: destino sin puente Compose ($navigation)"))
+                    }
                 }
             } catch (t: Throwable) {
                 logError(t)
@@ -204,15 +241,6 @@ class MainActivity : AppCompatActivity() {
                     R.id.global_to_navigation_results,
                     ResultFragment.newInstance(url, apiName, startAction, migrationSource)
                 )
-                /*supportFragmentManager.beginTransaction()
-                        .setCustomAnimations(
-                            R.anim.enter_anim,
-                            R.anim.exit_anim,
-                            R.anim.pop_enter,
-                            R.anim.pop_exit
-                        )
-                        .add(R.id.homeRoot, ResultFragment().newInstance(url, apiName, startAction))
-                        .commit()*/
             }
         }
 
@@ -256,113 +284,9 @@ class MainActivity : AppCompatActivity() {
             }
             return false
         }
-
-        /*fun AppCompatActivity.backPressed(): Boolean {
-            this.window?.navigationBarColor =
-                this.colorFromAttribute(R.attr.primaryGrayBackground)
-
-            val currentFragment = supportFragmentManager.fragments.last {
-                it.isVisible
-            }
-
-            if (currentFragment is NavHostFragment) {
-                val child = currentFragment.childFragmentManager.fragments.last {
-                    it.isVisible
-                }
-                if (child is MainPageFragment) {
-                    val navController = findNavController(R.id.nav_host_fragment)
-                    navController.navigate(R.id.navigation_homepage, Bundle(), navOptions)
-                    return true
-                }
-            }
-
-            if (currentFragment != null && supportFragmentManager.fragments.size > 2) {
-                if (supportFragmentManager.fragments.size == 3) {
-                    //window?.navigationBarColor =
-                    //    colorFromAttribute(R.attr.primaryBlackBackground)
-                }
-                //MainActivity.showNavbar()
-                supportFragmentManager.beginTransaction()
-                    .setCustomAnimations(
-                        R.anim.enter_anim,
-                        R.anim.exit_anim,
-                        R.anim.pop_enter,
-                        R.anim.pop_exit
-                    )
-                    .remove(currentFragment)
-                    .commitAllowingStateLoss()
-                supportFragmentManager
-                return true
-            }
-            return false
-        }*/
-
-        /* fun semihideNavbar() {
-             activity
-             val w: Window? = activity?.window // in Activity's onCreate() for instance
-             if (w != null) {
-                 val uiVisibility =
-                     View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                 w.decorView.systemUiVisibility = uiVisibility
-                 w.navigationBarColor =
-                     activity?.getResourceColor(android.R.attr.navigationBarColor, 0.7F)
-             }
-         }
-
-         fun showNavbar() {
-             val w: Window? = activity.window // in Activity's onCreate() for instance
-             if (w != null) {
-                 w.decorView.systemUiVisibility = 0
-                 w.navigationBarColor = android.R.attr.navigationBarColor
-             }
-         }
-
-         fun transNavbar(trans: Boolean) {
-             val w: Window? = activity.window // in Activity's onCreate() for instance
-             if (w != null) {
-                 if (trans) {
-                     w.setFlags(
-                         WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS,
-                         WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS
-                     )
-                 } else {
-                     w.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS)
-                 }
-             }
-         }*/
-    }
-
-    private fun NavDestination.matchDestination(@IdRes destId: Int): Boolean =
-        hierarchy.any { it.id == destId }
-
-    private fun onNavDestinationSelected(item: MenuItem, navController: NavController): Boolean {
-        val builder = NavOptions.Builder().setLaunchSingleTop(true).setRestoreState(true)
-            .setEnterAnim(R.anim.enter_anim)
-            .setExitAnim(R.anim.exit_anim)
-            .setPopEnterAnim(R.anim.pop_enter)
-            .setPopExitAnim(R.anim.pop_exit)
-        if (item.order and Menu.CATEGORY_SECONDARY == 0) {
-            builder.setPopUpTo(
-                navController.graph.findStartDestination().id,
-                inclusive = false,
-                saveState = true
-            )
-        }
-        val options = builder.build()
-        return try {
-            navController.navigate(item.itemId, null, options)
-            navController.currentDestination?.matchDestination(item.itemId) == true
-        } catch (e: IllegalArgumentException) {
-            false
-        }
     }
 
     private val viewModel: ResultViewModel by viewModels()
-
-    private fun hidePreviewPopupDialog() {
-        viewModel.clear()
-        bottomPreviewPopup.dismissSafe(this)
-    }
 
     fun loadPopup(
         resultCached: ResultCached,
@@ -411,11 +335,10 @@ class MainActivity : AppCompatActivity() {
                     try {
                         if (mimeType == "application/pdf" || fileName?.endsWith(".pdf") == true) {
                             BookDownloader2.downloadPDFWorkThread(uri, ctx)
-                        }
-                        else{
+                        } else {
                             BookDownloader2.downloadWorkThread(uri, ctx)
                         }
-                    } catch (t : Throwable) {
+                    } catch (t: Throwable) {
                         logError(t)
                         showToast(t.message)
                     }
@@ -439,69 +362,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    var bottomPreviewBinding: BottomPreviewBinding? = null
-    var bottomPreviewPopup: BottomSheetDialog? = null
-    private fun showPreviewPopupDialog(): BottomPreviewBinding {
-        val ret = (bottomPreviewBinding ?: run {
-            val builder =
-                BottomSheetDialog(this)
-
-            val bottom = BottomPreviewBinding.inflate(layoutInflater, null, false)
-            builder.setContentView(bottom.root)
-            builder.setOnDismissListener {
-                bottomPreviewBinding = null
-                bottomPreviewPopup = null
-                viewModel.clear()
-            }
-            builder.setCanceledOnTouchOutside(true)
-            builder.show()
-            bottomPreviewPopup = builder
-            bottom
-        })
-        bottomPreviewBinding = ret
-        return ret
-    }
-
-    /* // MOON READER WONT RETURN THE DURATION, BUT THIS CAN BE USED FOR SOME USER FEEDBACK IN THE FUTURE??? SEE @moonreader
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-    }*/
-
-    /**
-     * Shows/updates a small persistent player bar above the bottom navigation whenever a TTS
-     * session is running (even if it was started from a reader screen the user has since left),
-     * and wires its buttons to the same TTS controls the reader uses.
-     */
-    private fun setupTTSMiniPlayer() {
-        val miniPlayer = binding?.ttsMiniPlayer ?: return
-        TTSMiniPlayerBinder.bind(this, ttsMiniPlayerInfo, miniPlayer)
-    }
-
-    /** true mientras se muestra la biblioteca: ahí el reproductor va dentro del propio fragment. */
-    private val ttsOnLibraryScreen = MutableLiveData(false)
-
-    /**
-     * Lo que muestra el reproductor de esta actividad: el estado global del TTS, salvo en la
-     * biblioteca, donde lo muestra el fragment encima de las categorías (esta tarjeta se oculta).
-     */
-    private val ttsMiniPlayerInfo = MediatorLiveData<TTSGlobalState.Info?>().apply {
-        fun refresh() {
-            value = if (ttsOnLibraryScreen.value == true) null else TTSGlobalState.info.value
-        }
-        addSource(TTSGlobalState.info) { refresh() }
-        addSource(ttsOnLibraryScreen) { refresh() }
-    }
-
     override fun onResume() {
         super.onResume()
         activity = this
         mainActivity = this
     }
-
-    /*override fun onBackPressed() {
-        if (backPressed()) return
-        super.onBackPressed()
-    }*/
 
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
@@ -530,35 +395,9 @@ class MainActivity : AppCompatActivity() {
         loadResultFromUrl(data)
     }
 
-    override fun onNewIntent(intent: Intent?) {
+    override fun onNewIntent(intent: Intent) {
         handleIntent(intent)
         super.onNewIntent(intent)
-    }
-
-
-    private fun updateNavBar(destination: NavDestination) {
-        //this.hideKeyboard()
-
-        val isNavVisible = listOf(
-            R.id.navigation_mainpage,
-            R.id.navigation_homepage,
-            R.id.navigation_history,
-            R.id.navigation_download,
-            R.id.navigation_search,
-            R.id.navigation_settings,
-        ).contains(destination.id)
-
-        binding?.apply {
-            navView.isVisible = isNavVisible
-            // Desde la ficha se puede abrir la búsqueda o la biblioteca sin pasar por la barra:
-            // se marcan aquí. Se usa isChecked (no selectedItemId) para no disparar el listener
-            // de la barra, que volvería a navegar y recrearía el destino sin sus argumentos.
-            if (destination.id == R.id.navigation_search) {
-                navView.menu.findItem(R.id.navigation_search)?.isChecked = true
-            } else if (destination.id == R.id.navigation_download) {
-                navView.menu.findItem(R.id.navigation_download)?.isChecked = true
-            }
-        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -566,7 +405,6 @@ class MainActivity : AppCompatActivity() {
         updateLocale() // android fucks me by chaining lang when rotating the phone
     }
 
-    var binding: ActivityMainBinding? = null
     override fun onCreate(savedInstanceState: Bundle?) {
         mainActivity = this
 
@@ -577,238 +415,22 @@ class MainActivity : AppCompatActivity() {
         CommonActivity.init(this)
 
         super.onCreate(savedInstanceState)
-        binding = ActivityMainBinding.inflate(layoutInflater)
-        setContentView(binding!!.root)
+
+        // Toda la UI principal en Compose: barra inferior + NavHost + TTS mini player +
+        // popup de vista previa (antes activity_main.xml).
+        setContent {
+            QuickNovelTheme {
+                QuickNovelApp(previewViewModel = viewModel)
+            }
+        }
 
         setUpBackup()
-        setupTTSMiniPlayer()
-
-        val navHostFragment =
-            supportFragmentManager.findFragmentById(R.id.nav_host_fragment) as NavHostFragment
-        val navController = navHostFragment.navController
-
-        navController.addOnDestinationChangedListener { _: NavController, navDestination: NavDestination, bundle: Bundle? ->
-            // Intercept search and add a query
-            updateNavBar(navDestination)
-            ttsOnLibraryScreen.value = navDestination.id == R.id.navigation_download
-            /*if (navDestination.matchDestination(R.id.navigation_search) && !nextSearchQuery.isNullOrBlank()) {
-                bundle?.apply {
-                    this.putString(SearchFragment.SEARCH_QUERY, nextSearchQuery)
-                }
-            }
-
-            if (isTvSettings()) {
-                if (navDestination.matchDestination(R.id.navigation_home)) {
-                    attachBackPressedCallback()
-                } else detachBackPressedCallback()
-            }*/
-        }
-
-        val navView: BottomNavigationView = findViewById(R.id.nav_view)
-
-        val rippleColor = ColorStateList.valueOf(getResourceColor(R.attr.colorPrimary, 0.1f))
-        navView.itemRippleColor = rippleColor
-        navView.itemActiveIndicatorColor = rippleColor
-
-        navView.setOnItemSelectedListener { item ->
-            onNavDestinationSelected(
-                item,
-                navController = navController
-            )
-        }
-
-        //val navController = findNavController(R.id.nav_host_fragment)
-
-        //window.navigationBarColor = colorFromAttribute(R.attr.darkBackground)
-        navOptions = NavOptions.Builder()
-            .setLaunchSingleTop(true)
-            .setEnterAnim(R.anim.nav_enter_anim)
-            .setExitAnim(R.anim.nav_exit_anim)
-            .setPopEnterAnim(R.anim.nav_pop_enter)
-            .setPopExitAnim(R.anim.nav_pop_exit)
-            .setPopUpTo(navController.graph.startDestinationId, false)
-            .build()
-        /*
-                navView.setOnNavigationItemReselectedListener { item ->
-                    return@setOnNavigationItemReselectedListener
-                }*/
-        /*navView.setOnNavigationItemSelectedListener { item ->
-            when (item.itemId) {
-                R.id.navigation_homepage -> {
-                    navController.navigate(R.id.navigation_homepage, null, navOptions)
-                }
-
-                R.id.navigation_search -> {
-                    navController.navigate(R.id.navigation_search, null, navOptions)
-                }
-
-                R.id.navigation_download -> {
-                    navController.navigate(R.id.navigation_download, null, navOptions)
-                }
-
-                R.id.navigation_history -> {
-                    navController.navigate(R.id.navigation_history, null, navOptions)
-                }
-
-                R.id.navigation_settings -> {
-                    navController.navigate(R.id.navigation_settings, null, navOptions)
-                }
-            }
-            true
-        }*/
-
-        observe(viewModel.readStates) { states ->
-            bottomPreviewBinding?.apply {
-                val listName = LibraryListManager.describe(states)
-                bookmark.setIconResource(if (listName == null) R.drawable.ic_baseline_bookmark_border_24 else R.drawable.ic_baseline_bookmark_24)
-                bookmark.text = listName ?: getString(R.string.bookmark)
-            }
-        }
-
-        observe(viewModel.downloadState) { progressState ->
-            val hasDownload = progressState != null && progressState.progress > 0
-
-
-            bottomPreviewBinding?.downloadDeleteTrashFromResult?.apply {
-                isVisible = hasDownload
-                isClickable = hasDownload
-            }
-        }
-
-        observeNullable(viewModel.loadResponse) { resource ->
-            if (resource == null) {
-                bottomPreviewPopup.dismissSafe(this)
-                return@observeNullable
-            }
-            when (resource) {
-                is Resource.Failure -> {
-                    showToast(this, R.string.error_loading_novel)
-                    hidePreviewPopupDialog()
-                }
-
-                is Resource.Loading -> {
-                    showPreviewPopupDialog().apply {
-                        resultviewPreviewLoading.isVisible = true
-                        resultviewPreviewResult.isVisible = false
-                    }
-                }
-
-                is Resource.Success -> {
-                    val d = resource.value
-                    showPreviewPopupDialog().apply {
-                        downloadDeleteTrashFromResult.setOnClickListener {
-                            viewModel.deleteAlert()
-                        }
-
-                        bookmark.setOnClickListener { view ->
-                            LibraryCategoriesDialog.show(
-                                view.context,
-                                viewModel.readStates.value ?: emptySet()
-                            ) { states ->
-                                viewModel.bookmarkOrAskMigration(states)
-                            }
-                        }
-
-                        readMore.setOnClickListener {
-                            loadResult(d.url, viewModel.apiName, migrationSource = viewModel.migrationSource)
-                            hidePreviewPopupDialog()
-                        }
-
-                        readMore.isVisible = viewModel.apiName != IMPORT_SOURCE && viewModel.apiName != IMPORT_SOURCE_PDF
-                        bookmark.isVisible = viewModel.apiName != IMPORT_SOURCE && viewModel.apiName != IMPORT_SOURCE_PDF
-
-                        resultviewPreviewLoading.isVisible = false
-                        resultviewPreviewResult.isVisible = true
-
-                        resultviewPreviewPoster.apply {
-                            setImage(d.downloadImage())
-                            setOnClickListener {
-                                loadResult(d.url, viewModel.apiName, migrationSource = viewModel.migrationSource)
-                                hidePreviewPopupDialog()
-                            }
-                        }
-
-                        resultviewPreviewTitle.text = d.name
-                        // Mantener pulsado el título: busca esta novela en los demás proveedores
-                        // con su título original (y permite migrar). Se usa lo guardado en la
-                        // tarjeta, así que funciona aunque la web no cargue y no se pueda abrir
-                        // la ficha.
-                        resultviewPreviewTitle.setOnLongClickListener { titleView ->
-                            val originalTitle = viewModel.currentOriginalTitle()
-                            val source = viewModel.currentMigrationSource()
-                            if (originalTitle == null || source == null) {
-                                return@setOnLongClickListener false
-                            }
-                            titleView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                            if (NovelMigration.searchByOriginalTitle(this@MainActivity, originalTitle, source)) {
-                                hidePreviewPopupDialog()
-                            }
-                            true
-                        }
-
-                        resultviewPreviewMoreInfo.setOnClickListener {
-                            loadResult(d.url, viewModel.apiName, migrationSource = viewModel.migrationSource)
-                            hidePreviewPopupDialog()
-                        }
-
-                        resultviewPreviewDescription.text = d.synopsis ?: getString(R.string.no_data)
-
-                        resultviewPreviewDescription.setOnClickListener { view ->
-                            view.context?.let { ctx ->
-                                val builder: AlertDialog.Builder =
-                                    AlertDialog.Builder(ctx, R.style.AlertDialogCustom)
-                                builder.setMessage(d.synopsis.html())
-                                    .setTitle(d.name)
-                                    .show()
-                            }
-                        }
-
-                        d.rating?.let { rating ->
-                            resultviewPreviewMetaRating.text = getRating(rating)
-                            resultviewPreviewMetaRating.isVisible = true
-                        } ?: run {
-                            resultviewPreviewMetaRating.isVisible = false
-                        }
-
-                        resultviewPreviewMetaStatus.apply {
-                            val statusTxt = d.status?.resource?.let { getString(it) } ?: ""
-
-                            resultviewPreviewMetaStatus.text = statusTxt
-                            resultviewPreviewMetaStatus.isVisible = statusTxt.isNotBlank()
-                        }
-
-                        if (d is StreamResponse) {
-                            // Con la lista vacía (vista previa desde tarjeta) se muestra el
-                            // último total detectado en la tarjeta guardada, no se oculta.
-                            val shownTotal = maxOf(
-                                d.data.size,
-                                viewModel.storedTotalChapterCount() ?: 0
-                            )
-                            resultviewPreviewMetaChapters.text =
-                                "$shownTotal ${getString(R.string.chapter_sort)}"
-                            resultviewPreviewMetaChapters.isVisible = shownTotal > 0
-                        } else {
-                            resultviewPreviewMetaChapters.isVisible = false
-                        }
-                    }
-                }
-            }
-        }
-
-        //navView.itemRippleColor =
-        //    ColorStateList.valueOf(getResourceColor(R.attr.colorPrimary, 0.1f))
 
         val apiNames = getApiSettings()
         providersActive = apiNames
         val edit = settingsManager.edit()
         edit.putStringSet(getString(R.string.search_providers_list_key), providersActive)
         edit.apply()
-        /*
-        val apiName = settingsManager.getString(getString(R.string.provider_list_key), apis[0].name)
-        activeAPI = getApiFromName(apiName ?: apis[0].name)
-        val edit = settingsManager.edit()
-        edit.putString(getString(R.string.provider_list_key, activeAPI.name), activeAPI.name)
-        edit.apply()*/
 
         thread { // IDK, WARMUP OR SMTH, THIS WILL JUST REDUCE THE INITIAL LOADING TIME FOR DOWNLOADS, NO REAL USAGE, SEE @WARMUP
             val keys = getKeys(DOWNLOAD_FOLDER)
@@ -832,8 +454,6 @@ class MainActivity : AppCompatActivity() {
 
         printProviders()
 
-        //loadResult("https://www.novelpassion.com/novel/battle-frenzy")
-        //loadResult("https://www.royalroad.com/fiction/40182/only-villains-do-that", MainActivity.activeAPI.name)
         thread {
             test()
         }

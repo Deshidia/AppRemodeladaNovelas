@@ -69,6 +69,16 @@ import java.net.URLEncoder
  * página pedida no es la real (título sin "Novel Updates"), se usa [BackgroundWebView]: un WebView
  * montado en la ventana (sin verse), con el que el desafío Turnstile de las fichas se resuelve solo.
  *
+ * SALTO DE LA VERIFICACIÓN: la verificación de Cloudflare se salta SIEMPRE. Ninguna petición
+ * directa se lanza sin una cookie `cf_clearance` vigente ([hasClearance], exigida en
+ * [directDocument] y en la sonda de /extnu/): sin ella, la directa es justo lo que dispara el
+ * desafío (403 o intersticial) y cada viaje solo gastaba tiempo y reputación de IP —en el log
+ * salían TODOS 403—. El turno pasa entonces al WebView de fondo, que gana la clearance sin que
+ * se vea, y con ella puesta la directa pasa sin verificación y vuelve a ser la vía rápida
+ * ([noteDirectSuccess] la reactiva en cuanto el WebView consigue una página real). Sin pantalla
+ * (descargas y actualización de biblioteca en segundo plano) la directa se conserva como último
+ * recurso, porque el WebView de ventana no existe ahí.
+ *
  * CAPÍTULOS: `nd_getchapters` se pide SIN `mygrr`; con `mygrr=0` NovelUpdates responde "0". La
  * lista que se entrega al usuario tiene UN enlace por capítulo y sin el grupo en el título:
  * así la da la API cuando hay sesión y, sin ella, la tabla pública se reduce a lo mismo en
@@ -709,6 +719,10 @@ class NovelUpdatesProvider : MainAPI() {
         if (!isRealPage(page)) throw blockedError()
         // La ficha ha pasado el desafío: los capítulos tienen otra oportunidad
         extnuBlockedUntil = 0L
+        // La clearance ganada aquí vale para el cliente normal (mismo UA chromeizado): se
+        // levanta el bloqueo del camino directo para que la próxima ficha pruebe la vía rápida
+        // con cf_clearance, sin que Cloudflare verifique nada.
+        noteDirectSuccess()
         var raw = combined.substringAfter(CHAPTERS_MARKER, "").takeIf { it.isNotBlank() }
 
         // La tabla paginada puede agotar su tope de tiempo y dejar páginas sin leer: la lista
@@ -1169,7 +1183,8 @@ class NovelUpdatesProvider : MainAPI() {
     }
 
     // ---------------------------------------------------------------------------------------------
-    // Red: cliente normal -> WebView invisible -> WebView visible (verificación de Cloudflare)
+    // Red: la verificación de Cloudflare se salta siempre — WebView de fondo si no hay clearance;
+    // cliente directo solo con cf_clearance vigente (vía rápida sin verificación)
     // ---------------------------------------------------------------------------------------------
 
     /**
@@ -1187,15 +1202,29 @@ class NovelUpdatesProvider : MainAPI() {
     }
 
     /**
+     * Hay una cookie `cf_clearance` vigente para [url]: Cloudflare ya dejó pasar a este
+     * dispositivo y las peticiones directas no despiertan ninguna verificación. Es el gate
+     * del salto de la verificación: sin ella la directa no se intenta.
+     */
+    private fun hasClearance(url: String): Boolean =
+        CookiesUtils.getAllCookiesForUrl(url).containsKey("cf_clearance")
+
+    /**
      * GET con el cliente normal (sin CloudflareKiller). Devuelve el documento solo si es una
-     * página REAL de NovelUpdates; null en cualquier otro caso. Los 403/429/503 de Cloudflare —y
-     * los 200 que traen el intersticial en vez de la página— penalizan el camino directo con el
-     * bloqueo exponencial de [noteDirectFailure]: en el log estos viajes fallan SIEMPRE que
-     * Cloudflare está activo, y repetirlos no hace más que gastar tiempo y reputación. Los fallos
-     * de red normales no penalizan: pueden ser cosa de un momento.
+     * página REAL de NovelUpdates; null en cualquier otro caso.
+     *
+     * SALTO DE LA VERIFICACIÓN: si no hay `cf_clearance` ([hasClearance]) y hay pantalla, la
+     * directa NO se intenta —sería exactamente lo que dispara el desafío de Cloudflare— y se
+     * devuelve null sin penalizar ([noteDirectFailure] no se llama: aquí no hubo viaje). El
+     * llamador cae entonces al WebView de fondo, donde el desafío se resuelve solo e invisible.
+     * Con clearance vigente la directa pasa sin verificación y sirve de vía rápida. Los
+     * 403/429/503 que aún así lleguen (clearance caducada) —y los 200 que traen el intersticial
+     * en vez de la página— penalizan el camino directo con el bloqueo exponencial de
+     * [noteDirectFailure]. Los fallos de red normales no penalizan: pueden ser cosa de un momento.
      */
     private suspend fun directDocument(url: String): Document? {
         if (System.currentTimeMillis() < directBlockedUntil) return null
+        if (!hasClearance(url) && BackgroundWebView.isAvailable()) return null
         return try {
             val response = MainActivity.app.get(
                 url,
@@ -1299,6 +1328,9 @@ class NovelUpdatesProvider : MainAPI() {
                 "WebView: la página cargada no es la real (título: \"${document.title().take(80)}\")"
             )
         }
+        // Página real por WebView: la clearance ganada levanta el bloqueo del camino directo
+        // (ver [fetchSeries]); la próxima petición puede ir de nuevo por la vía rápida.
+        noteDirectSuccess()
         return document
     }
 
@@ -1373,6 +1405,10 @@ class NovelUpdatesProvider : MainAPI() {
      * normal (como hace LNReader) y se toma la URL final; si seguimos en novelupdates.com, la
      * redirección es por meta refresh o JavaScript y se lee del HTML. Si todo eso falla (bloqueo),
      * un navegador ([browserFetch]) llega hasta la web externa y devuelve su URL.
+     *
+     * SALTO DE LA VERIFICACIÓN: la petición normal solo se lanza con `cf_clearance` vigente
+     * ([hasClearance]); sin ella (y con pantalla) se va directo al WebView de fondo, que resuelve
+     * el desafío invisible en vez de despertarlo con un 403.
      */
     private suspend fun resolveExternalUrlOnline(extnuUrl: String): String {
         // Pausa activa: el último /extnu/ agotó su WebView sin pasar el desafío. Reintentar ahora
@@ -1383,10 +1419,13 @@ class NovelUpdatesProvider : MainAPI() {
             throw extnuBlockedError()
         }
         val referer = lastSeriesUrl ?: "$mainUrl/"
-        // Mismo bloqueo exponencial que las páginas ([directBlockedUntil]): si Cloudflare está
-        // rechazando el cliente normal, este /extnu/ no va a ser la excepción —en el log, TODOS
-        // los "extnu directo" de la sesión salen 403— y el viaje solo gasta tiempo.
-        if (System.currentTimeMillis() >= directBlockedUntil) {
+        // Mismo bloqueo exponencial que las páginas ([directBlockedUntil]) y mismo gate del salto
+        // de la verificación que [directDocument]: sin cf_clearance la directa solo serviría para
+        // que Cloudflare la rechace (403) —se salta y se va al WebView de fondo—. Sin pantalla la
+        // directa se conserva como último recurso.
+        if (System.currentTimeMillis() >= directBlockedUntil &&
+            (hasClearance(extnuUrl) || !BackgroundWebView.isAvailable())
+        ) {
             try {
                 // Sin seguir la redirección: basta la cabecera Location y no se descarga la web externa
                 val response = MainActivity.app.get(

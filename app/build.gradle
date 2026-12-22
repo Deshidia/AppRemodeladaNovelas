@@ -1,6 +1,8 @@
 apply plugin: 'com.android.application'
 apply plugin: 'kotlin-android'
 apply plugin: 'kotlin-kapt'
+// Compilador de Compose para Kotlin 2.x (misma versión que kotlin-android)
+apply plugin: 'org.jetbrains.kotlin.plugin.compose'
 
 android {
     compileSdkVersion 35
@@ -42,7 +44,10 @@ android {
         }
     }
 
-    buildFeatures.buildConfig true
+    buildFeatures {
+        compose true
+        buildConfig true
+    }
 
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_1_9
@@ -122,6 +127,20 @@ dependencies {
     //to read PDFs
     implementation 'com.tom-roush:pdfbox-android:2.0.27.0'
 
+    //region Jetpack Compose: toda la UI se migró a Compose (ver ui/compose)
+    def composeBom = platform('androidx.compose:compose-bom:2025.05.01')
+    implementation composeBom
+    implementation 'androidx.compose.ui:ui'
+    implementation 'androidx.compose.ui:ui-tooling-preview'
+    implementation 'androidx.compose.foundation:foundation'
+    implementation 'androidx.compose.material3:material3'
+    implementation 'androidx.compose.material:material-icons-extended'
+    implementation 'androidx.compose.runtime:runtime-livedata' // observeAsState() para LiveData
+    implementation 'androidx.activity:activity-compose:1.10.1'
+    implementation 'androidx.navigation:navigation-compose:2.9.6'
+    implementation "io.coil-kt.coil3:coil-compose:3.3.0" // AsyncImage para portadas
+    debugImplementation 'androidx.compose.ui:ui-tooling'
+    //endregion
 
 
 

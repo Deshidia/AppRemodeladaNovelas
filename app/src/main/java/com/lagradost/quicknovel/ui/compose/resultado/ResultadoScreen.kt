@@ -1,0 +1,769 @@
+package com.lagradost.quicknovel.ui.compose.resultado
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ScrollableTabRow
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.livedata.observeAsState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LiveData
+import androidx.lifecycle.Observer
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.lagradost.quicknovel.DownloadProgressState
+import com.lagradost.quicknovel.DownloadState
+import com.lagradost.quicknovel.LoadResponse
+import com.lagradost.quicknovel.R
+import com.lagradost.quicknovel.StreamResponse
+import com.lagradost.quicknovel.UserReview
+import com.lagradost.quicknovel.mvvm.Resource
+import com.lagradost.quicknovel.ui.LibraryCategoriesDialog
+import com.lagradost.quicknovel.ui.LibraryListManager
+import com.lagradost.quicknovel.ui.compose.QNTheme
+import com.lagradost.quicknovel.ui.compose.common.LoadingLine
+import com.lagradost.quicknovel.ui.compose.common.LoadingPulse
+import com.lagradost.quicknovel.ui.result.ChapterFilterMethodType
+import com.lagradost.quicknovel.ui.result.ResultViewModel
+import com.lagradost.quicknovel.ui.search.SearchViewModel
+import com.lagradost.quicknovel.util.UIHelper
+import kotlinx.coroutines.launch
+import java.util.BitSet
+
+/**
+ * Pantalla "Resultado": la ficha de novela migrada de ResultFragment a Compose.
+ *
+ * Reutiliza [ResultViewModel] tal cual (una instancia propia por entrada del backstack,
+ * igual que el fragment con viewModels()), los helpers legacy para diálogos y el menú de
+ * descargas, y AppNav para navegar. La lógica de negocio NO está aquí: vive en el
+ * ViewModel y en los objetos que ya existían.
+ */
+
+/** Id de la pestaña "Sustituir" (0 = Novela, 1 = Reseñas, 2 = Relacionado, 3 = Capítulos). */
+private const val TAB_REPLACE = 4
+
+/** Id de la pestaña "Capítulos" (mismo valor que los ids del TabLayout del fragment). */
+private const val TAB_CHAPTERS = 3
+
+/**
+ * Entrada de la pantalla. [startAction] se guardaba en los argumentos del fragment
+ * (newInstance) pero el fragment original NUNCA lo leía y ningún caller pasa un valor
+ * distinto de 0, así que aquí se respeta igual: no cambia el comportamiento inicial.
+ */
+@Composable
+fun ResultadoScreen(url: String, apiName: String, startAction: Int = 0) {
+    val colors = QNTheme.colors
+    // ViewModel propio de esta entrada del backstack (la actividad usa otra instancia
+    // para su popup de vista previa; cada pantalla con la suya es lo correcto)
+    val viewModel: ResultViewModel = viewModel()
+    // ViewModel de búsqueda: solo para abrir las obras del autor (ver resultadoOpenAuthorWorks)
+    val searchViewModel: SearchViewModel = viewModel()
+    val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
+
+    // carga inicial (igual que onBindingCreated: solo si aún no hay nada cargado)
+    LaunchedEffect(url, apiName) {
+        if (viewModel.loadResponse.value == null) {
+            viewModel.initState(apiName, url)
+        }
+    }
+
+    // app oficial: con capítulos seleccionados, "atrás" limpia la selección;
+    // sin selección, atrás sale de la ficha con el flujo normal de navegación
+    val selection by viewModel.selectedChapters.observeAsState()
+    BackHandler(enabled = selection?.isEmpty == false) {
+        viewModel.clearChapterSelection()
+    }
+
+    // onResume del fragment: al volver del lector se repinta el estado de leído y se
+    // vuelven a leer las listas de biblioteca (por si otra pantalla las cambió)
+    var resumeTick by remember { mutableIntStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                if (viewModel.isResume) {
+                    viewModel.isResume = false
+                    resumeTick++ // fuerza recomposición de las filas de capítulos
+                }
+                viewModel.refreshReadStates()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val loadResponse by viewModel.loadResponse.observeAsState()
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.primaryBlackBackground)
+    ) {
+        when (val res = loadResponse) {
+            null, is Resource.Loading -> {
+                ResultadoLoadingSkeleton()
+                ResultadoBackButton(fade = 1f)
+            }
+
+            is Resource.Failure -> {
+                ResultadoErrorLayout(
+                    message = res.errorString,
+                    onRetry = { viewModel.initState(apiName, url) },
+                    onOpenInBrowser = { viewModel.openInBrowser() }
+                )
+                ResultadoBackButton(fade = 1f)
+            }
+
+            is Resource.Success -> ResultadoContent(
+                viewModel = viewModel,
+                searchViewModel = searchViewModel,
+                res = res.value,
+                resumeTick = resumeTick
+            )
+        }
+    }
+}
+
+/**
+ * LiveData puede reenviar el MISMO objeto mutado (BookDownloader2 emite su
+ * DownloadProgressState editándolo in place, y ResultViewModel añade reseñas a la misma
+ * ArrayList) y observeAsState salta los valores iguales al anterior: este tick crece en
+ * cada dispatch para forzar recomposición, el equivalente del notifyDataSetChanged que
+ * hacía el fragment.
+ */
+@Composable
+private fun <T> liveDataTick(liveData: LiveData<T>): Int {
+    var tick by remember { mutableIntStateOf(0) }
+    DisposableEffect(liveData) {
+        val observer = Observer<T> { _ -> tick++ }
+        liveData.observeForever(observer)
+        onDispose { liveData.removeObserver(observer) }
+    }
+    return tick
+}
+
+/**
+ * Contenido con la ficha cargada: banner desenfocado, tarjeta de acciones y pestañas,
+ * contenido según la pestaña, cabecera flotante que se desvanece al hacer scroll, cruz
+ * de cierre y barra de selección múltiple de capítulos.
+ */
+@Composable
+private fun ResultadoContent(
+    viewModel: ResultViewModel,
+    searchViewModel: SearchViewModel,
+    res: LoadResponse,
+    resumeTick: Int,
+) {
+    val colors = QNTheme.colors
+    val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
+    val density = LocalDensity.current
+
+    val listState = rememberLazyListState()
+
+    // ==== estados observados (los mismos LiveData que observaba el fragment) ====
+    val currentTabIndex by viewModel.currentTabIndex.observeAsState()
+    val currentTabPosition by viewModel.currentTabPosition.observeAsState()
+    val chapters by viewModel.chapters.observeAsState()
+    val selection by viewModel.selectedChapters.observeAsState()
+    val readStates by viewModel.readStates.observeAsState()
+    val replacements by viewModel.replacements.observeAsState()
+    val marksTick by viewModel.chapterReadMarksChanged.observeAsState()
+    val namesTick by viewModel.chapterNamesChanged.observeAsState()
+
+    // LiveData con objetos mutados in place: se leen por valor junto a un tick
+    val downloadTick = liveDataTick(viewModel.downloadState)
+    val downloadState: DownloadProgressState? = viewModel.downloadState.value
+    val reviewsTick = liveDataTick(viewModel.reviews)
+    val reviews: Resource<ArrayList<UserReview>>? = viewModel.reviews.value
+
+    // observe(downloadState) del fragment: al terminar la descarga con el filtro
+    // "Descargado" activo se vuelve a ordenar la lista para incluir los nuevos
+    LaunchedEffect(downloadTick) {
+        val progressState = viewModel.downloadState.value ?: return@LaunchedEffect
+        if (progressState.state == DownloadState.IsDone &&
+            viewModel.chapterFilterMethodType == ChapterFilterMethodType.Downloaded
+        ) {
+            viewModel.reorderChapters()
+        }
+    }
+
+    // versión agregada para repintar filas de capítulo (equivale a los notifyDataSetChanged
+    // por chapterReadMarksChanged / chapterNamesChanged / onResume del fragment)
+    val refreshTick = (marksTick ?: 0) + (namesTick ?: 0) + resumeTick
+
+    // ==== pestañas (mismas reglas que newState del fragment) ====
+    val tabs = remember(res) {
+        buildList {
+            add(0) // Novela
+            if (viewModel.repo?.hasReviews == true) add(1)
+            if (!res.related.isNullOrEmpty()) add(2)
+            if (res is StreamResponse && res.data.isNotEmpty()) add(TAB_CHAPTERS)
+            add(TAB_REPLACE)
+        }
+    }
+    val tabIndex = currentTabIndex ?: 0
+    val tabPosition = currentTabPosition ?: 0
+
+    // restaurar la pestaña guardada (el fragment buscaba la pestaña por id, no por posición)
+    LaunchedEffect(Unit) {
+        val target = viewModel.currentTabIndex.value ?: 0
+        if (target != 0) {
+            tabs.indexOf(target).takeIf { it >= 0 }?.let { viewModel.switchTab(target, it) }
+        }
+    }
+
+    // las reglas "Sustituir" se cargan al llegar la ficha (viewModel.loadReplacements)
+    LaunchedEffect(res) {
+        viewModel.loadReplacements(res.name)
+    }
+
+    // app oficial: al salir de la pestaña de capítulos se limpia la selección
+    LaunchedEffect(tabIndex) {
+        if (tabIndex != TAB_CHAPTERS && viewModel.isSelectingChapters()) {
+            viewModel.clearChapterSelection()
+        }
+    }
+
+    // carga paginada de reseñas al llegar al final de la lista (como el scroll listener
+    // del NestedScrollView). lastRequestedTotal evita repetir la petición mientras la
+    // última no trajo nada nuevo.
+    val lastVisibleIndex by remember {
+        derivedStateOf {
+            listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+        }
+    }
+    var lastRequestedTotal by remember { mutableIntStateOf(-1) }
+    LaunchedEffect(lastVisibleIndex, tabIndex) {
+        if (tabIndex != 1) return@LaunchedEffect
+        val total = listState.layoutInfo.totalItemsCount
+        if (total > 0 && lastVisibleIndex >= total - 2 && total != lastRequestedTotal) {
+            lastRequestedTotal = total
+            viewModel.loadMoreReviews()
+        }
+    }
+
+    // ==== desvanecimientos por scroll (result_info_header y result_back) ====
+    val headerFadeRangePx = with(density) { 170.dp.toPx() }
+    val backFadeRangePx = with(density) { 140.dp.toPx() }
+    val scrollYpx by remember {
+        derivedStateOf {
+            if (listState.firstVisibleItemIndex == 0) {
+                listState.firstVisibleItemScrollOffset
+            } else {
+                Int.MAX_VALUE
+            }
+        }
+    }
+    val headerFade = if (scrollYpx == Int.MAX_VALUE) 0f
+    else (1f - scrollYpx / headerFadeRangePx).coerceIn(0f, 1f)
+    val backFade = if (scrollYpx == Int.MAX_VALUE) 0f
+    else (1f - scrollYpx / backFadeRangePx).coerceIn(0f, 1f)
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // banda desenfocada de fondo (result_poster_blur), fija tras el contenido
+        ResultadoBanner(
+            image = res.image,
+            modifier = Modifier.align(Alignment.TopCenter)
+        )
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            // hueco superior donde flota la cabecera de la ficha (result_empty_view);
+            // el statusBarsPadding compensa la barra de estado como fixPaddingStatusbar
+            item { Spacer(modifier = Modifier.height(170.dp).statusBarsPadding()) }
+
+            // tarjeta de acciones + pestañas
+            item {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    ResultadoActionRow(
+                        viewModel = viewModel,
+                        readStates = readStates ?: emptySet(),
+                        activity = activity
+                    )
+                    if (tabs.size > 1) {
+                        ResultadoTabsRow(
+                            tabs = tabs,
+                            selectedPosition = tabPosition,
+                            onSelect = { id, position -> viewModel.switchTab(id, position) }
+                        )
+                    }
+                }
+            }
+
+            when (tabIndex) {
+                0 -> item {
+                    ResultadoNovelTab(
+                        viewModel = viewModel,
+                        searchViewModel = searchViewModel,
+                        res = res,
+                        downloadState = downloadState
+                    )
+                }
+
+                1 -> {
+                    val reviewsState = reviews
+                    if (reviewsState is Resource.Loading) {
+                        item { ResultadoReviewsLoading() }
+                    } else {
+                        val reviewsList: List<UserReview> =
+                            if (reviewsState is Resource.Success) {
+                                reviewsState.value
+                            } else {
+                                emptyList()
+                            }
+                        // sin estado vacío: el RecyclerView del fragment se quedaba en blanco
+                        items(reviewsList) { review ->
+                            ResultadoReviewCard(
+                                review = review,
+                                // el RecyclerView está dentro de result_scroll_padding (10dp)
+                                modifier = Modifier.padding(horizontal = 10.dp)
+                            )
+                        }
+                    }
+                }
+
+                2 -> item {
+                    ResultadoRelatedTab(related = res.related)
+                }
+
+                TAB_CHAPTERS -> {
+                    item {
+                        ResultadoChaptersHeader(
+                            viewModel = viewModel,
+                            chapters = chapters
+                        )
+                    }
+                    // paddingTop 5dp de chapter_list (fragment_result.xml)
+                    item { Spacer(modifier = Modifier.height(5.dp)) }
+                    val chaptersList: List<com.lagradost.quicknovel.ChapterData> =
+                        chapters ?: emptyList()
+                    items(chaptersList, key = { it.url }) { chapter ->
+                        ResultadoChapterRow(
+                            viewModel = viewModel,
+                            chapter = chapter,
+                            selection = selection ?: BitSet(),
+                            downloadState = downloadState,
+                            refreshTick = refreshTick
+                        )
+                    }
+                }
+
+                TAB_REPLACE -> item {
+                    ResultadoReplaceTab(
+                        viewModel = viewModel,
+                        rules = replacements ?: emptyList()
+                    )
+                }
+            }
+
+            // aire al final del contenido
+            item { Spacer(modifier = Modifier.height(24.dp)) }
+        }
+
+        // cabecera flotante (result_info_header): se desvanece al hacer scroll
+        if (headerFade > 0f) {
+            val statusText = res.status?.resource?.let { stringResource(it) }
+            val cachedTotal = viewModel.storedTotalChapterCount() ?: 0
+            val latestText = when {
+                res !is StreamResponse -> null
+                res.data.isNotEmpty() ->
+                    stringResource(R.string.latest_format, res.data.last().name)
+                cachedTotal <= 0 -> stringResource(R.string.no_chapters)
+                // hay total guardado pero no se pudo cargar la lista: se oculta la línea
+                else -> null
+            }
+            ResultadoInfoHeader(
+                poster = res.image,
+                title = res.name,
+                provider = viewModel.repo?.name,
+                status = statusText,
+                latest = latestText,
+                fade = headerFade,
+                onPosterClick = {
+                    // la imagen se abre a pantalla completa al tocar la portada
+                    res.image?.let { img ->
+                        UIHelper.showImage(activity, img)
+                    }
+                },
+                onTitleLongPress = {
+                    // pulsación larga: buscar esta novela en otros proveedores por su
+                    // título original (permite migrar)
+                    resultadoSearchByOriginalTitle(activity, viewModel, res)
+                },
+                onProviderLongPress = {
+                    // pulsación larga en el proveedor: biblioteca filtrada por él
+                    viewModel.repo?.name?.let { provider ->
+                        resultadoOpenLibraryFilteredByProvider(activity, provider)
+                    }
+                },
+                modifier = Modifier.align(Alignment.TopCenter)
+            )
+        }
+
+        // cruz de cierre (result_back)
+        ResultadoBackButton(
+            fade = backFade,
+            modifier = Modifier.align(Alignment.TopEnd)
+        )
+
+        // barra de selección múltiple de capítulos (chapter_select_bar)
+        val currentSelection = selection ?: BitSet()
+        if (!currentSelection.isEmpty) {
+            ResultadoChapterSelectionBar(
+                viewModel = viewModel,
+                selection = currentSelection,
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
+        }
+
+        // botón flotante de reseñas (reviews_fab): solo en esa pestaña, aparece al hacer scroll
+        if (tabIndex == 1) {
+            val fabRangePx = with(density) { 50.dp.toPx() }
+            val fabAlpha = if (scrollYpx == Int.MAX_VALUE) 1f
+            else (scrollYpx / fabRangePx).coerceIn(0f, 1f)
+            if (fabAlpha > 0f) {
+                val scope = rememberCoroutineScope()
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .navigationBarsPadding()
+                        .padding(16.dp)
+                        .alpha(fabAlpha)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(colors.primaryBlackBackground)
+                        .clickable {
+                            // vuelve arriba de la lista de reseñas (reviews_fab del fragment)
+                            scope.launch { listState.animateScrollToItem(0) }
+                        }
+                        .padding(12.dp)
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_baseline_arrow_upward_24),
+                        contentDescription = stringResource(R.string.reviews_to_top),
+                        tint = colors.textColor,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Fila de acciones de la tarjeta (views_and_rating): Añadir a biblioteca (con el diálogo
+ * legacy de categorías), Abrir en el navegador y Compartir.
+ *
+ * En el XML: result_scroll_padding aporta 10dp de padding superior y el CardView
+ * views_and_rating añade 10dp de marginTop → 20dp por encima; 10dp por los lados.
+ */
+@Composable
+private fun ResultadoActionRow(
+    viewModel: ResultViewModel,
+    readStates: Set<Int>,
+    activity: android.app.Activity?,
+) {
+    val colors = QNTheme.colors
+    val listName = LibraryListManager.describe(readStates)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            // 10dp de result_scroll_padding + 10dp de marginTop de views_and_rating
+            .padding(start = 10.dp, end = 10.dp, top = 20.dp)
+            .height(75.dp)
+            .clip(RoundedCornerShape(15.dp))
+            .background(colors.iconGrayBackground)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ResultadoIconTextButton(
+                text = listName ?: stringResource(R.string.bookmark),
+                icon = {
+                    Icon(
+                        painter = painterResource(
+                            if (listName == null) {
+                                R.drawable.ic_baseline_bookmark_border_24
+                            } else {
+                                R.drawable.ic_baseline_bookmark_24
+                            }
+                        ),
+                        contentDescription = null,
+                        // drawableTint="?attr/white" del estilo TextButton
+                        tint = colors.white,
+                        modifier = Modifier.size(24.dp)
+                    )
+                },
+                onClick = {
+                    // mismo flujo: diálogo de categorías y luego bookmarkOrAskMigration
+                    // (que pregunta duplicar/migrar si viene de la búsqueda por título original)
+                    if (activity != null) {
+                        LibraryCategoriesDialog.show(
+                            activity,
+                            viewModel.readStates.value ?: emptySet()
+                        ) { states ->
+                            viewModel.bookmarkOrAskMigration(states)
+                        }
+                    }
+                },
+                modifier = Modifier.weight(1f)
+            )
+            ResultadoIconTextButton(
+                text = stringResource(R.string.open_in_browser),
+                icon = {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_baseline_public_24),
+                        contentDescription = null,
+                        tint = colors.white,
+                        modifier = Modifier.size(24.dp)
+                    )
+                },
+                onClick = { viewModel.openInBrowser() },
+                modifier = Modifier.weight(1f)
+            )
+            ResultadoIconTextButton(
+                text = stringResource(R.string.result_share),
+                icon = {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_outline_share_24),
+                        contentDescription = null,
+                        tint = colors.white,
+                        modifier = Modifier.size(24.dp)
+                    )
+                },
+                onClick = { viewModel.share() },
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+/** Título del recurso de cada pestaña por su id (novel / reviews / related / chapters / replace). */
+private fun tabTitle(id: Int): Int = when (id) {
+    0 -> R.string.novel
+    1 -> R.string.reviews
+    2 -> R.string.related
+    TAB_CHAPTERS -> R.string.read_action_chapters
+    else -> R.string.replace_tab
+}
+
+/**
+ * Pestañas de la ficha, equivalentes al TabLayout del fragment: píldora blanca detrás del
+ * texto de la pestaña seleccionada (Theme.Widget.Tabs con indicator_background).
+ *
+ * Igual que el TabLayout: 40dp de alto, modo scrollable (tabMinWidth 72dp), padding
+ * horizontal de 5dp, indicador de 30dp alto con radio 16dp (indicator_background)
+ * centrado, texto de 14sp (design_tab_text_size) sin mayúsculas (TabNoCaps).
+ */
+@Composable
+private fun ResultadoTabsRow(
+    tabs: List<Int>,
+    selectedPosition: Int,
+    onSelect: (Int, Int) -> Unit,
+) {
+    val colors = QNTheme.colors
+    ScrollableTabRow(
+        selectedTabIndex = selectedPosition.coerceIn(0, (tabs.size - 1).coerceAtLeast(0)),
+        containerColor = Color.Transparent,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 10.dp)
+            .height(40.dp),
+        // paddingHorizontal 5dp del TabLayout
+        edgePadding = 5.dp,
+        indicator = { tabPositions ->
+            if (tabPositions.isNotEmpty()) {
+                Box(
+                    Modifier
+                        .tabIndicatorOffset(
+                            tabPositions[selectedPosition.coerceIn(tabPositions.indices)]
+                        )
+                        // tabIndicatorHeight 30dp centrada en los 40dp de alto
+                        .padding(vertical = 5.dp)
+                        .height(30.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(colors.white)
+                )
+            }
+        },
+        divider = {}
+    ) {
+        tabs.forEachIndexed { position, id ->
+            Tab(
+                selected = position == selectedPosition,
+                onClick = { onSelect(id, position) },
+                // tabMinWidth 72dp del TabLayout en modo scrollable
+                modifier = Modifier.widthIn(min = 72.dp),
+                text = {
+                    Text(
+                        text = stringResource(tabTitle(id)),
+                        color = if (position == selectedPosition) {
+                            colors.primaryBlackBackground
+                        } else {
+                            colors.textColor
+                        },
+                        // design_tab_text_size (TabNoCaps solo quita las mayúsculas)
+                        fontSize = 14.sp,
+                        maxLines = 1
+                    )
+                }
+            )
+        }
+    }
+}
+
+/**
+ * Pantalla de carga (result_loading): esqueleto con la misma secuencia que el shimmer del
+ * fragment (loading_downloads + loading_line + píldoras de 40dp + grupos de líneas),
+ * con líneas de 15dp y separaciones de 15dp (loading_margin).
+ */
+@Composable
+private fun ResultadoLoadingSkeleton() {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(start = 15.dp, end = 15.dp, top = 40.dp)
+    ) {
+        // loading_downloads: póster 100x140 + línea larga y una corta de 120dp
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            LoadingPulse(
+                modifier = Modifier
+                    .width(100.dp)
+                    .height(140.dp),
+                radius = 3.dp
+            )
+            Column(
+                modifier = Modifier.padding(start = 15.dp, end = 50.dp),
+                verticalArrangement = Arrangement.spacedBy(15.dp)
+            ) {
+                LoadingLine()
+                LoadingLine(modifier = Modifier.width(120.dp))
+            }
+        }
+        LoadingLine(modifier = Modifier.padding(top = 15.dp))
+        // dos píldoras de 40dp con 10dp de hueco (margen 5dp a cada lado del par)
+        Row(modifier = Modifier.padding(top = 15.dp)) {
+            LoadingPulse(modifier = Modifier.weight(1f).height(40.dp), radius = 3.dp)
+            Spacer(modifier = Modifier.width(10.dp))
+            LoadingPulse(modifier = Modifier.weight(1f).height(40.dp), radius = 3.dp)
+        }
+        Spacer(modifier = Modifier.height(20.dp))
+        // loading_line_short2 (70dp) + dos largas + loading_line_short (120dp)
+        LoadingLine(modifier = Modifier.width(70.dp))
+        LoadingLine(modifier = Modifier.padding(top = 15.dp))
+        LoadingLine(modifier = Modifier.padding(top = 15.dp))
+        LoadingLine(modifier = Modifier.width(120.dp).padding(top = 15.dp))
+        Spacer(modifier = Modifier.height(20.dp))
+        LoadingLine(modifier = Modifier.padding(top = 15.dp))
+        Row(modifier = Modifier.padding(top = 15.dp)) {
+            LoadingPulse(modifier = Modifier.weight(1f).height(40.dp), radius = 3.dp)
+            Spacer(modifier = Modifier.width(10.dp))
+            LoadingPulse(modifier = Modifier.weight(1f).height(40.dp), radius = 3.dp)
+        }
+        // tarjeta ancha final de 40dp
+        LoadingPulse(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 15.dp)
+                .height(40.dp),
+            radius = 3.dp
+        )
+    }
+}
+
+/**
+ * Pantalla de error (result_loading_error): botón de recargar (viewModel.initState, igual
+ * que result_reload_connectionerror, un WhiteButton con icono de recargar y minWidth
+ * 200dp), botón de abrir en el navegador (result_reload_connection_open_in_browser, un
+ * BlackButton) y el mensaje del fallo DEBAJO de ambos, como en el XML.
+ */
+@Composable
+private fun ResultadoErrorLayout(
+    message: String,
+    onRetry: () -> Unit,
+    onOpenInBrowser: () -> Unit,
+) {
+    val colors = QNTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        // result_reload_connectionerror: WhiteButton con minWidth 200dp y margen 5dp
+        ResultadoPrimaryButton(
+            text = stringResource(R.string.reload_error),
+            iconRes = R.drawable.ic_baseline_autorenew_24,
+            onClick = onRetry,
+            modifier = Modifier
+                .widthIn(min = 200.dp)
+                .padding(5.dp)
+        )
+        // result_reload_connection_open_in_browser: BlackButton con minWidth 200dp
+        ResultadoSecondaryButton(
+            text = stringResource(R.string.open_in_browser),
+            iconRes = R.drawable.ic_baseline_public_24,
+            onClick = onOpenInBrowser,
+            modifier = Modifier
+                .widthIn(min = 200.dp)
+                .padding(5.dp)
+        )
+        // result_error_text: textColor por defecto (14sp), centrado, margen 5dp
+        Text(
+            text = message,
+            color = colors.textColor,
+            fontSize = 14.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(5.dp)
+        )
+    }
+}

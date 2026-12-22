@@ -1,0 +1,250 @@
+package com.lagradost.quicknovel.ui.compose.resultado
+
+import android.view.HapticFeedbackConstants
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.lagradost.quicknovel.R
+import com.lagradost.quicknovel.ui.UiImage
+import com.lagradost.quicknovel.ui.compose.AppNav
+import com.lagradost.quicknovel.ui.compose.QNTheme
+import com.lagradost.quicknovel.ui.compose.common.PosterImage
+
+/**
+ * Cabecera de la ficha: portada desenfocada de fondo (result_poster_blur), tarjeta
+ * flotante con portada/título/proveedor/estado (result_info_header) y la cruz de cierre
+ * (result_back), que se desvanecen al hacer scroll igual que en el fragment.
+ */
+
+/**
+ * Banda desenfocada de 250dp de alto fijada arriba de la pantalla, con la portada a
+ * alpha 0.3 como en result_poster_blur. El desenfoque se hace con Modifier.blur de
+ * Compose (el original usaba un radio 11 sobre 1/3 de la imagen).
+ */
+@Composable
+fun ResultadoBanner(image: UiImage?, modifier: Modifier = Modifier) {
+    Box(modifier = modifier.fillMaxWidth().height(250.dp)) {
+        when (image) {
+            is UiImage.Image -> PosterImage(
+                url = image.url,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .blur(11.dp)
+                    .alpha(0.3f),
+                radius = 0.dp
+            )
+
+            is UiImage.Bitmap -> Image(
+                bitmap = image.bitmap.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .blur(11.dp)
+                    .alpha(0.3f)
+            )
+
+            else -> Unit
+        }
+    }
+}
+
+/**
+ * Tarjeta flotante de arriba (result_info_header): portada 100x150 clicable (abre la
+ * imagen a pantalla completa), título expandible de 2 líneas (pulsación larga busca la
+ * novela por título original), proveedor (pulsación larga abre la biblioteca filtrada),
+ * estado de publicación y último capítulo. [fade] aplica el mismo desvanecimiento y
+ * escala 0.95..1.0 del scroll listener del fragment; el contenedor no captura toques
+ * (clickable=false en el XML), así que las zonas vacías llegan al contenido de abajo.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun ResultadoInfoHeader(
+    poster: UiImage?,
+    title: String,
+    provider: String?,
+    status: String?,
+    latest: String?,
+    fade: Float,
+    onPosterClick: () -> Unit,
+    onTitleLongPress: () -> Unit,
+    onProviderLongPress: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = QNTheme.colors
+    val view = LocalView.current
+    // el título se despliega al tocarlo, como resultTitle del fragment
+    var titleExpanded by remember(title) { mutableStateOf(false) }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            // fixPaddingStatusbar del fragment: la tarjeta no queda bajo la barra de estado
+            .statusBarsPadding()
+            .padding(10.dp)
+            .graphicsLayer {
+                alpha = fade
+                scaleX = 0.95f + fade * 0.05f
+                scaleY = 0.95f + fade * 0.05f
+            },
+        // el XML alinea la columna de textos arriba (height match_parent, contenido arriba)
+        verticalAlignment = Alignment.Top
+    ) {
+        // portada 100x150 con esquinas de 7dp (dimen roundedImageRadius) y elevación 10dp
+        Box(
+            modifier = Modifier
+                .width(100.dp)
+                .height(150.dp)
+                .shadow(10.dp, RoundedCornerShape(7.dp))
+                .clip(RoundedCornerShape(7.dp))
+                .background(colors.primaryGrayBackground)
+                .combinedClickable(onClick = onPosterClick)
+        ) {
+            when (poster) {
+                is UiImage.Image -> PosterImage(
+                    url = poster.url,
+                    modifier = Modifier.fillMaxSize(),
+                    radius = 0.dp
+                )
+
+                is UiImage.Bitmap -> Image(
+                    bitmap = poster.bitmap.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                else -> Unit
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = 10.dp, end = 40.dp)
+        ) {
+            // título: toque corto despliega, pulsación larga busca por título original
+            Text(
+                text = title,
+                color = colors.textColor,
+                fontSize = 20.sp,
+                maxLines = if (titleExpanded) 100 else 2,
+                overflow = if (titleExpanded) TextOverflow.Clip else TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .combinedClickable(
+                        onClick = { titleExpanded = !titleExpanded },
+                        onLongClick = {
+                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                            onTitleLongPress()
+                        }
+                    )
+            )
+
+            // en vez del autor se muestra el proveedor de la novela (colorAccent, bold);
+            // pulsación larga abre la biblioteca filtrada por ese proveedor
+            Text(
+                text = provider ?: stringResource(R.string.no_author),
+                color = colors.colorAccent,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                // sin maxLines: el TextView original envolvía con nombres largos
+                modifier = Modifier
+                    .padding(top = 10.dp)
+                    .combinedClickable(
+                        onClick = {},
+                        onLongClick = if (provider != null) {
+                            {
+                                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                onProviderLongPress()
+                            }
+                        } else null
+                    )
+            )
+
+            if (!status.isNullOrBlank()) {
+                Text(
+                    text = status,
+                    color = colors.textColor,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(top = 10.dp)
+                )
+            }
+
+            if (latest != null) {
+                Text(
+                    text = latest,
+                    color = colors.textColor,
+                    fontSize = 14.sp,
+                    // sin maxLines: el TextView original envolvía el nombre largo del capítulo
+                    modifier = Modifier.padding(top = 10.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Cruz de cierre arriba a la derecha (result_back, icono blanco de 30dp). Se desvanece
+ * con el scroll (140dp en el original) y solo es clicable mientras es visible; vuelve
+ * atrás en la pila de navegación.
+ */
+@Composable
+fun ResultadoBackButton(fade: Float, modifier: Modifier = Modifier) {
+    val colors = QNTheme.colors
+    Box(
+        modifier = modifier
+            .statusBarsPadding()
+            .padding(10.dp)
+            .size(30.dp)
+            .alpha(fade)
+            .then(
+                if (fade > 0f) Modifier.clickable { AppNav.goBack() } else Modifier
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.ic_sharp_clear_24),
+            contentDescription = stringResource(R.string.back_to_search),
+            tint = colors.white,
+            modifier = Modifier.size(30.dp)
+        )
+    }
+}
