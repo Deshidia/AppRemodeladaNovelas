@@ -2,6 +2,8 @@ package com.lagradost.quicknovel.ui.compose.resultado
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.material3.ripple
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,11 +43,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -290,6 +294,14 @@ private fun ResultadoContent(
     // ==== desvanecimientos por scroll (result_info_header y result_back) ====
     val headerFadeRangePx = with(density) { 170.dp.toPx() }
     val backFadeRangePx = with(density) { 140.dp.toPx() }
+
+    // Alto de la pestaña Novela medido: para replicar updateScrollHeight() del fragment,
+    // que daba a result_novel_holder un paddingBottom = pantalla - tarjeta de descarga,
+    // de modo que el scroll SIEMPRE puede consumir el hueco de la cabecera y desvanecerla
+    var novelTabHeightPx by remember { mutableIntStateOf(0) }
+    val screenHpx = with(density) {
+        LocalConfiguration.current.screenHeightDp.dp.toPx()
+    }
     val scrollYpx by remember {
         derivedStateOf {
             if (listState.firstVisibleItemIndex == 0) {
@@ -319,9 +331,15 @@ private fun ResultadoContent(
             // el statusBarsPadding compensa la barra de estado como fixPaddingStatusbar
             item { Spacer(modifier = Modifier.height(170.dp).statusBarsPadding()) }
 
-            // tarjeta de acciones + pestañas
+            // tarjeta de acciones + pestañas (result_download_card con @drawable/white_card:
+            // primaryBlackBackground y esquinas superiores de 15dp sobre la banda desenfocada)
             item {
-                Column(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(topStart = 15.dp, topEnd = 15.dp))
+                        .background(colors.primaryBlackBackground)
+                ) {
                     ResultadoActionRow(
                         viewModel = viewModel,
                         readStates = readStates ?: emptySet(),
@@ -339,18 +357,25 @@ private fun ResultadoContent(
 
             when (tabIndex) {
                 0 -> item {
-                    ResultadoNovelTab(
-                        viewModel = viewModel,
-                        searchViewModel = searchViewModel,
-                        res = res,
-                        downloadState = downloadState
-                    )
+                    Box(modifier = Modifier.fillMaxWidth().background(colors.primaryBlackBackground)) {
+                        ResultadoNovelTab(
+                            viewModel = viewModel,
+                            searchViewModel = searchViewModel,
+                            res = res,
+                            downloadState = downloadState,
+                            onContentMeasured = { novelTabHeightPx = it }
+                        )
+                    }
                 }
 
                 1 -> {
                     val reviewsState = reviews
                     if (reviewsState is Resource.Loading) {
-                        item { ResultadoReviewsLoading() }
+                        item {
+                            Box(modifier = Modifier.fillMaxWidth().background(colors.primaryBlackBackground)) {
+                                ResultadoReviewsLoading()
+                            }
+                        }
                     } else {
                         val reviewsList: List<UserReview> =
                             if (reviewsState is Resource.Success) {
@@ -360,51 +385,78 @@ private fun ResultadoContent(
                             }
                         // sin estado vacío: el RecyclerView del fragment se quedaba en blanco
                         items(reviewsList) { review ->
-                            ResultadoReviewCard(
-                                review = review,
-                                // el RecyclerView está dentro de result_scroll_padding (10dp)
-                                modifier = Modifier.padding(horizontal = 10.dp)
-                            )
+                            Box(modifier = Modifier.fillMaxWidth().background(colors.primaryBlackBackground)) {
+                                ResultadoReviewCard(
+                                    review = review,
+                                    // el RecyclerView está dentro de result_scroll_padding (10dp)
+                                    modifier = Modifier.padding(horizontal = 10.dp)
+                                )
+                            }
                         }
                     }
                 }
 
                 2 -> item {
-                    ResultadoRelatedTab(related = res.related)
+                    Box(modifier = Modifier.fillMaxWidth().background(colors.primaryBlackBackground)) {
+                        ResultadoRelatedTab(related = res.related)
+                    }
                 }
 
                 TAB_CHAPTERS -> {
                     item {
-                        ResultadoChaptersHeader(
-                            viewModel = viewModel,
-                            chapters = chapters
-                        )
+                        Box(modifier = Modifier.fillMaxWidth().background(colors.primaryBlackBackground)) {
+                            ResultadoChaptersHeader(
+                                viewModel = viewModel,
+                                chapters = chapters
+                            )
+                        }
                     }
                     // paddingTop 5dp de chapter_list (fragment_result.xml)
-                    item { Spacer(modifier = Modifier.height(5.dp)) }
+                    item {
+                        Box(modifier = Modifier.fillMaxWidth().background(colors.primaryBlackBackground)) {
+                            Spacer(modifier = Modifier.height(5.dp))
+                        }
+                    }
                     val chaptersList: List<com.lagradost.quicknovel.ChapterData> =
                         chapters ?: emptyList()
                     items(chaptersList, key = { it.url }) { chapter ->
-                        ResultadoChapterRow(
-                            viewModel = viewModel,
-                            chapter = chapter,
-                            selection = selection ?: BitSet(),
-                            downloadState = downloadState,
-                            refreshTick = refreshTick
-                        )
+                        Box(modifier = Modifier.fillMaxWidth().background(colors.primaryBlackBackground)) {
+                            ResultadoChapterRow(
+                                viewModel = viewModel,
+                                chapter = chapter,
+                                selection = selection ?: BitSet(),
+                                downloadState = downloadState,
+                                refreshTick = refreshTick
+                            )
+                        }
                     }
                 }
 
                 TAB_REPLACE -> item {
-                    ResultadoReplaceTab(
-                        viewModel = viewModel,
-                        rules = replacements ?: emptyList()
-                    )
+                    Box(modifier = Modifier.fillMaxWidth().background(colors.primaryBlackBackground)) {
+                        ResultadoReplaceTab(
+                            viewModel = viewModel,
+                            rules = replacements ?: emptyList()
+                        )
+                    }
                 }
             }
 
-            // aire al final del contenido
-            item { Spacer(modifier = Modifier.height(24.dp)) }
+            // aire al final del contenido. En la pestaña Novela el fragment original
+            // ponía paddingBottom = pantalla - tarjeta (updateScrollHeight): con synopsis
+            // corta el contenido igual supera la pantalla y la cabecera puede desvanecerse.
+            item {
+                Box(modifier = Modifier.fillMaxWidth().background(colors.primaryBlackBackground)) {
+                    if (tabIndex == 0) {
+                        val padDp = with(density) {
+                            (screenHpx - novelTabHeightPx).coerceAtLeast(0f).toDp()
+                        }
+                        Spacer(modifier = Modifier.height(padDp))
+                    } else {
+                        Spacer(modifier = Modifier.height(24.dp))
+                    }
+                }
+            }
         }
 
         // cabecera flotante (result_info_header): se desvanece al hacer scroll
@@ -476,13 +528,16 @@ private fun ResultadoContent(
                         .navigationBarsPadding()
                         .padding(16.dp)
                         .alpha(fabAlpha)
-                        .clip(RoundedCornerShape(24.dp))
+                        // ExtendedFAB M3: píldora de 56dp con icono centrado (16dp de
+                        // padding) y esquinas de 16dp, no un cuadrado de 48dp
+                        .height(56.dp)
+                        .clip(RoundedCornerShape(16.dp))
                         .background(colors.primaryBlackBackground)
                         .clickable {
                             // vuelve arriba de la lista de reseñas (reviews_fab del fragment)
                             scope.launch { listState.animateScrollToItem(0) }
                         }
-                        .padding(12.dp)
+                        .padding(16.dp)
                 ) {
                     Icon(
                         painter = painterResource(R.drawable.ic_baseline_arrow_upward_24),
@@ -640,7 +695,8 @@ private fun ResultadoTabsRow(
             Tab(
                 selected = position == selectedPosition,
                 onClick = { onSelect(id, position) },
-                // tabMinWidth 72dp del TabLayout en modo scrollable
+                // tabMinWidth 72dp del TabLayout en modo scrollable; tabPaddingStart/End
+                // de 16dp del estilo → pastilla = texto + 32dp
                 modifier = Modifier.widthIn(min = 72.dp),
                 text = {
                     Text(
@@ -650,9 +706,13 @@ private fun ResultadoTabsRow(
                         } else {
                             colors.textColor
                         },
-                        // design_tab_text_size (TabNoCaps solo quita las mayúsculas)
+                        // design_tab_text_size (TabNoCaps solo quita las mayúsculas):
+                        // TextAppearance.Design.Tab es peso NORMAL, no Medium
                         fontSize = 14.sp,
-                        maxLines = 1
+                        fontWeight = FontWeight.Normal,
+                        maxLines = 1,
+                        // tabPaddingStart/End del estilo Theme.Widget.Tabs: 16dp
+                        modifier = Modifier.padding(horizontal = 16.dp)
                     )
                 }
             )
@@ -672,47 +732,81 @@ private fun ResultadoLoadingSkeleton() {
             .fillMaxSize()
             .padding(start = 15.dp, end = 15.dp, top = 40.dp)
     ) {
-        // loading_downloads: póster 100x140 + línea larga y una corta de 120dp
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            LoadingPulse(
-                modifier = Modifier
-                    .width(100.dp)
-                    .height(140.dp),
-                radius = 3.dp
-            )
-            Column(
-                modifier = Modifier.padding(start = 15.dp, end = 50.dp),
-                verticalArrangement = Arrangement.spacedBy(15.dp)
-            ) {
-                LoadingLine()
-                LoadingLine(modifier = Modifier.width(120.dp))
+        // 1. loading_downloads: póster 100x140 (loading_poster, radio 3dp) + columna
+        //    (15dp izq, 50dp dcha) centrada con loading_line y loading_line_short (120dp);
+        //    cada línea con marginBottom 15dp
+        Column(modifier = Modifier.padding(bottom = 15.dp)) {
+            Row {
+                LoadingPulse(
+                    modifier = Modifier
+                        .width(100.dp)
+                        .height(140.dp),
+                    radius = 3.dp
+                )
+                Column(
+                    modifier = Modifier
+                        .padding(start = 15.dp, end = 50.dp)
+                        .align(Alignment.CenterVertically),
+                ) {
+                    LoadingLine(modifier = Modifier.padding(bottom = 15.dp))
+                    LoadingLine(modifier = Modifier.width(120.dp).padding(bottom = 15.dp))
+                }
             }
         }
-        LoadingLine(modifier = Modifier.padding(top = 15.dp))
-        // dos píldoras de 40dp con 10dp de hueco (margen 5dp a cada lado del par)
-        Row(modifier = Modifier.padding(top = 15.dp)) {
-            LoadingPulse(modifier = Modifier.weight(1f).height(40.dp), radius = 3.dp)
-            Spacer(modifier = Modifier.width(10.dp))
-            LoadingPulse(modifier = Modifier.weight(1f).height(40.dp), radius = 3.dp)
+        // 2. loading_line
+        LoadingLine(modifier = Modifier.padding(bottom = 15.dp))
+        // 3. dos mitades, cada una con una loading_line_short (120dp) centrada
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                LoadingLine(modifier = Modifier.width(120.dp).padding(bottom = 15.dp))
+            }
+            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                LoadingLine(modifier = Modifier.width(120.dp).padding(bottom = 15.dp))
+            }
         }
         Spacer(modifier = Modifier.height(20.dp))
-        // loading_line_short2 (70dp) + dos largas + loading_line_short (120dp)
-        LoadingLine(modifier = Modifier.width(70.dp))
-        LoadingLine(modifier = Modifier.padding(top = 15.dp))
-        LoadingLine(modifier = Modifier.padding(top = 15.dp))
-        LoadingLine(modifier = Modifier.width(120.dp).padding(top = 15.dp))
-        Spacer(modifier = Modifier.height(20.dp))
-        LoadingLine(modifier = Modifier.padding(top = 15.dp))
-        Row(modifier = Modifier.padding(top = 15.dp)) {
-            LoadingPulse(modifier = Modifier.weight(1f).height(40.dp), radius = 3.dp)
-            Spacer(modifier = Modifier.width(10.dp))
-            LoadingPulse(modifier = Modifier.weight(1f).height(40.dp), radius = 3.dp)
+        // 4. loading_line_short2 (70dp) + 20dp + loading_line_short2 (70dp)
+        Row {
+            LoadingLine(modifier = Modifier.width(70.dp).padding(bottom = 15.dp))
+            Spacer(modifier = Modifier.width(20.dp))
+            LoadingLine(modifier = Modifier.width(70.dp).padding(bottom = 15.dp))
         }
-        // tarjeta ancha final de 40dp
+        Spacer(modifier = Modifier.height(20.dp))
+        // 5. grupo de líneas del XML: line + line + line_short(120) + View20 + short2(70)
+        //    + line + line + line_short(120) + View20
+        LoadingLine(modifier = Modifier.padding(bottom = 15.dp))
+        LoadingLine(modifier = Modifier.padding(bottom = 15.dp))
+        LoadingLine(modifier = Modifier.width(120.dp).padding(bottom = 15.dp))
+        Spacer(modifier = Modifier.height(20.dp))
+        LoadingLine(modifier = Modifier.width(70.dp).padding(bottom = 15.dp))
+        LoadingLine(modifier = Modifier.padding(bottom = 15.dp))
+        LoadingLine(modifier = Modifier.padding(bottom = 15.dp))
+        LoadingLine(modifier = Modifier.width(120.dp).padding(bottom = 15.dp))
+        Spacer(modifier = Modifier.height(20.dp))
+        // 6. loading_line final + fila de dos tarjetas de 40dp (card1 marginEnd 5dp y
+        //    card2 marginStart 5dp = 10dp de hueco entre ellas)
+        LoadingLine(modifier = Modifier.padding(bottom = 15.dp))
+        Row {
+            LoadingPulse(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 5.dp, bottom = 15.dp)
+                    .height(40.dp),
+                radius = 3.dp
+            )
+            LoadingPulse(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 5.dp, bottom = 15.dp)
+                    .height(40.dp),
+                radius = 3.dp
+            )
+        }
+        // 7. tarjeta ancha final de 40dp
         LoadingPulse(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 15.dp)
+                .padding(bottom = 15.dp)
                 .height(40.dp),
             radius = 3.dp
         )

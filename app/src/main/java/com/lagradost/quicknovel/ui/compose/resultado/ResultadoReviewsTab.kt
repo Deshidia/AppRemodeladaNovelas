@@ -1,6 +1,8 @@
 package com.lagradost.quicknovel.ui.compose.resultado
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.material3.ripple
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,6 +17,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.fromHtml
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,13 +74,16 @@ fun ResultadoReviewCard(
             .padding(5.dp)
     ) {
         Row {
-            // avatar circular de 50dp con el outline de 2dp (outline_big_25_gray, blanco 20%)
+            // avatar circular de 50dp con el outline de 2dp (outline_big_25_gray, blanco 20%);
+            // en el XML el CardView llevaba layout_gravity=center_vertical: centrado en la fila
             Box(
                 modifier = Modifier
+                    .align(Alignment.CenterVertically)
                     .size(50.dp)
                     .clip(RoundedCornerShape(25.dp))
                     .border(2.dp, colors.white.copy(alpha = 0.2f), RoundedCornerShape(25.dp))
-                    .background(colors.primaryGrayBackground),
+                    // CardView sin tintar: superficie oscura M3 de fondo mientras carga
+                    .background(colors.boxItemBackground),
                 contentAlignment = Alignment.Center
             ) {
                 com.lagradost.quicknovel.ui.compose.common.PosterImage(
@@ -110,10 +118,11 @@ fun ResultadoReviewCard(
                 }
 
                 // chips de puntuación (overall + por categoría): ChipGroup con
-                // chipSpacingHorizontal 5dp y chipSpacingVertical -7dp (como el XML)
+                // chipSpacingHorizontal 5dp y chipSpacingVertical -7dp del XML (compensaba
+                // el inset vertical del chip M3): filas casi pegadas
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalArrangement = Arrangement.spacedBy((-7).dp)
+                    verticalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
                     review.rating?.let { rating ->
                         ResultadoReviewChip(
@@ -137,7 +146,7 @@ fun ResultadoReviewCard(
         val title = review.reviewTitle
         if (!title.isNullOrBlank()) {
             Text(
-                text = title.html().toString(),
+                text = AnnotatedString.fromHtml(title),
                 color = colors.textColor,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
@@ -146,13 +155,19 @@ fun ResultadoReviewCard(
         }
 
         // cuerpo expandible (html des-escapado, igual que reviewBody.html())
+        // result_review.xml: el TextView del cuerpo no tiene background — sin ripple
         Text(
-            text = (if (isExpanded) expandedText else expandedBody).html().toString(),
+            text = AnnotatedString.fromHtml(
+                if (isExpanded) expandedText else expandedBody
+            ),
             color = colors.textColor,
             fontSize = 14.sp,
             modifier = Modifier
                 .padding(bottom = 5.dp)
-                .clickable { isExpanded = !isExpanded }
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { isExpanded = !isExpanded }
         )
     }
 }

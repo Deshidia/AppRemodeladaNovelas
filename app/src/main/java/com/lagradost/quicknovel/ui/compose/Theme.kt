@@ -3,9 +3,13 @@ package com.lagradost.quicknovel.ui.compose
 import android.content.Context
 import android.util.TypedValue
 import androidx.appcompat.R as AppCompatR
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RippleConfiguration
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material.ripple.RippleAlpha
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
@@ -117,6 +121,7 @@ private fun Context.qnColor(attrRes: Int, fallback: Long): Color = Color(qnColor
  *  - color de acento         -> [QNColors.colorPrimary]
  */
 @Composable
+@OptIn(ExperimentalMaterial3Api::class)
 fun QuickNovelTheme(content: @Composable () -> Unit) {
     val context = LocalContext.current
     val colors = remember {
@@ -164,7 +169,21 @@ fun QuickNovelTheme(content: @Composable () -> Unit) {
         inverseOnSurface = colors.primaryBlackBackground,
     )
 
-    CompositionLocalProvider(LocalQNColors provides colors) {
+    CompositionLocalProvider(
+        LocalQNColors provides colors,
+        // El tema XML fijaba android:colorControlHighlight = ?attr/textColor (OPACO), así
+        // que cada ripple de selectableItemBackground destellaba con el color de texto a
+        // plena opacidad. Replicamos eso globalmente (los pocos ripples translúcidos
+        // concretos del original usan su propio color y no pasan por ripple()).
+        LocalRippleConfiguration provides RippleConfiguration(
+            rippleAlpha = RippleAlpha(
+                draggedAlpha = 1f,
+                focusedAlpha = 1f,
+                hoveredAlpha = 1f,
+                pressedAlpha = 1f
+            )
+        )
+    ) {
         MaterialTheme(
             colorScheme = scheme,
             typography = qnTypography(),

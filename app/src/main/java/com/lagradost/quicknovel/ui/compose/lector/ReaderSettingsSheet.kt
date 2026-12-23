@@ -6,16 +6,20 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.material3.ripple
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -26,6 +30,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -107,10 +112,13 @@ internal fun ReaderSettingsSheet(
 
     ModalBottomSheet(
         onDismissRequest = { closeSheet() },
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        // el BottomSheetDialog original se podía dejar a media altura (gesto)
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false),
         containerColor = colors.primaryBlackBackground,
         shape = RoundedCornerShape(topStart = 15.dp, topEnd = 15.dp),
         dragHandle = null, // el BottomSheetDialog original no tenía asa de arrastre
+        // el inset inferior lo aplica la navigationBarsPadding del contenido
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
     ) {
         Column(
             modifier = Modifier
@@ -164,20 +172,32 @@ private fun ReaderPillTabs(
             val isSelected = index == selected
             Box(
                 modifier = Modifier
+                    // tabMinWidth 72dp del TabLayout scrollable
+                    .widthIn(min = 72.dp)
                     .height(40.dp)
-                    .readerTabClickable { onSelect(index) },
+                    // tabRippleColor = ?attr/textColor: flash opaco #E9EAEE sobre la pestaña
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = ripple(color = colors.textColor),
+                        onClick = { onSelect(index) }
+                    ),
+                // El TabLayout con tabIndicatorFullWidth=true y tabIndicatorHeight=30dp +
+                // tabIndicatorGravity=center pinta la pastilla blanca en TODA la pestaña
+                // (≥72dp) pero con 30dp de ALTO, centrada (5dp libres arriba y abajo)
                 contentAlignment = Alignment.Center,
             ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(vertical = 5.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(if (isSelected) colors.white else Color.Transparent),
+                )
                 Text(
                     text = title,
                     fontSize = 14.sp,
                     maxLines = 1,
                     color = if (isSelected) colors.primaryBlackBackground else colors.textColor,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(if (isSelected) colors.white else Color.Transparent)
-                        // tabIndicatorHeight 30dp centrada en la pestaña de 40dp
-                        .padding(horizontal = 16.dp, vertical = 5.dp),
                 )
             }
         }
@@ -476,7 +496,8 @@ private fun ReaderTranslationTab(
             )
             Text(
                 text = stringResource(R.string.deepl_api_key_hint),
-                color = colors.grayTextColor,
+                // los hints del XML original: 12sp con alpha 0.7 sobre textColor
+                color = colors.textColor.copy(alpha = 0.7f),
                 fontSize = 12.sp,
                 modifier = Modifier.padding(top = 5.dp),
             )
@@ -521,7 +542,8 @@ private fun ReaderTranslationTab(
             )
             Text(
                 text = stringResource(R.string.gemini_backup_model_hint),
-                color = colors.grayTextColor,
+                // los hints del XML original: 12sp con alpha 0.7 sobre textColor
+                color = colors.textColor.copy(alpha = 0.7f),
                 fontSize = 12.sp,
                 modifier = Modifier.padding(top = 5.dp),
             )
@@ -533,7 +555,10 @@ private fun ReaderTranslationTab(
                 },
                 label = stringResource(R.string.gemini_prompt),
                 isPassword = false,
-                minLines = 2,
+                // EditText original: minLines 4, maxLines 8 y el hint gemini_prompt_hint
+                minLines = 4,
+                maxLines = 8,
+                placeholder = stringResource(R.string.gemini_prompt_hint),
             )
 
             Text(
@@ -551,10 +576,13 @@ private fun ReaderTranslationTab(
                 label = stringResource(R.string.ai_max_chars_label),
                 isPassword = false,
                 isNumber = true,
+                // TextInputLayout con marginTop 15dp en el XML
+                topPadding = 15,
             )
             Text(
                 text = stringResource(R.string.ai_max_chars_hint),
-                color = colors.grayTextColor,
+                // los hints del XML original: 12sp con alpha 0.7 sobre textColor
+                color = colors.textColor.copy(alpha = 0.7f),
                 fontSize = 12.sp,
                 modifier = Modifier.padding(top = 5.dp),
             )
@@ -573,32 +601,44 @@ private fun ReaderTranslationTab(
             )
             Text(
                 text = stringResource(R.string.ai_max_rpm_hint),
-                color = colors.grayTextColor,
+                // los hints del XML original: 12sp con alpha 0.7 sobre textColor
+                color = colors.textColor.copy(alpha = 0.7f),
                 fontSize = 12.sp,
                 modifier = Modifier.padding(top = 5.dp),
             )
 
-            // nivel de "thinking" del modelo (mismo diálogo legacy)
+            // nivel de "thinking" del modelo (mismo diálogo legacy): etiqueta de 16sp con
+            // marginTop 15dp y el botón con marginTop 10dp e icono tune
             val thinkingList = remember { GeminiThinkingLevel.list }
-            ReaderSettingsButton(
-                text = stringResource(
-                    thinkingList.first { it.first.name == aiThinking }.second
-                ),
-            ) {
-                context.showDialog(
-                    thinkingList.map { context.getString(it.second) },
-                    thinkingList.map { it.first.name }.indexOf(aiThinking),
-                    context.getString(R.string.ai_thinking_level_label),
-                    false,
-                    {},
-                ) { index ->
-                    aiThinking = thinkingList[index].first.name
-                    viewModel.mlAiThinkingLevel = aiThinking
+            Text(
+                text = stringResource(R.string.ai_thinking_level_label),
+                color = colors.textColor,
+                fontSize = 16.sp,
+                modifier = Modifier.padding(top = 15.dp),
+            )
+            Box(modifier = Modifier.padding(top = 10.dp)) {
+                ReaderSettingsButton(
+                    text = stringResource(
+                        thinkingList.first { it.first.name == aiThinking }.second
+                    ),
+                    iconRes = R.drawable.ic_baseline_tune_24,
+                ) {
+                    context.showDialog(
+                        thinkingList.map { context.getString(it.second) },
+                        thinkingList.map { it.first.name }.indexOf(aiThinking),
+                        context.getString(R.string.ai_thinking_level_label),
+                        false,
+                        {},
+                    ) { index ->
+                        aiThinking = thinkingList[index].first.name
+                        viewModel.mlAiThinkingLevel = aiThinking
+                    }
                 }
             }
             Text(
                 text = stringResource(R.string.ai_thinking_hint),
-                color = colors.grayTextColor,
+                // los hints del XML original: 12sp con alpha 0.7 sobre textColor
+                color = colors.textColor.copy(alpha = 0.7f),
                 fontSize = 12.sp,
                 modifier = Modifier.padding(top = 5.dp),
             )
@@ -654,6 +694,7 @@ private fun ReaderVoiceTab(
     actions: LectorActions,
     viewModel: ReadActivityViewModel,
 ) {
+    val colors = QNTheme.colors
     var ttsSpeed by remember { mutableStateOf(viewModel.ttsSpeed) }
     var ttsPitch by remember { mutableStateOf(viewModel.ttsPitch) }
     var smoothScroll by remember { mutableStateOf(viewModel.ttsSmoothScroll) }
@@ -666,7 +707,16 @@ private fun ReaderVoiceTab(
             .verticalScroll(rememberScrollState())
             .padding(start = 16.dp, end = 16.dp, bottom = 20.dp)
     ) {
-        // la fila original de tres botones con peso 1 (idioma, voz y temporizador)
+        // encabezado "Voz de lectura (TTS)" (read_bottom_settings.xml: tts_voice_title,
+        // 16sp con marginTop 15dp) que faltaba antes de la fila de botones
+        Text(
+            text = stringResource(R.string.tts_voice_title),
+            color = colors.textColor,
+            fontSize = 16.sp,
+            modifier = Modifier.padding(top = 15.dp),
+        )
+        // la fila original de tres botones con peso 1 (idioma, voz y temporizador);
+        // el LinearLayout llevaba marginTop 15dp
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -798,7 +848,9 @@ private fun ReaderTextTab(
             .padding(start = 16.dp, end = 16.dp, bottom = 20.dp)
     ) {
         ReaderResetLabel(
-            text = stringResource(R.string.text_font) + if (textFont.isBlank()) "" else " ($textFont)",
+            // @string/text_font: el nombre de la fuente va comentado en el original
+            // (UIHelper.parseFontFileName) y nunca se mostraba
+            text = stringResource(R.string.text_font),
             onReset = { viewModel.textFont = "" },
             modifier = Modifier.padding(top = 15.dp),
         )
@@ -888,10 +940,12 @@ private fun ReaderTextTab(
         )
 
         // círculos de color de lectura (celdas de 70dp con 10dp de margen interior) y el
-        // círculo "+" para abrir el selector de color personalizado
+        // círculo "+" para abrir el selector de color personalizado. El HorizontalScrollView
+        // del XML llevaba marginTop 15dp bajo la etiqueta read_color
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .padding(top = 15.dp)
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.Start,
         ) {
@@ -906,8 +960,9 @@ private fun ReaderTextTab(
                 }
             }
             ReaderColorCircle(
-                // como updateImages(): fondo #161616 cuando la selección actual es un preset
-                backgroundColor = if (matchesPreset) Color(0xFF161616) else Color(background),
+                // como updateImages(): el círculo custom lleva backgroundTint #141414
+                // (color_round_checkmark.xml) cuando la selección actual es un preset
+                backgroundColor = if (matchesPreset) Color(0xFF141414) else Color(background),
                 isSelected = matchesPreset,
                 isCustom = true,
                 modifier = Modifier.padding(10.dp),
@@ -976,25 +1031,54 @@ private fun ReaderSettingsTextField(
     isPassword: Boolean,
     isNumber: Boolean = false,
     minLines: Int = 1,
+    maxLines: Int = minLines,
+    topPadding: Int = 5,
+    placeholder: String? = null,
 ) {
     val colors = QNTheme.colors
+    val showPassword = remember { mutableStateOf(false) }
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
+        // Borde sin foco del OutlinedBox M2 real: colorOnSurface al 38% (el M3 por defecto
+        // lo pinta con outline opaco y se ve demasiado marcado). Con foco: colorPrimary 2dp.
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = colors.colorPrimary,
+            unfocusedBorderColor = colors.textColor.copy(alpha = 0.38f),
+        ),
         label = { Text(text = label, color = colors.grayTextColor) },
         visualTransformation =
-            if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
+            if (isPassword && !showPassword.value) PasswordVisualTransformation()
+            else VisualTransformation.None,
+        // endIconMode=password_toggle de los TextInputLayout originales (ojo DeepL/Gemini)
+        trailingIcon = if (isPassword) {
+            {
+                androidx.compose.material3.IconButton(onClick = { showPassword.value = !showPassword.value }) {
+                    androidx.compose.material3.Icon(
+                        painter = androidx.compose.ui.res.painterResource(
+                            if (showPassword.value) com.google.android.material.R.drawable.design_ic_visibility_off
+                            else com.google.android.material.R.drawable.design_ic_visibility
+                        ),
+                        contentDescription = null,
+                        tint = colors.grayTextColor,
+                    )
+                }
+            }
+        } else null,
         keyboardOptions = KeyboardOptions(
             keyboardType = if (isNumber) KeyboardType.Number else KeyboardType.Text,
         ),
         minLines = minLines,
-        singleLine = minLines == 1,
+        maxLines = maxLines,
+        singleLine = minLines == 1 && maxLines == 1,
+        placeholder = placeholder?.let { { Text(text = it, color = colors.grayTextColor) } },
         textStyle = androidx.compose.ui.text.TextStyle(
             color = colors.textColor,
-            fontSize = 15.sp,
+            // TextInputEditText del tema: textAppearanceBodyLarge = 16sp
+            fontSize = 16.sp,
         ),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 5.dp),
+            .padding(top = topPadding.dp),
     )
 }

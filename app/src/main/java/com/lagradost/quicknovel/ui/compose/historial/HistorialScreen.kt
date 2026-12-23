@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
@@ -55,9 +56,15 @@ import androidx.compose.runtime.livedata.observeAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -67,6 +74,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -87,6 +95,7 @@ import com.lagradost.quicknovel.ui.LibraryCategoriesDialog
 import com.lagradost.quicknovel.ui.LibraryListManager
 import com.lagradost.quicknovel.ui.LibraryLockManager
 import com.lagradost.quicknovel.ui.compose.AppNav
+import com.lagradost.quicknovel.ui.compose.AppFontFamily
 import com.lagradost.quicknovel.ui.compose.QNTheme
 import com.lagradost.quicknovel.ui.compose.common.IconAction
 import com.lagradost.quicknovel.ui.compose.common.LoadingLine
@@ -194,29 +203,48 @@ fun HistorialScreen(viewModel: HistoryViewModel = viewModel()) {
             .background(colors.primaryBlackBackground)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            HistoryToolbar(
-                menuOpen = menuOpen,
-                onMenuOpenChange = { menuOpen = it },
-                onClearHistory = { viewModel.deleteAllAlert() }
-            )
+            // ===== cabecera colapsable (scroll|enterAlways del toolbar original) =====
+            var headerHeightPx by remember { mutableStateOf(0f) }
+            var headerOffsetPx by remember { mutableStateOf(0f) }
+            val enterAlways = remember {
+                object : NestedScrollConnection {
+                    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                        val delta = available.y
+                        if (headerHeightPx <= 0f) return Offset.Zero
+                        val new = (headerOffsetPx + delta).coerceIn(-headerHeightPx, 0f)
+                        val consumed = new - headerOffsetPx
+                        headerOffsetPx = new
+                        return Offset(0f, consumed)
+                    }
+                }
+            }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .layout { measurable, constraints ->
+                        val p = measurable.measure(constraints)
+                        headerHeightPx = p.height.toFloat()
+                        val dy = headerOffsetPx.toInt().coerceAtMost(0)
+                        layout(p.width, (p.height + dy).coerceAtLeast(0)) {
+                            p.place(0, dy)
+                        }
+                    }
+                    // (el place() de arriba ya aplica el offset; un graphicsLayer aquí
+                    // lo duplicaba y la barra se escapaba al doble de velocidad)
+            ) {
+                HistoryToolbar(
+                    menuOpen = menuOpen,
+                    onMenuOpenChange = { menuOpen = it },
+                    onClearHistory = { viewModel.deleteAllAlert() }
+                )
+            }
 
             val list = cards
             when {
                 list == null -> {
-                    // El historial se carga desde DataStore: líneas de carga mientras tanto
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 10.dp, vertical = 15.dp)
-                    ) {
-                        repeat(6) {
-                            LoadingLine(
-                                modifier = Modifier
-                                    .height(100.dp)
-                                    .padding(bottom = 4.dp)
-                            )
-                        }
-                    }
+                    // El fragment original no muestra nada mientras carga (solo gira
+                    // el spinner de la barra): pantalla en blanco.
+                    Box(Modifier.fillMaxSize())
                 }
 
                 list.isEmpty() -> HistoryEmptyState()
@@ -224,7 +252,9 @@ fun HistorialScreen(viewModel: HistoryViewModel = viewModel()) {
                 else -> LazyVerticalGrid(
                     // compactView = true en el fragment: 1 columna en vertical, 2 en horizontal
                     columns = if (isLandscape) GridCells.Fixed(2) else GridCells.Fixed(1),
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .nestedScroll(enterAlways),
                     // RecyclerView original: 5dp en los bordes y 90dp abajo para el FAB
                     contentPadding = PaddingValues(
                         start = 5.dp, top = 5.dp, end = 5.dp, bottom = 90.dp
@@ -307,7 +337,8 @@ private fun HistoryToolbar(
             .fillMaxWidth()
             .background(colors.primaryGrayBackground)
             .statusBarsPadding()
-            .height(56.dp),
+            // MaterialToolbar wrap_content = actionBarSize del tema M3 (64dp)
+            .height(64.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
@@ -332,15 +363,17 @@ private fun HistoryToolbar(
             )
             DropdownMenu(
                 expanded = menuOpen,
-                onDismissRequest = { onMenuOpenChange(false) }
+                onDismissRequest = { onMenuOpenChange(false) },
+                // PopupMenu del original: backgroundTint primaryBlackBackground (#111111)
+                containerColor = colors.primaryBlackBackground
             ) {
                 DropdownMenuItem(
                     text = {
                         Text(
                             text = stringResource(R.string.clear_history),
                             color = colors.textColor,
-                            // itemTextAppearance del PopupMenu: 14sp
-                            fontSize = 14.sp
+                            // itemTextAppearance del PopupMenu: 16sp
+                            fontSize = 16.sp
                         )
                     },
                     onClick = {
@@ -380,12 +413,14 @@ private fun HistoryRow(
     // queda a la izquierda aunque el sistema esté en RTL.
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         // LinearLayout 100dp + CardView con margen 2dp, esquina roundedImageRadius (7dp)
-        // y fondo boxItemBackground, sin elevación.
+        // y fondo boxItemBackground, sin elevación. El margen de 2dp es INTERIOR al total
+        // de 100dp: la tarjeta real mide 96dp (padding antes de height invertiría el orden
+        // y daría 104dp totales).
         Row(
             modifier = Modifier
-                .padding(2.dp)
                 .fillMaxWidth()
                 .height(100.dp)
+                .padding(2.dp)
                 .clip(RoundedCornerShape(7.dp))
                 .background(colors.boxItemBackground)
         ) {
@@ -420,7 +455,7 @@ private fun HistoryRow(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .padding(start = 10.dp, end = 5.dp),
+                    .padding(start = 10.dp, end = 15.dp),
                 verticalArrangement = Arrangement.Center
             ) {
                 Text(
@@ -540,9 +575,10 @@ private fun HistoryRowIcon(
             painter = painterResource(iconRes),
             contentDescription = contentDescription,
             tint = tint,
+            // El XML amplía el vector de 24dp con fitCenter dentro del cuadro (40/60dp)
+            // y aplica scale 0.6 al ImageView: visualmente queda el vector a 24dp
             modifier = Modifier
                 .padding(innerPadding)
-                .graphicsLayer { scaleX = 0.6f; scaleY = 0.6f }
         )
     }
 }
@@ -560,14 +596,16 @@ private fun HistorialPoster(
 ) {
     val colors = QNTheme.colors
     val context = LocalContext.current
-    Box(modifier.background(colors.boxItemBackground)) {
+    // CardView sin cardBackgroundColor en history_result_compact.xml: fondo por defecto
+    // de CardView elevada en tema oscuro (Widget.Material3.CardView.Elevated) = #1D1B20
+    Box(modifier.background(Color(0xFF1D1B20))) {
         if (url != null) {
             // Las transformaciones van ANTES de build(): build() devuelve un ImageRequest
             // y la extensión transformations sólo existe en el Builder.
             val model = remember(url, censored) {
                 val builder = ImageRequest.Builder(context)
                     .data(url)
-                    .crossfade(true)
+                    .crossfade(200)
                 if (censored) {
                     builder.transformations(
                         BlurTransformation(radius = CensorBlurRadius, scale = CensorBlurScale)
@@ -627,15 +665,15 @@ private fun Modifier.borderlessCombinedClick(
 @Composable
 private fun HistoryEmptyState() {
     val colors = QNTheme.colors
-    // El ImageView centrado sube 25dp (layout_marginBottom) y el TextView centrado
-    // baja 25dp (layout_marginTop), ambos respecto al centro de la pantalla.
+    // El ImageView centrado sube 12.5dp (los margins de layout_gravity center se
+    // reparten a la mitad) y el TextView baja 12.5dp: separación de 25dp entre centros.
     Box(modifier = Modifier.fillMaxSize()) {
         Image(
             painter = painterResource(R.drawable.monke_eating),
             contentDescription = stringResource(R.string.monke_eating),
             modifier = Modifier
                 .align(Alignment.Center)
-                .padding(bottom = 50.dp)
+                .padding(bottom = 25.dp)
                 .size(100.dp)
         )
         Text(
@@ -651,7 +689,7 @@ private fun HistoryEmptyState() {
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.Center)
-                .padding(top = 50.dp)
+                .padding(top = 25.dp)
         )
     }
 }
@@ -690,36 +728,37 @@ private fun OpenLinkDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         // dialog__window_background del alertDialogTheme: fondo primaryBlackBackground
-        // con esquinas de 10dp (no el surface por defecto de M3)
+        // con esquinas de 10dp (no el surface por defecto de M3). El AlertDialog de
+        // AppCompat ocupaba 65%/95% del ancho (windowMinWidthMajor/Minor).
         containerColor = colors.primaryBlackBackground,
         shape = RoundedCornerShape(10.dp),
+        modifier = Modifier.fillMaxWidth(0.95f),
         title = {
             Text(
                 text = stringResource(R.string.history_open_link_title),
-                // Título del AlertDialog de MaterialComponents: headline6 (20sp, medium)
+                // AlertDialog nativo (AlertDialog.Builder sin tema M3): título del dialog
+                // de la plataforma = 20sp regular Roboto
                 color = colors.textColor,
+                fontFamily = FontFamily.SansSerif,
                 fontSize = 20.sp,
-                fontWeight = FontWeight.Medium
+                fontWeight = FontWeight.Normal
             )
         },
         text = {
-            OutlinedTextField(
+            // EditText de una línea con el subrayado de AppCompat (FrameLayout con
+            // padding 20/10/20/0), no un OutlinedTextField M3
+            BasicTextField(
                 value = text,
                 onValueChange = { text = it },
                 singleLine = true,
-                placeholder = {
-                    Text(
-                        text = stringResource(R.string.history_open_link_hint),
-                        color = colors.grayTextColor
-                    )
-                },
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = colors.textColor,
-                    unfocusedTextColor = colors.textColor,
-                    cursorColor = colors.colorPrimary,
-                    focusedBorderColor = colors.colorPrimary,
-                    unfocusedBorderColor = colors.grayTextColor
+                // EditText con AppEditStyle (android:editTextStyle del tema):
+                // google_sans (Product Sans) 14sp
+                textStyle = TextStyle(
+                    color = colors.textColor,
+                    fontSize = 14.sp,
+                    fontFamily = AppFontFamily
                 ),
+                cursorBrush = SolidColor(colors.colorPrimary),
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Uri,
                     // EditText de una línea: acción por defecto DONE, que sólo cierra el teclado
@@ -729,18 +768,61 @@ private fun OpenLinkDialog(
                     // igual que el EditText original: el "hecho" del teclado no valida
                     focusManager.clearFocus()
                 }),
+                decorationBox = { inner ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, top = 10.dp, end = 20.dp)
+                    ) {
+                        Box {
+                            if (text.isEmpty()) {
+                                Text(
+                                    text = stringResource(R.string.history_open_link_hint),
+                                    color = colors.grayTextColor,
+                                    fontSize = 14.sp,
+                                    fontFamily = AppFontFamily
+                                )
+                            }
+                            inner()
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        // Subrayado del editTextBackground de la plataforma: colorControlNormal
+                        // (gris del tema), no colorPrimary azul
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(1.dp)
+                                .background(colors.grayTextColor)
+                        )
+                    }
+                },
                 modifier = Modifier.fillMaxWidth()
             )
         },
         confirmButton = {
+            // Botones del AlertDialog nativo con Theme.AlertDialog (MDC): sin MAYÚSCULAS
+            // (textAllCaps=false) y tintados con colorPrimary, 14sp Medium del framework
             TextButton(onClick = openLink) {
-                Text(text = stringResource(R.string.ok), color = colors.colorPrimary)
+                Text(
+                    text = stringResource(R.string.ok),
+                    color = colors.colorPrimary,
+                    fontFamily = FontFamily.SansSerif,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 0.089.sp
+                )
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                // Ambos botones del diálogo legacy van en colorPrimary
-                Text(text = stringResource(R.string.cancel), color = colors.colorPrimary)
+                Text(
+                    text = stringResource(R.string.cancel),
+                    color = colors.colorPrimary,
+                    fontFamily = FontFamily.SansSerif,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 0.089.sp
+                )
             }
         }
     )

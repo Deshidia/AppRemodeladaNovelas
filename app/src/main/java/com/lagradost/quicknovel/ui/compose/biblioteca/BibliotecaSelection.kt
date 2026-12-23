@@ -2,6 +2,8 @@ package com.lagradost.quicknovel.ui.compose.biblioteca
 
 import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -12,7 +14,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material3.ripple
 import androidx.compose.material3.Icon
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -36,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
@@ -74,6 +79,10 @@ import com.lagradost.quicknovel.util.UIHelper.html
 // "Selected N" con las mismas acciones.
 // ============================================================================
 
+/** Equivalente a android.view.AccelerateDecelerateInterpolator (el interpolador por
+ *  defecto de ViewPropertyAnimator que usaba el fragment). */
+private val AccelerateDecelerateEasing = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)
+
 @Composable
 internal fun LibrarySelectionBar(
     viewModel: DownloadViewModel,
@@ -81,11 +90,17 @@ internal fun LibrarySelectionBar(
 ) {
     val colors = QNTheme.colors
 
-    AnimatedVisibility(
+    val density = LocalDensity.current
+
+        AnimatedVisibility(
         visible = selection.isNotEmpty(),
-        // Entra deslizándose desde abajo, igual que el reproductor TTS del fragment.
-        enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 2 },
-        exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { it / 2 },
+        // Entra deslizándose 16dp desde abajo, igual que el reproductor TTS del fragment
+        // (translationY 16dp -> 0); al salir desaparece al instante (isVisible=false).
+        enter = fadeIn(tween(220, easing = AccelerateDecelerateEasing)) +
+            slideInVertically(tween(220, easing = AccelerateDecelerateEasing)) {
+                with(density) { 16.dp.roundToPx() }
+            },
+        exit = ExitTransition.None,
         modifier = Modifier.fillMaxWidth(),
     ) {
         val context = LocalContext.current
@@ -113,7 +128,7 @@ internal fun LibrarySelectionBar(
                     fontFamily = AppFontFamily,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 6.dp, top = 8.dp, bottom = 2.dp),
+                        .padding(start = 6.dp, end = 6.dp, top = 8.dp, bottom = 2.dp),
                 )
             }
 
@@ -221,7 +236,13 @@ private fun SelectionActionButton(
 ) {
     Box(
         modifier
-            .clickable(onClick = action.onClick),
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                // ?android:attr/selectableItemBackgroundBorderless: ripple circular SIN
+                // bordes (desborda los 48dp) con colorControlHighlight (= ?attr/textColor)
+                indication = ripple(color = QNTheme.colors.textColor, bounded = false),
+                onClick = action.onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
@@ -345,6 +366,7 @@ private fun SelectionPreview(item: Any, viewModel: DownloadViewModel) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 // Textos con el estilo ResultInfoText (tamaño por defecto 14sp, altura
                 // mínima de 24dp, color sobreescrito a ?attr/textColor en el layout).
+                // En library_selection_bar.xml van contiguos, sin margen entre ellos.
                 if (ratingText != null) {
                     Text(
                         text = ratingText,
@@ -353,7 +375,6 @@ private fun SelectionPreview(item: Any, viewModel: DownloadViewModel) {
                         fontFamily = AppFontFamily,
                         modifier = Modifier.defaultMinSize(minHeight = 24.dp),
                     )
-                    Spacer(Modifier.width(10.dp))
                 }
                 if (!hidden && chapters > 0) {
                     Text(
@@ -381,10 +402,12 @@ private fun SelectionPreview(item: Any, viewModel: DownloadViewModel) {
                 modifier = Modifier
                     .padding(top = 4.dp)
                     .clickable {
-                        val text = synopsis ?: return@clickable
+                        // DownloadFragment: selectionSynopsis = if (hidden) null else synopsis
+                        // => con novela censurada el click es un NO-OP (no revela nada)
+                        val text = if (hidden) null else synopsis ?: return@clickable
                         LegacyAlertDialog.Builder(context, R.style.AlertDialogCustom)
                             .setMessage(text.html())
-                            .setTitle(if (hidden) hiddenName else name)
+                            .setTitle(name)
                             .show()
                     },
             )

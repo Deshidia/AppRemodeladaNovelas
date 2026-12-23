@@ -43,6 +43,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -59,6 +61,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
@@ -161,6 +164,12 @@ internal fun BibliotecaPage(
     }
     val gridState = rememberLazyGridState()
 
+    // Altura de portada del original: itemWidth = ancho COMPLETO del recycler / span
+    // (incluida su parte del padding), height = itemWidth / 0.68 (AnyAdapter). Con el
+    // aspectRatio sobre la celda recortada quedaban ~20dp más bajas.
+    val coverHeight =
+        (LocalConfiguration.current.screenWidthDp.dp / span) / 0.68f
+
     // Equivalente al OnScrollListener del ViewpagerAdapter: el FAB se encoge al bajar y
     // se estira al subir.
     LaunchedEffect(gridState) {
@@ -180,15 +189,17 @@ internal fun BibliotecaPage(
         // Padding del RecyclerView (viewpager_page.xml: 5dp arriba/lados, 72dp abajo) más
         // el margen de 2dp de cada tarjeta.
         contentPadding = PaddingValues(start = 7.dp, top = 7.dp, end = 7.dp, bottom = 74.dp),
-        // Margen de las tarjetas: 2dp por lado (4dp entre tarjetas); en grid la CardView
-        // añade marginBottom 2dp extra, así que el hueco vertical es de 6dp.
+        // Margen de las tarjetas: 2dp por lado (4dp entre tarjetas); en grid el ritmo
+        // vertical del original es title paddingBottom 5 + margen 2 del item + margen 2
+        // del siguiente = 9dp texto→portada siguiente, así que 4dp también aquí.
         horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         itemsIndexed(page.items, key = { _, item -> stableIdOf(item) }) { _, item ->
             BibliotecaItem(
                 item = item,
                 compact = compact,
+                coverHeight = coverHeight,
                 viewModel = viewModel,
                 selection = selection,
                 lockVersion = lockVersion,
@@ -198,7 +209,7 @@ internal fun BibliotecaPage(
         // El footer de importación sólo está en la pestaña de descargas (footers = 1).
         if (pageIndex == 0) {
             item(key = "biblioteca_import_footer") {
-                ImportFooter(compact) { viewModel.importEpub() }
+                ImportFooter(compact, coverHeight) { viewModel.importEpub() }
             }
         }
     }
@@ -212,6 +223,7 @@ internal fun BibliotecaPage(
 internal fun BibliotecaItem(
     item: Any,
     compact: Boolean,
+    coverHeight: Dp,
     viewModel: DownloadViewModel,
     selection: Set<DownloadViewModel.LibrarySelectionKey>,
     lockVersion: Int,
@@ -226,14 +238,14 @@ internal fun BibliotecaItem(
             if (compact) {
                 DownloadCompactCard(item, hidden, selected, viewModel, refreshTick)
             } else {
-                DownloadGridCard(item, hidden, selected, viewModel, refreshTick)
+                DownloadGridCard(item, hidden, selected, viewModel, refreshTick, coverHeight)
             }
 
         is ResultCached ->
             if (compact) {
                 ResultCompactCard(item, hidden, selected, viewModel, refreshTick)
             } else {
-                ResultGridCard(item, hidden, selected, viewModel, refreshTick)
+                ResultGridCard(item, hidden, selected, viewModel, refreshTick, coverHeight)
             }
     }
 }
@@ -247,7 +259,9 @@ internal fun BibliotecaItem(
 internal fun BibliotecaPoster(image: UiImage?, censored: Boolean, modifier: Modifier = Modifier) {
     val colors = QNTheme.colors
     val context = LocalContext.current
-    Box(modifier.background(colors.boxItemBackground)) {
+    // Sin fondo propio: el CardView que la envuelve (primaryGrayBackground en la parrilla
+    // de descargas, boxItemBackground en la lista compacta) es el placeholder real.
+    Box(modifier) {
         when (image) {
             is UiImage.Image -> {
                 val model = remember(image.url, censored) {
@@ -255,7 +269,7 @@ internal fun BibliotecaPoster(image: UiImage?, censored: Boolean, modifier: Modi
                     // ImageRequest y la extensión transformations sólo existe en el Builder.
                     val builder = ImageRequest.Builder(context)
                         .data(image.url)
-                        .crossfade(true)
+                        .crossfade(200) // crossfade(200) del ImageLoader original
                     if (censored) {
                         builder.transformations(
                             BlurTransformation(radius = CensorBlurRadius, scale = CensorBlurScale)
@@ -349,7 +363,9 @@ private fun DeterminateBar(fraction: Float, modifier: Modifier = Modifier) {
     }
 }
 
-/** Barra indeterminada (reemplazo del ContentLoadingProgressBar en modo indeterminado). */
+/** Barra indeterminada (reemplazo del ContentLoadingProgressBar en modo indeterminado):
+ *  el framework sólo dibuja el segmento deslizante tintado colorPrimary, SIN pista
+ *  detrás (progressBackgroundTint no llega a verse en indeterminado). */
 @Composable
 private fun IndeterminateBar(modifier: Modifier = Modifier) {
     val colors = QNTheme.colors
@@ -358,14 +374,14 @@ private fun IndeterminateBar(modifier: Modifier = Modifier) {
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(1200, easing = LinearEasing),
+            // ciclo del indeterminado del framework ≈1000ms
+            animation = tween(1000, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
         label = "indeterminateProgress",
     )
     BoxWithConstraints(modifier) {
         val barWidth = maxWidth * 0.35f
-        Box(Modifier.fillMaxSize().background(colors.colorPrimary.copy(alpha = 0.25f)))
         Box(
             Modifier
                 .fillMaxHeight()
@@ -428,6 +444,7 @@ private fun DownloadGridCard(
     selected: Boolean,
     viewModel: DownloadViewModel,
     refreshTick: Int,
+    coverHeight: Dp,
 ) {
     val colors = QNTheme.colors
     val context = LocalContext.current
@@ -447,10 +464,15 @@ private fun DownloadGridCard(
         Box(
             Modifier
                 .fillMaxWidth()
-                .aspectRatio(182f / 268f) // coverHeight = itemWidth / 0.68 del original
+                // coverHeight = itemWidth / 0.68 con el ancho COMPLETO del recycler
+                .height(coverHeight)
                 .clip(RoundedCornerShape(7.dp))
                 .background(colors.primaryGrayBackground)
                 .combinedClickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    // foreground=?android:attr/selectableItemBackgroundBorderless del CardView:
+                    // ripple circular SIN recorte (desborda las esquinas de 7dp)
+                    indication = ripple(bounded = false, color = colors.textColor),
                     onClick = {
                         when {
                             hidden -> unlockHiddenItem(viewModel, item)
@@ -542,12 +564,13 @@ private fun DownloadGridCard(
                         .clickable { viewModel.readEpub(item) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    // resumeReading: 32dp con padding 6dp -> icono visual de 20dp
+                    // resumeReading: ImageView 32dp con padding 6dp y scaleType CENTER ->
+                    // el icono de 24dp se dibuja centrado desbordando la caja de contenido
                     Icon(
                         painterResource(R.drawable.ic_baseline_play_arrow_24),
                         contentDescription = stringResource(R.string.stream_read),
                         tint = Color.White,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(24.dp),
                     )
                 }
             }
@@ -572,7 +595,8 @@ private fun DownloadGridCard(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(5.dp),
+                // CardView marginBottom 2dp + title paddingTop 5dp = 7dp de hueco
+                .padding(start = 5.dp, top = 7.dp, end = 5.dp, bottom = 5.dp),
         )
     }
 }
@@ -589,6 +613,7 @@ private fun ResultGridCard(
     selected: Boolean,
     viewModel: DownloadViewModel,
     refreshTick: Int,
+    coverHeight: Dp,
 ) {
     val colors = QNTheme.colors
     val view = LocalView.current
@@ -603,10 +628,15 @@ private fun ResultGridCard(
         Box(
             Modifier
                 .fillMaxWidth()
-                .aspectRatio(182f / 268f)
+                // coverHeight = itemWidth / 0.68 con el ancho COMPLETO del recycler
+                .height(coverHeight)
                 .clip(RoundedCornerShape(7.dp))
                 .background(colors.primaryGrayBackground)
+                // download_result_grid.xml: selectableItemBackgroundBorderless (ripple
+                // circular SIN recortar a la tarjeta)
                 .combinedClickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = ripple(bounded = false, color = colors.textColor),
                     onClick = {
                         when {
                             hidden -> unlockHiddenItem(viewModel, item)
@@ -655,12 +685,13 @@ private fun ResultGridCard(
                         .clickable { viewModel.stream(item) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    // resumeReading: 32dp con padding 6dp -> icono visual de 20dp
+                    // resumeReading: ImageView 32dp con padding 6dp y scaleType CENTER ->
+                    // el icono de 24dp se dibuja centrado desbordando la caja de contenido
                     Icon(
                         painterResource(R.drawable.ic_baseline_play_arrow_24),
                         contentDescription = stringResource(R.string.stream_read),
                         tint = Color.White,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(24.dp),
                     )
                 }
             }
@@ -685,7 +716,8 @@ private fun ResultGridCard(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(5.dp),
+                // CardView marginBottom 2dp + title paddingTop 5dp = 7dp de hueco
+                .padding(start = 5.dp, top = 7.dp, end = 5.dp, bottom = 5.dp),
         )
     }
 }
@@ -732,7 +764,12 @@ private fun DownloadCompactCard(
                 .fillMaxSize()
                 .clip(RoundedCornerShape(7.dp))
                 .background(colors.boxItemBackground)
+                // download_result_compact.xml: la CardView NO tiene foreground, así que
+                // la fila compacta no muestra ripple al pulsar (solo la portada tiene
+                // su propio feedback en grid); indication = null lo replica.
                 .combinedClickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
                     onClick = {
                         when {
                             hidden -> unlockHiddenItem(viewModel, item)
@@ -760,6 +797,9 @@ private fun DownloadCompactCard(
                     // La CardView interior redondea las 4 esquinas de la mini portada
                     .clip(RoundedCornerShape(7.dp))
                     .combinedClickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        // android:foreground=selectableItemBackgroundBorderless del layout
+                        indication = ripple(bounded = false, color = colors.textColor),
                         onClick = {
                             when {
                                 hidden -> unlockHiddenItem(viewModel, item)
@@ -780,7 +820,7 @@ private fun DownloadCompactCard(
             }
 
             // Texto: título + "count/total - ETA". En el layout el texto va de 77.5dp
-            // (67.5 de portada + 10) hasta 130dp del borde derecho (marginEnd 10 del
+            // (67.5 de portada + 10) hasta card right − 130dp (marginEnd 10 del
             // ConstraintLayout + el holder de 120dp).
             Column(
                 Modifier
@@ -814,9 +854,10 @@ private fun DownloadCompactCard(
                 }
             }
 
-            // Botón de estado + "+N" capítulos nuevos
+            // Botón de estado + "+N" capítulos nuevos. El holder original termina 10dp
+            // antes del borde de la tarjeta (marginEnd 10 del ConstraintLayout).
             if (!downloadHolderGone) {
-                Box(Modifier.width(120.dp).fillMaxHeight()) {
+                Box(Modifier.width(120.dp).fillMaxHeight().padding(end = 10.dp)) {
                     if (newChapters > 0 && !hidden) {
                         Text(
                             // imageTextMore: marginEnd 50dp dentro del holder que termina
@@ -830,7 +871,7 @@ private fun DownloadCompactCard(
                             modifier = Modifier
                                 .align(Alignment.CenterStart)
                                 .fillMaxWidth()
-                                .padding(end = 60.dp),
+                                .padding(end = 50.dp),
                         )
                     }
                     Row(
@@ -851,18 +892,20 @@ private fun DownloadCompactCard(
                                     // El ImageView original ocupa 60dp x 100dp enteros
                                     Modifier
                                         .fillMaxSize()
-                                        .clickable { downloadStateClick(item.state, item, viewModel) },
+                                        // background=selectableItemBackgroundBorderless del XML
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = ripple(bounded = false, color = colors.textColor),
+                                        ) { downloadStateClick(item.state, item, viewModel) },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(
                                         painterResource(stateIconRes),
                                         contentDescription = downloadStateDescription(item.state),
                                         tint = colors.textColor,
-                                        // ImageView con scaleX/scaleY 0.6: el icono de 24dp
-                                        // se dibuja a 14.4dp
-                                        modifier = Modifier
-                                            .size(24.dp)
-                                            .graphicsLayer { scaleX = 0.6f; scaleY = 0.6f },
+                                        // El XML amplía el vector de 24dp con fitCenter en el
+                                        // cuadro y aplica scale 0.6 al ImageView: visual 24dp
+                                        modifier = Modifier.size(24.dp),
                                     )
                                 }
                             }
@@ -935,7 +978,10 @@ private fun ResultCompactCard(
                 .fillMaxSize()
                 .clip(RoundedCornerShape(7.dp))
                 .background(colors.boxItemBackground)
+                // history_result_compact.xml: CardView sin foreground, sin ripple al pulsar
                 .combinedClickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
                     onClick = {
                         when {
                             hidden -> unlockHiddenItem(viewModel, item)
@@ -972,7 +1018,7 @@ private fun ResultCompactCard(
                 Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .padding(start = 10.dp, end = 15.dp),
+                    .padding(start = 10.dp, end = 25.dp),
                 verticalArrangement = Arrangement.Center,
             ) {
                 Text(
@@ -1005,15 +1051,14 @@ private fun ResultCompactCard(
             ) {
                 // Iconos tal y como quedaban al reutilizar el layout del historial:
                 // marcador estático, papelera y play, cada uno en su slot del layout
-                // (40dp / 60dp / 40dp) y dibujados al 0.6 (icono 24dp -> 14.4dp).
+                // (40dp / 60dp / 40dp). El fitCenter del XML amplía el vector de 24dp al
+                // cuadro y el scale 0.6 del ImageView lo deja en 24dp visuales.
                 Box(Modifier.width(40.dp), contentAlignment = Alignment.Center) {
                     Icon(
                         painterResource(R.drawable.ic_baseline_bookmark_border_24),
                         contentDescription = stringResource(R.string.history_save_to_library),
                         tint = colors.textColor,
-                        modifier = Modifier
-                            .size(24.dp)
-                            .graphicsLayer { scaleX = 0.6f; scaleY = 0.6f },
+                        modifier = Modifier.size(24.dp),
                     )
                 }
                 if (!hidden) {
@@ -1024,8 +1069,10 @@ private fun ResultCompactCard(
                             tint = colors.textColor,
                             modifier = Modifier
                                 .size(24.dp)
-                                .graphicsLayer { scaleX = 0.6f; scaleY = 0.6f }
-                                .clickable { viewModel.deleteAlert(item) },
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = ripple(bounded = false, color = colors.textColor),
+                                ) { viewModel.deleteAlert(item) },
                         )
                     }
                     Box(Modifier.width(40.dp), contentAlignment = Alignment.Center) {
@@ -1035,8 +1082,10 @@ private fun ResultCompactCard(
                             tint = colors.textColor,
                             modifier = Modifier
                                 .size(24.dp)
-                                .graphicsLayer { scaleX = 0.6f; scaleY = 0.6f }
-                                .clickable { viewModel.stream(item) },
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = ripple(bounded = false, color = colors.textColor),
+                                ) { viewModel.stream(item) },
                         )
                     }
                     // marginRight 5dp del history_play
@@ -1056,7 +1105,7 @@ private fun ResultCompactCard(
  * Mismo gesto que la tarjeta original: abre el selector de epub/pdf.
  */
 @Composable
-private fun ImportFooter(compact: Boolean, onClick: () -> Unit) {
+private fun ImportFooter(compact: Boolean, coverHeight: Dp, onClick: () -> Unit) {
     val colors = QNTheme.colors
     if (compact) {
         Box(
@@ -1068,17 +1117,21 @@ private fun ImportFooter(compact: Boolean, onClick: () -> Unit) {
                 .clickable(onClick = onClick),
             contentAlignment = Alignment.CenterStart,
         ) {
-            // imageView: 30dp de ancho con margen 10dp a la izquierda
+            // imageView: ImageView de 30dp de ancho con margen 10dp a la izquierda,
+            // scaleType CENTER -> el vector de 24dp se dibuja a 24dp
             Icon(
                 painterResource(R.drawable.ic_baseline_add_24),
                 contentDescription = stringResource(R.string.import_epub),
                 tint = colors.textColor,
                 modifier = Modifier
                     .padding(start = 10.dp)
-                    .size(30.dp),
+                    .width(30.dp)
+                    .size(24.dp),
             )
             Text(
                 text = stringResource(R.string.import_epub),
+                // TextView sin textColor en download_import.xml -> ?attr/textColor del tema
+                // (styles.xml android:textColor), no el color secundario
                 color = colors.textColor,
                 fontSize = 16.sp,
                 fontFamily = AppFontFamily,
@@ -1090,7 +1143,10 @@ private fun ImportFooter(compact: Boolean, onClick: () -> Unit) {
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .aspectRatio(182f / 268f)
+                    .height(coverHeight)
+                    // El CardView original llevaba layout_marginBottom="2dp": hueco
+                    // portada→texto = 2dp + los 5dp del texto = 7dp en total
+                    .padding(bottom = 2.dp)
                     .clip(RoundedCornerShape(7.dp))
                     .background(colors.primaryGrayBackground)
                     .clickable(onClick = onClick),

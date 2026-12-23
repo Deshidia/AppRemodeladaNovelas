@@ -1,6 +1,9 @@
 package com.lagradost.quicknovel.ui.compose.resultado
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.material3.ripple
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,10 +15,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalMinimumInteractiveComponentEnforcement
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +52,7 @@ import com.lagradost.quicknovel.util.UIHelper
  * fragment_result.xml y result_replace_item.xml.
  */
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ResultadoReplaceTab(
     viewModel: ResultViewModel,
@@ -100,7 +108,7 @@ fun ResultadoReplaceTab(
                 .fillMaxWidth()
                 .padding(top = 12.dp),
             supportingText = if (originalError) {
-                { Text(text = stringResource(R.string.replace_original_required), color = colors.colorOngoing) }
+                { Text(text = stringResource(R.string.replace_original_required), color = MaterialTheme.colorScheme.error) }
             } else null,
             label = { Text(stringResource(R.string.replace_original_hint)) }
         )
@@ -119,7 +127,7 @@ fun ResultadoReplaceTab(
                 .fillMaxWidth()
                 .padding(top = 8.dp),
             supportingText = if (replacementError) {
-                { Text(text = stringResource(R.string.replace_same_text), color = colors.colorOngoing) }
+                { Text(text = stringResource(R.string.replace_same_text), color = MaterialTheme.colorScheme.error) }
             } else null,
             label = { Text(stringResource(R.string.replace_replacement_hint)) }
         )
@@ -132,29 +140,39 @@ fun ResultadoReplaceTab(
             modifier = Modifier.padding(top = 12.dp)
         )
 
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            RadioButton(
-                selected = timingBefore,
-                onClick = { timingBefore = true }
-            )
-            Text(
-                text = stringResource(R.string.replace_before),
-                color = colors.textColor,
-                fontSize = 14.sp,
-                modifier = Modifier.clickable { timingBefore = true }
-            )
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            RadioButton(
-                selected = !timingBefore,
-                onClick = { timingBefore = false }
-            )
-            Text(
-                text = stringResource(R.string.replace_after),
-                color = colors.textColor,
-                fontSize = 14.sp,
-                modifier = Modifier.clickable { timingBefore = false }
-            )
+        // RadioGroup del XML: RadioButtons con minHeight 44dp (los 48dp del touch target
+        // M3 harían las filas más altas que el original)
+        CompositionLocalProvider(LocalMinimumInteractiveComponentEnforcement provides false) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.height(44.dp)
+            ) {
+                RadioButton(
+                    selected = timingBefore,
+                    onClick = { timingBefore = true }
+                )
+                Text(
+                    text = stringResource(R.string.replace_before),
+                    color = colors.textColor,
+                    fontSize = 14.sp,
+                    modifier = Modifier.clickable { timingBefore = true }
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.height(44.dp)
+            ) {
+                RadioButton(
+                    selected = !timingBefore,
+                    onClick = { timingBefore = false }
+                )
+                Text(
+                    text = stringResource(R.string.replace_after),
+                    color = colors.textColor,
+                    fontSize = 14.sp,
+                    modifier = Modifier.clickable { timingBefore = false }
+                )
+            }
         }
 
         Text(
@@ -174,7 +192,7 @@ fun ResultadoReplaceTab(
                     },
                     modifier = Modifier.weight(1f)
                 )
-                Spacer(modifier = Modifier.width(10.dp))
+                Spacer(modifier = Modifier.width(5.dp)) // marginEnd 5dp del XML
             }
             val isEditing = editingIndex != null
             ResultadoPrimaryButton(
@@ -221,8 +239,9 @@ fun ResultadoReplaceTab(
                 .background(colors.textColor.copy(alpha = 0.5f))
         )
 
-        // "Copiar a…" / "Importar de…": deshabilitados sin reglas (alpha 0.4 en el original)
-        Row {
+        // "Copiar a…" / "Importar de…": deshabilitados sin reglas (alpha 0.4 en el original);
+        // el LinearLayout lleva marginBottom 10dp antes de replace_empty
+        Row(modifier = Modifier.padding(bottom = 10.dp)) {
             ResultadoSecondaryButton(
                 text = stringResource(R.string.replace_copy_to),
                 iconRes = R.drawable.ic_baseline_content_copy_24,
@@ -231,7 +250,7 @@ fun ResultadoReplaceTab(
                 onClick = { resultadoShowCopyReplacementsDialog(activity, viewModel) },
                 modifier = Modifier.weight(1f)
             )
-            Spacer(modifier = Modifier.width(10.dp))
+            Spacer(modifier = Modifier.width(5.dp)) // marginEnd 5dp del XML
             ResultadoSecondaryButton(
                 text = stringResource(R.string.replace_import_from),
                 iconRes = R.drawable.ic_baseline_get_app_24,
@@ -263,6 +282,8 @@ fun ResultadoReplaceTab(
                     .fillMaxWidth()
                     .padding(bottom = 6.dp)
                     .clip(RoundedCornerShape(25.dp))
+                    // result_replace_item.xml usa @drawable/search_background: fondo
+                    // transparente con borde de 2dp blanco al 20%
                     .background(colors.iconGrayBackground)
                     .clickable {
                         // tocar una regla la carga en el formulario para editarla

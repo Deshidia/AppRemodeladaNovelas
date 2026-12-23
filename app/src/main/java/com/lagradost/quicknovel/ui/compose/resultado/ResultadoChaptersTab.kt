@@ -2,7 +2,11 @@ package com.lagradost.quicknovel.ui.compose.resultado
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.material3.ripple
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -20,6 +25,7 @@ import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ripple
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -82,9 +88,10 @@ fun ResultadoChaptersHeader(
 
     Column(modifier = modifier.fillMaxWidth()) {
 
-        // buscador (chapter_search): 40dp de alto, radio 25 (search_background), mismos
-        // márgenes que en el XML: marginStart 5dp y marginEnd 10dp sobre result_scroll_padding
-        // (10dp) → 15/20dp desde el borde; paddingStart -10dp deja el icono pegado al borde
+        // buscador (chapter_search): 40dp de alto, radio 25, fondo SÓLIDO iconGrayBackground
+        // (@drawable/search_background: esquinas 25dp + solid ?attr/iconGrayBackground, sin
+        // borde). Márgenes del XML: 15/20dp desde el borde; paddingStart -10dp deja el
+        // icono pegado al borde izquierdo de la píldora
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
@@ -99,8 +106,9 @@ fun ResultadoChaptersHeader(
                 contentDescription = null,
                 // search_icon.xml lleva android:tint="?attr/white"
                 tint = colors.white,
+                // SearchView con paddingStart -10dp: icono al ras del borde
                 modifier = Modifier
-                    .padding(start = 4.dp)
+                    .offset(x = (-4).dp)
                     .size(24.dp)
             )
             Spacer(modifier = Modifier.width(8.dp))
@@ -264,7 +272,19 @@ fun ResultadoChapterRow(
             // las filas van dentro de result_scroll_padding: 10dp por lado; el margin
             // inferior de 5dp queda fuera del área clicable, como el CardView original
             .padding(start = 10.dp, end = 10.dp, bottom = 5.dp)
+            .background(
+                if (isSelected) {
+                    colors.textColor.copy(alpha = 0.2f)
+                } else {
+                    colors.primaryBlackBackground
+                }
+            )
+            // foreground=?android:attr/selectableItemBackgroundBorderless de la CardView:
+            // ripple SIN bordes. Va DESPUÉS del background para que el fondo opaco no lo
+            // tape (antes el ripple era invisible).
             .combinedClickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = ripple(color = colors.textColor, bounded = false),
                 onClick = {
                     if (viewModel.isSelectingChapters()) {
                         viewModel.toggleChapterSelection(chapter)
@@ -275,13 +295,6 @@ fun ResultadoChapterRow(
                     }
                 },
                 onLongClick = { viewModel.toggleChapterSelection(chapter) }
-            )
-            .background(
-                if (isSelected) {
-                    colors.textColor.copy(alpha = 0.2f)
-                } else {
-                    colors.primaryBlackBackground
-                }
             )
     ) {
         if (showStrokeTop) {
@@ -311,33 +324,49 @@ fun ResultadoChapterRow(
                     .weight(1f)
                     // paddingStart/End 5dp del LinearLayout interno de simple_chapter.xml
                     .padding(horizontal = 5.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+                // el LinearLayout del XML no centra los textos (los TextView son
+                // match_parent): quedan alineados a la izquierda
             ) {
                 Text(
                     text = chapter.name,
                     color = colors.textColor,
-                    fontSize = 16.sp,
+                    // TextView sin textSize -> 14sp por defecto (el 16sp es solo tools:).
+                    // singleLine + ellipsize=marquee SIN foco: el texto se recorta sin
+                    // puntos suspensivos
+                    fontSize = 14.sp,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
+                    overflow = TextOverflow.Clip,
                     modifier = Modifier.fillMaxWidth()
                 )
                 if (!chapter.dateOfRelease.isNullOrBlank()) {
                     Text(
                         text = chapter.dateOfRelease ?: "",
-                        // tools:textColor="?attr/grayTextColor" de simple_chapter.xml
-                        color = colors.grayTextColor,
+                        // TextView sin textColor ni singleLine: color del tema (?attr/textColor)
+                        // y el texto puede envolver a varias líneas
+                        color = colors.textColor,
                         fontSize = 14.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
 
             Box(
-                modifier = Modifier.size(44.dp),
+                modifier = Modifier
+                    .size(44.dp)
+                    // El ImageView del XML (44x50dp) mantenía el click SIEMPRE activo con
+                    // su ripple borderless (ChapterAdapter: listener fijo, acción
+                    // filtrada), no solo cuando descarga
+                    .combinedClickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = ripple(color = colors.textColor, bounded = false),
+                        // descarga solo este capítulo (sin acción si ya está descargado,
+                        // en curso o en cola)
+                        onClick = {
+                            if (!downloading && !pending && !downloaded) {
+                                viewModel.downloadChapter(chapter)
+                            }
+                        },
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 when {
@@ -360,17 +389,6 @@ fun ResultadoChapterRow(
                                 .fillMaxWidth()
                                 .height(44.dp)
                                 .padding(10.dp)
-                                .let { m ->
-                                    if (!downloading && !pending && !downloaded) {
-                                        m.combinedClickable(
-                                            // descarga solo este capítulo (sin acción si ya
-                                            // está descargado, en curso o en cola)
-                                            onClick = { viewModel.downloadChapter(chapter) }
-                                        )
-                                    } else {
-                                        m
-                                    }
-                                }
                         )
                     }
 
@@ -510,14 +528,22 @@ private fun ResultadoSelectBarIcon(
             .height(48.dp)
             .clip(RectangleShape)
             .background(Color.Transparent)
-            .combinedClickable(onClick = onClick),
+            // ImageButton con background=selectableItemBackgroundBorderless: ripple
+            // circular sin recorte al rectangulo del boton
+            .combinedClickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = ripple(color = colors.textColor, bounded = false),
+                onClick = onClick
+            ),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             painter = painterResource(iconRes),
             contentDescription = contentDescription,
             tint = colors.textColor,
-            modifier = Modifier.size(24.dp)
+            // ImageView con scaleType FIT_CENTER por defecto ESCALA el vector de 24dp
+            // hasta los 48dp de alto del boton: el icono se ve a 48dp
+            modifier = Modifier.size(48.dp)
         )
     }
 }

@@ -26,8 +26,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.font.FontFamily
 import com.lagradost.quicknovel.R
 import com.lagradost.quicknovel.ui.compose.QNTheme
 
@@ -65,15 +67,18 @@ internal fun ReaderTopBar(
         modifier = modifier,
     ) {
         Column(
+            // read_main.xml: AppBarLayout con bg ?attr/primaryGrayBackground y minHeight
+            // actionBarSize (64dp del tema M3); fixPaddingStatusbar metía el inset como
+            // padding INTERNO, así que el gris se extiende TAMBIÉN bajo la status bar
             modifier = Modifier.background(colors.primaryGrayBackground)
         ) {
             // el antiguo fixPaddingStatusbar: el fondo se extiende bajo la barra de estado,
-            // con el contenido de actionBarSize (56dp) justo debajo
+            // con el contenido de actionBarSize (64dp) justo debajo
             Box(
                 modifier = Modifier
                     .statusBarsPadding()
                     .fillMaxWidth()
-                    .height(56.dp)
+                    .height(64.dp)
                     // el toolbar entero alterna la visibilidad de los menús al tocarlo y
                     // copia el capítulo con un long-press (setOnClick/OnLongClickListener)
                     .combinedClickable(
@@ -105,20 +110,26 @@ internal fun ReaderTopBar(
                             .padding(horizontal = 4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        // título por defecto de la Toolbar: TextAppearance.ActionBar.Title
+                        // título del MaterialToolbar sobre Theme.Material3: TitleLarge
+                        // usa Roboto (sans-serif), NO la Product Sans del tema Compose
                         Text(
                             text = title ?: "",
                             color = colors.textColor,
-                            fontSize = 20.sp,
+                            fontSize = 22.sp,
+                            fontFamily = FontFamily.Default,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         if (!subtitle.isNullOrBlank()) {
-                            // subtítulo por defecto de la Toolbar: TextAppearance.ActionBar.Subtitle
+                            // subtítulo por defecto de la Toolbar M3: TextAppearance.Material3.TitleSmall
+                            // (14sp Medium, letterSpacing 0.1sp), color subtitleTextColor=grayTextColor
                             Text(
                                 text = subtitle,
                                 color = colors.grayTextColor,
                                 fontSize = 14.sp,
+                                fontFamily = FontFamily.Default,
+                                fontWeight = FontWeight.Medium,
+                                letterSpacing = 0.1.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )

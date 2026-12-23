@@ -1,7 +1,14 @@
 package com.lagradost.quicknovel.ui.compose.explorar
 
 import android.content.res.Configuration
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -44,10 +52,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.livedata.observeAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -79,6 +98,7 @@ import com.lagradost.quicknovel.ui.UiImage
 import com.lagradost.quicknovel.ui.compose.AppNav
 import com.lagradost.quicknovel.ui.compose.common.LoadingPulse
 import com.lagradost.quicknovel.ui.compose.QNTheme
+import com.lagradost.quicknovel.ui.compose.qnColorAttr
 import com.lagradost.quicknovel.ui.mainpage.MainPageViewModel
 import com.lagradost.quicknovel.ui.search.SearchFiltersDialog
 import com.lagradost.quicknovel.util.Apis
@@ -138,6 +158,24 @@ fun ExplorarScreen(url: String, mainCategory: Int = 0, orderBy: Int = 0, tag: In
     // Texto del buscador (el SearchView del fragment original conservaba el texto)
     var query by rememberSaveable { mutableStateOf("") }
 
+    // ===== cabecera colapsable (scroll|enterAlways de las tres filas de la AppBar) =====
+    // La barra del buscador, la fila de desplegables y la de filtros se esconden 1:1 al
+    // scrollear hacia arriba y reaparecen con cualquier gesto hacia abajo.
+    var headerHeightPx by remember { mutableStateOf(0f) }
+    var headerOffsetPx by remember { mutableStateOf(0f) }
+    val enterAlways = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                val delta = available.y
+                if (headerHeightPx <= 0f) return Offset.Zero
+                val new = (headerOffsetPx + delta).coerceIn(-headerHeightPx, 0f)
+                val consumed = new - headerOffsetPx
+                headerOffsetPx = new
+                return Offset(0f, consumed)
+            }
+        }
+    }
+
     // Lista viva mientras hay una petición de "cargar más" en curso (equivale al isLoading
     // del scroll listener original; se libera cuando loadingMoreItems vuelve a false).
     var pendingLoadMore by remember { mutableStateOf(false) }
@@ -145,11 +183,31 @@ fun ExplorarScreen(url: String, mainCategory: Int = 0, orderBy: Int = 0, tag: In
         if (loadingMore == false) pendingLoadMore = false
     }
 
+    // Última posición visible: para replicar el chequeo dy > 0 del onScrolled original
+    var lastLoadScrollIndex by remember { mutableStateOf(0) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.primaryBlackBackground)
     ) {
+        // =================== cabecera colapsable ===================
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .layout { measurable, constraints ->
+                    // como el AppBarLayout original: al colapsar libera su alto para la
+                    // lista (scroll|enterAlways) desplazándose fuera de la pantalla
+                    val p = measurable.measure(constraints)
+                    headerHeightPx = p.height.toFloat()
+                    val dy = headerOffsetPx.toInt().coerceAtMost(0)
+                    layout(p.width, (p.height + dy).coerceAtLeast(0)) {
+                        p.place(0, dy)
+                    }
+                }
+                // (el offset ya lo aplica el place() de arriba; sumar graphicsLayer aquí
+                // duplicaba la velocidad del colapso respecto al AppBarLayout original)
+        ) {
         // =================== barra superior: volver + buscador + navegador ===================
         // (fragment_mainpage.xml: LinearLayout mainpage_toolbar, bg primaryGrayBackground,
         // padding 10dp, centrado verticalmente)
@@ -187,26 +245,17 @@ fun ExplorarScreen(url: String, mainCategory: Int = 0, orderBy: Int = 0, tag: In
                         .padding(end = 30.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (cards is Resource.Loading) {
-                        // search_loading_bar del SearchView original
-                        CircularProgressIndicator(
-                            modifier = Modifier
-                                .padding(start = 5.dp)
-                                .size(20.dp),
-                            color = colors.white,
-                            strokeWidth = 2.dp
-                        )
-                    } else {
-                        // search_icon (tint ?attr/white), escala 0.65 en el SearchView original
-                        Icon(
-                            painter = painterResource(R.drawable.search_icon),
-                            contentDescription = null,
-                            tint = colors.white,
-                            modifier = Modifier
-                                .padding(start = 5.dp)
-                                .size(20.dp)
-                        )
-                    }
+                    // search_icon (tint ?attr/white), escala 0.65 en el SearchView original;
+                    // el texto arranca ≈38dp del borde izquierdo (hueco de 48dp del icono +
+                    // paddingStart -10dp del XML + escala 0.65)
+                    Icon(
+                        painter = painterResource(R.drawable.search_icon),
+                        contentDescription = null,
+                        tint = colors.white,
+                        modifier = Modifier
+                            .padding(start = 5.dp)
+                            .size(16.dp)
+                    )
 
                     Box(modifier = Modifier.weight(1f)) {
                         if (query.isEmpty()) {
@@ -218,7 +267,7 @@ fun ExplorarScreen(url: String, mainCategory: Int = 0, orderBy: Int = 0, tag: In
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier
-                                    .padding(horizontal = 8.dp, vertical = 10.dp)
+                                    .padding(start = 13.dp, end = 8.dp, top = 10.dp, bottom = 10.dp)
                             )
                         }
                         BasicTextField(
@@ -233,19 +282,32 @@ fun ExplorarScreen(url: String, mainCategory: Int = 0, orderBy: Int = 0, tag: In
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 10.dp)
+                                .padding(start = 13.dp, end = 8.dp, top = 10.dp, bottom = 10.dp)
                         )
                     }
 
                     // search_close_btn del SearchView: la X para limpiar el texto (el
-                    // fragment la oculta mientras carga: searchExitIcon.alpha = 0f)
-                    if (query.isNotEmpty() && cards !is Resource.Loading) {
+                    // fragment solo la oculta con alpha mientras carga, sin reflow).
+                    // El slot de la X (24dp de icono + 8dp de padding a cada lado) termina
+                    // en el borde derecho del SearchView, que esta a marginEnd=30dp de la
+                    // píldora: su centro queda a 50dp del borde derecho.
+                    Box(
+                        modifier = Modifier
+                            .alpha(if (query.isNotEmpty() && cards !is Resource.Loading) 1f else 0f)
+                    ) {
                         Icon(
                             painter = painterResource(R.drawable.ic_sharp_clear_24),
                             contentDescription = null,
-                            tint = colors.textColor,
+                            // tint del search_close_btn del SearchView: colorControlNormal
+                            // del tema (no fijo, cambia con el modo claro)
+                            tint = Color(
+                                LocalContext.current.qnColorAttr(
+                                    android.R.attr.colorControlNormal,
+                                    0xFFCAC4D0.toInt()
+                                )
+                            ),
                             modifier = Modifier
-                                .clickable { query = "" }
+                                .clickable(enabled = query.isNotEmpty()) { query = "" }
                                 .padding(horizontal = 8.dp)
                                 .size(24.dp)
                         )
@@ -262,16 +324,26 @@ fun ExplorarScreen(url: String, mainCategory: Int = 0, orderBy: Int = 0, tag: In
                         .padding(end = 5.dp),
                     onClick = { viewModel.openInBrowser() }
                 )
-            }
-        }
 
-        // El contenido necesita el repo del ViewModel ya inicializado (cards deja de ser null
-        // en cuanto init() lanza la primera carga). Mientras tanto, el área queda vacía como
-        // el RecyclerView del fragment antes de la primera observación.
-        val data = cards
-        if (data == null) {
-            Box(modifier = Modifier.fillMaxSize())
-            return@Column
+                // search_loading_bar: hijo extra del SearchView con marginStart -35dp:
+                // su centro cae ≈55dp antes del borde derecho de la píldora (5dp a la
+                // derecha de la X, que centra a 50dp)
+                if (cards is Resource.Loading) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .offset(x = (-45).dp)
+                            .size(20.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            color = colors.white,
+                            strokeWidth = 3.dp
+                        )
+                    }
+                }
+            }
         }
 
         // =================== fila de desplegables General / Orden / Tag ===================
@@ -432,6 +504,16 @@ fun ExplorarScreen(url: String, mainCategory: Int = 0, orderBy: Int = 0, tag: In
                 }
             }
         }
+        } // fin de la cabecera colapsable
+
+        // El contenido necesita el repo del ViewModel ya inicializado (cards deja de ser null
+        // en cuanto init() lanza la primera carga). Mientras tanto, el área queda vacía como
+        // el RecyclerView del fragment antes de la primera observación.
+        val data = cards
+        if (data == null) {
+            Box(modifier = Modifier.fillMaxSize())
+            return@Column
+        }
 
         when (data) {
             is Resource.Loading -> {
@@ -441,20 +523,29 @@ fun ExplorarScreen(url: String, mainCategory: Int = 0, orderBy: Int = 0, tag: In
             }
 
             is Resource.Failure -> {
-                // mainpage_loading_error: botones blanco y negro + texto del error, centrados
-                MainpageError(
-                    message = data.errorString,
-                    onRetry = {
-                        // la misma load(0, ...) que repite la carga de la página 1
-                        viewModel.load(
-                            0,
-                            viewModel.currentMainCategory.value,
-                            viewModel.currentOrderBy.value,
-                            viewModel.currentTag.value
-                        )
-                    },
-                    onOpenInBrowser = { viewModel.openInBrowser() }
-                )
+                // mainpage_loading_error: en el XML era layout_gravity="center" del
+                // CoordinatorLayout COMPLETO, es decir centrado en TODA la pantalla con la
+                // barra colapsable encima; el contenido Compose empieza tras la cabecera,
+                // así que se sube media cabecera para volver al centro real.
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { translationY = -headerHeightPx / 2f }
+                ) {
+                    MainpageError(
+                        message = data.errorString,
+                        onRetry = {
+                            // la misma load(0, ...) que repite la carga de la página 1
+                            viewModel.load(
+                                0,
+                                viewModel.currentMainCategory.value,
+                                viewModel.currentOrderBy.value,
+                                viewModel.currentTag.value
+                            )
+                        },
+                        onOpenInBrowser = { viewModel.openInBrowser() }
+                    )
+                }
             }
 
             is Resource.Success -> {
@@ -478,12 +569,17 @@ fun ExplorarScreen(url: String, mainCategory: Int = 0, orderBy: Int = 0, tag: In
                                 CARD_ASPECT_RATIO).dp
 
                     // Scroll infinito: al ver el último item se pide la página siguiente
-                    // con el mismo load(null, ...) del fragment original.
+                    // con el mismo load(null, ...) del fragment original. El onScrolled del
+                    // MainPageFragment exige dy > 0 (solo gesto hacia abajo): replicamos
+                    // esa condición para no encadenar páginas con la lista quieta.
                     val lastVisibleIndex = gridState.layoutInfo.visibleItemsInfo
                         .lastOrNull()?.index ?: -1
                     val totalItems = gridState.layoutInfo.totalItemsCount
                     LaunchedEffect(lastVisibleIndex, value.id, loadingMore) {
-                        if (!isSearching &&
+                        val scrolledDown = lastVisibleIndex > lastLoadScrollIndex
+                        lastLoadScrollIndex = lastVisibleIndex
+                        if (scrolledDown &&
+                            !isSearching &&
                             loadingMore != true &&
                             !pendingLoadMore &&
                             totalItems > 0 &&
@@ -503,26 +599,32 @@ fun ExplorarScreen(url: String, mainCategory: Int = 0, orderBy: Int = 0, tag: In
                         columns = GridCells.Fixed(spanCount),
                         state = gridState,
                         // paddingStart/End 8dp y paddingTop 5dp del AutofitRecyclerView
-                        // (clipToPadding false); el margen de 2dp lo aporta cada item.
+                        // (clipToPadding false); el margen de 2dp lo aporta cada item
                         contentPadding = PaddingValues(
                             start = 8.dp,
                             top = 5.dp,
                             end = 8.dp,
-                            bottom = 2.dp
+                            bottom = 0.dp
                         ),
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .nestedScroll(enterAlways)
                     ) {
                         items(value.items) { item ->
                             NovelaCard(item = item, coverHeight = coverHeight)
                         }
 
                         // Footer "cargando más" (LoadingBottomBinding del MainAdapter, con la
-                        // misma altura de portada que fija su backgroundCard)
-                        if (loadingMore == true) {
-                            item {
+                        // misma altura de portada que fija su backgroundCard). En el original
+                        // holder.view.root.isVisible = loadingItems: cuando no carga el item
+                        // queda GONE (altura 0), la lista termina al ras de la última novela.
+                        item {
+                            if (loadingMore == true) {
                                 LoadingPulse(
                                     modifier = Modifier
-                                        .padding(2.dp)
+                                        // loading_bottom.xml: margen raíz 2dp + card
+                                        // marginBottom 2dp = 4dp de aire inferior
+                                        .padding(start = 2.dp, top = 2.dp, end = 2.dp, bottom = 4.dp)
                                         .fillMaxWidth()
                                         .height(coverHeight),
                                     radius = 7.dp
@@ -599,7 +701,7 @@ private fun NovelaCard(item: SearchResponse, coverHeight: Dp) {
                 .combinedClickable(
                     interactionSource = remember { MutableInteractionSource() },
                     // foreground ?android:attr/selectableItemBackgroundBorderless del CardView
-                    indication = ripple(bounded = true),
+                    indication = ripple(bounded = false),
                     onClick = { AppNav.navigate(AppNav.routeResultado(item.url, item.apiName)) },
                     onLongClick = {
                         hideKeyboard(view)
@@ -607,27 +709,46 @@ private fun NovelaCard(item: SearchResponse, coverHeight: Dp) {
                     }
                 )
         ) {
-            // setImage(item.image) del adapter: UiImage con la url y sus cabeceras
-            val poster = item.image as? UiImage.Image
-            if (poster != null) {
-                val model = remember(poster.url, poster.headers) {
-                    val builder = ImageRequest.Builder(context)
-                        .data(poster.url)
-                        .crossfade(true)
-                    builder.httpHeaders(
-                        // mismas cabeceras que UiImage.setImage -> loadImage
-                        NetworkHeaders.Builder().apply {
-                            poster.headers?.forEach { (name, value) -> set(name, value) }
-                        }.build()
+            // setImage(item.image) del adapter: UiImage con la url y sus cabeceras;
+            // Bitmap y Drawable (iconos de proveedor) también se pintaban (UIHelper.setImage)
+            when (val img = item.image) {
+                is UiImage.Image -> {
+                    val model = remember(img.url, img.headers) {
+                        val builder = ImageRequest.Builder(context)
+                            .data(img.url)
+                            // el ImageLoader original usaba crossfade(200)
+                            .crossfade(200)
+                        builder.httpHeaders(
+                            // mismas cabeceras que UiImage.setImage -> loadImage
+                            NetworkHeaders.Builder().apply {
+                                img.headers?.forEach { (name, value) -> set(name, value) }
+                            }.build()
+                        )
+                        builder.build()
+                    }
+                    AsyncImage(
+                        model = model,
+                        contentDescription = stringResource(R.string.poster_descript),
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
                     )
-                    builder.build()
                 }
-                AsyncImage(
-                    model = model,
+
+                is UiImage.Bitmap -> Image(
+                    bitmap = img.bitmap.asImageBitmap(),
                     contentDescription = stringResource(R.string.poster_descript),
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
+
+                is UiImage.Drawable -> Image(
+                    painter = painterResource(img.resId),
+                    contentDescription = stringResource(R.string.poster_descript),
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                null -> Unit
             }
         }
 
@@ -888,6 +1009,7 @@ private fun MainpageError(
         Text(
             text = message,
             color = colors.textColor,
+            fontSize = 14.sp, // TextView sin textSize del XML original = 14sp
             textAlign = TextAlign.Center,
             modifier = Modifier
                 .fillMaxWidth()

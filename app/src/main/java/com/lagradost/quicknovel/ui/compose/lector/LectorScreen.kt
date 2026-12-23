@@ -1,12 +1,17 @@
 package com.lagradost.quicknovel.ui.compose.lector
 
 import android.content.Context
+import android.graphics.Typeface
 import android.view.View
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -19,6 +24,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.lagradost.quicknovel.CommonActivity.showToast
@@ -30,6 +37,7 @@ import com.lagradost.quicknovel.mvvm.Resource
 import com.lagradost.quicknovel.ui.OrientationType
 import com.lagradost.quicknovel.ui.UiText
 import com.lagradost.quicknovel.ui.compose.QNTheme
+import com.lagradost.quicknovel.util.UIHelper
 
 /**
  * Acciones que la UI Compose del lector necesita de ReadActivity2 (lógica legacy que se
@@ -117,6 +125,20 @@ fun LectorScreen(
     val ttsStatus by viewModel.ttsStatus.observeAsState(initial = TTSHelper.TTSStatus.IsStopped)
     val ttsTimeRemaining by viewModel.ttsTimeRemaining.observeAsState()
     val barsVisible by viewModel.bottomVisibility.observeAsState(initial = false)
+    // Color de texto actual del lector (#cccccc por defecto, configurable): el original
+    // lo aplicaba también al spinner/URL/cruz de carga vía config.setArgs
+    val readerTextColor by viewModel.textColorLive.observeAsState(initial = viewModel.textColor)
+    // Fuente del texto de carga (loading_text): el original aplicaba config.setArgs(...,
+    // CONFIG_FONT) => cachedFont de TextConfig = la fuente del lector elegida por el usuario
+    // (EPUB_FONT, un .ttf de /system/fonts) o, si no hay ninguna, defaultFont = el typeface
+    // de read_text, que en read_main.xml es fontFamily="serif".
+    val readerFontFamily = remember(viewModel.textFont) {
+        val file = if (viewModel.textFont.isBlank()) null
+        else UIHelper.systemFonts.firstOrNull { it.name == viewModel.textFont }
+        val tf: Typeface = file?.let { runCatching { Typeface.createFromFile(it) }.getOrNull() }
+            ?: Typeface.create("serif", Typeface.NORMAL)
+        FontFamily(tf)
+    }
     val orientationPref by viewModel.orientationLive.observeAsState(initial = null as Int?)
     val showTimeLive by viewModel.showTimeLive.observeAsState(initial = false)
     val showBatteryLive by viewModel.showBatteryLive.observeAsState(initial = false)
@@ -166,11 +188,18 @@ fun LectorScreen(
             .background(Color(background))
     ) {
         // ---------- ZONA DE TEXTO (legacy, reader_content.xml + TextAdapter) ----------
+        // Con el menu visible el original llamaba a setDecorFitsSystemWindows(true):
+        // el texto y la franja de reloj/bateria quedaban INSETADOS sobre la barra de
+        // navegacion (fondo solido primaryBlackBackground). En inmersivo no hay inset.
+        val bottomBarInset =
+            if (barsVisible) WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+            else 0.dp
         ReaderContentArea(
             actions = actions,
             modifier = Modifier
                 .fillMaxSize()
-                .align(Alignment.Center),
+                .align(Alignment.Center)
+                .padding(bottom = bottomBarInset),
             alpha = contentAlpha.value,
             showTime = showTimeLive,
             showBattery = showBatteryLive,
@@ -183,6 +212,8 @@ fun LectorScreen(
             loadingStatus = loadingStatus,
             translating = translating,
             translationStopped = translationStopped,
+            readerTextColor = readerTextColor,
+            readerFontFamily = readerFontFamily,
             onStopTranslation = {
                 viewModel.stopTranslation()
                 showToast(R.string.translation_stopped)
@@ -190,8 +221,10 @@ fun LectorScreen(
         )
 
         // ---------- Barra superior (toolbar) ----------
+        // En el original read_normal_layout (toolbar + menú) pasaba a GONE durante una
+        // carga/fallo: solo se ve el spinner.
         ReaderTopBar(
-            visible = barsVisible,
+            visible = barsVisible && loadingStatus is Resource.Success,
             title = title,
             subtitle = chapterTitle?.asString(context),
             showOriginalText = showOriginalText,
@@ -204,7 +237,7 @@ fun LectorScreen(
 
         // ---------- Menú inferior (capítulos, TTS, ajustes) ----------
         ReaderBottomBar(
-            visible = barsVisible,
+            visible = barsVisible && loadingStatus is Resource.Success,
             ttsStatus = ttsStatus,
             ttsTimeRemaining = ttsTimeRemaining,
             orientation = orientation,

@@ -4,6 +4,9 @@ package com.lagradost.quicknovel.ui.compose.biblioteca
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -26,6 +29,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -39,6 +43,7 @@ import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -57,6 +62,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.livedata.observeAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
@@ -94,6 +101,7 @@ import com.lagradost.quicknovel.TTSHelper
 import com.lagradost.quicknovel.TTSGlobalState
 import com.lagradost.quicknovel.ui.LibraryLockManager
 import com.lagradost.quicknovel.ui.compose.QNTheme
+import com.lagradost.quicknovel.ui.compose.qnColorAttr
 import com.lagradost.quicknovel.ui.download.DEFAULT_SORT
 import com.lagradost.quicknovel.ui.download.DownloadViewModel
 import com.lagradost.quicknovel.ui.download.SortingMethod
@@ -359,20 +367,21 @@ fun BibliotecaScreen(providerQuery: String? = null) {
                         .padding(end = 16.dp, bottom = 16.dp),
                     containerColor = colors.primaryGrayBackground,
                     contentColor = colors.textColor,
-                    elevation = FloatingActionButtonDefaults.elevation(0.dp),
-                    // ExtendedFloatingActionButton de Material Components (shapeAppearance
-                    // small component): esquinas de 4dp, no las de 16dp de Material 3.
-                    shape = RoundedCornerShape(4.dp),
+                    // app:elevation=0dp y translationZ de pressed/hover/focused a 0dp:
+                    // el FAB original nunca proyectaba sombra
+                    elevation = FloatingActionButtonDefaults.elevation(
+                        defaultElevation = 0.dp,
+                        pressedElevation = 0.dp,
+                        focusedElevation = 0.dp,
+                        hoveredElevation = 0.dp
+                    ),
+                    // ExtendedFAB de M3: shapeAppearanceCornerLarge = 16dp
+                    shape = RoundedCornerShape(16.dp),
                 ) {
-                    // Paddings mtrl_extended_fab_*: 20dp a los lados y 12dp vertical cuando
-                    // está extendido; al encoger queda el cuadrado de 48dp con 12dp.
+                    // Métricas m3_extended_fab_*: alto 56dp (padding vertical 16dp),
+                    // 16dp al inicio y 20dp al final, hueco icono-texto 12dp.
                     Row(
-                        Modifier.padding(
-                            start = if (fabExtended.value) 20.dp else 12.dp,
-                            end = if (fabExtended.value) 20.dp else 12.dp,
-                            top = 12.dp,
-                            bottom = 12.dp,
-                        ),
+                        Modifier.padding(start = 16.dp, end = 20.dp, top = 16.dp, bottom = 16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
@@ -387,10 +396,15 @@ fun BibliotecaScreen(providerQuery: String? = null) {
                                 Spacer(Modifier.width(12.dp))
                                 Text(
                                     text = stringResource(R.string.mainpage_sort_by_button_text),
+                                    // Label del ExtendedFAB: materialButtonStyle ->
+                                    // AppMaterialButtonStyle, que impone @font/google_sans
+                                    // (AppFontFamily) + textStyle bold del XML
                                     color = colors.textColor,
                                     fontWeight = FontWeight.Bold,
                                     fontFamily = AppFontFamily,
                                     fontSize = 14.sp,
+                                    letterSpacing = 0.1.sp,
+                                    lineHeight = 20.sp,
                                 )
                             }
                         }
@@ -457,8 +471,11 @@ fun BibliotecaScreen(providerQuery: String? = null) {
         BibliotecaTabRow(
             titles = tabTitles,
             selected = pagerState.currentPage.coerceIn(0, tabTitles.lastIndex.coerceAtLeast(0)),
+            pageOffset = pagerState.currentPageOffsetFraction,
             onSelect = { index ->
-                coroutineScope.launch { pagerState.animateScrollToPage(index) }
+                // TabLayoutMediator: setCurrentItem(position, false) -> salto INSTANTÁNEO,
+                // sin animación de desplazamiento
+                coroutineScope.launch { pagerState.scrollToPage(index) }
             },
         )
     }
@@ -540,15 +557,31 @@ private fun BibliotecaSearchBar(
                 },
             )
             if (query.isNotEmpty()) {
-                Icon(
-                    painterResource(R.drawable.ic_sharp_clear_24),
-                    contentDescription = null,
-                    tint = colors.white,
-                    modifier = Modifier
-                        .padding(end = 4.dp)
-                        .size(20.dp)
-                        .clickable { onQueryChange("") },
-                )
+                // search_close_btn del SearchView (AppCompat): icono gris del tema con
+                // área táctil de ~48dp, no un icono blanco de 20dp
+                Box(
+                    modifier = Modifier.size(40.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painterResource(R.drawable.ic_sharp_clear_24),
+                        contentDescription = null,
+                        // search_close_btn del SearchView: colorControlNormal del tema
+                        tint = Color(
+                            LocalContext.current.qnColorAttr(
+                                android.R.attr.colorControlNormal,
+                                0xFFCAC4D0.toInt()
+                            )
+                        ),
+                        modifier = Modifier
+                            .padding(end = 4.dp)
+                            .size(24.dp)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = ripple(bounded = false, color = colors.textColor),
+                            ) { onQueryChange("") },
+                    )
+                }
             }
         }
 
@@ -561,7 +594,12 @@ private fun BibliotecaSearchBar(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .size(40.dp)
-                .clickable(onClick = onImport)
+                // background=selectableItemBackgroundBorderless del ImageView original
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = ripple(bounded = false, color = colors.textColor),
+                    onClick = onImport,
+                )
                 .padding(8.dp),
         )
     }
@@ -637,7 +675,9 @@ private fun BibliotecaSortSheet(
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // drawableTint = check_selection_color: activado -> textColor, si no transparente.
+                // SortingMethodAdapter + estilo CheckLabel: TODA fila lleva drawable pero
+                // el drawableTint es el selector check_selection_color — visible SOLO en
+                // filas activadas (?attr/textColor #E9EAEE), transparente en el resto.
                 Icon(
                     painterResource(iconRes),
                     contentDescription = null,
@@ -676,13 +716,15 @@ private fun BibliotecaSortSheet(
 private fun BibliotecaTabRow(
     titles: List<String>,
     selected: Int,
+    pageOffset: Float = 0f,
     onSelect: (Int) -> Unit,
 ) {
     val colors = QNTheme.colors
     val scroll = rememberScrollState()
 
-    // Ancho por pestaña como el TabLayout: texto + 12dp de padding por lado (tabPadding),
-    // con mínimo de 72dp (design_tab_scrollable_min_width) y máximo de 264dp por pestaña.
+    // Ancho por pestaña como el TabLayout: el Widget.Design.TabLayout no define
+    // tabPaddingStart/End aquí, así que aplica su default de 16dp por lado → texto +
+    // 32dp, con mínimo de 72dp (design_tab_scrollable_min_width) y máximo de 264dp.
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val tabWidths = remember(titles) {
@@ -691,7 +733,7 @@ private fun BibliotecaTabRow(
                 title,
                 style = TextStyle(fontSize = 14.sp, fontFamily = AppFontFamily),
             ).size.width
-            with(density) { textWidth.toDp() + 24.dp }.coerceIn(72.dp, 264.dp)
+            with(density) { textWidth.toDp() + 32.dp }.coerceIn(72.dp, 264.dp)
         }
     }
 
@@ -700,29 +742,42 @@ private fun BibliotecaTabRow(
             .fillMaxWidth()
             .height(40.dp)
             .background(colors.primaryGrayBackground),
-        contentAlignment = Alignment.CenterStart,
     ) {
         if (titles.isEmpty()) return@Box
-        // Contenedor desplazable (paddingHorizontal 5dp del TabLayout). Cuando todas las
-        // pestañas caben el Box interno es más estrecho que la pantalla y el Box externo
-        // lo centra, igual que tabGravity="center".
+        // Contenedor desplazable (paddingHorizontal 5dp del TabLayout). wrapContentSize
+        // centra la fila cuando las pestañas caben (tabGravity="center") y deja que el
+        // scroll la desplace cuando no.
         Box(
             Modifier
+                .wrapContentSize(Alignment.Center)
                 .horizontalScroll(scroll)
                 .padding(horizontal = 5.dp)
         ) {
-            // Pastilla indicadora: 30dp de alto centrada en las pestañas de 40dp, misma
-            // anchura que la pestaña activa (tabIndicator + tabIndicatorGravity center).
-            // Se dibuja ANTES de las pestañas, como el indicador del TabLayout.
-            val pillX = tabWidths.take(selected).fold(0.dp) { acc, w -> acc + w }
-            val pillWidth = tabWidths.getOrElse(selected) { 72.dp }
-            val animatedX by animateDpAsState(pillX, tween(250), label = "tabPillX")
-            val animatedWidth by animateDpAsState(pillWidth, tween(250), label = "tabPillWidth")
+            // Pastilla indicadora: 30dp de alto centrada en las pestañas de 40dp; se
+            // desliza EN TIEMPO REAL durante el swipe entre páginas (TabLayoutMediator),
+            // interpolando posición y anchura entre las pestañas.
+            val pos = selected + pageOffset.coerceIn(-1f, 1f)
+            val i = pos.toInt().coerceIn(0, tabWidths.lastIndex.coerceAtLeast(0))
+            val frac = (pos - pos.toInt()).coerceIn(0f, 1f)
+            val wA = tabWidths.getOrElse(i) { 72.dp }
+            val wB = tabWidths.getOrElse((i + 1).coerceAtMost(tabWidths.lastIndex)) { 72.dp }
+            val pillWidthRaw = wA + (wB - wA) * frac
+            val xBefore = tabWidths.take(i).fold(0.dp) { acc, w -> acc + w }
+            val pillXRaw = xBefore + wA * frac
+            // selectTab() del TabLayout: al tocar una pestaña el indicador se desliza
+            // animado (~250ms, deceleración) aunque el pager salte instantáneo. Durante
+            // el swipe el pastilla sigue el gesto en tiempo real (valores crudos).
+            val swiping = pageOffset != 0f
+            val animSpec = tween<Dp>(250, easing = FastOutSlowInEasing)
+            val pillXAnim by animateDpAsState(pillXRaw, animSpec, label = "pillX")
+            val pillWidthAnim by animateDpAsState(pillWidthRaw, animSpec, label = "pillW")
+            val pillX = if (swiping) pillXRaw else pillXAnim
+            val pillWidth = if (swiping) pillWidthRaw else pillWidthAnim
             Box(
                 Modifier
                     .align(Alignment.CenterStart)
-                    .offset(x = animatedX)
-                    .width(animatedWidth)
+                    .offset(x = pillX)
+                    .width(pillWidth)
                     .height(30.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(colors.white)
@@ -749,7 +804,7 @@ private fun BibliotecaTabRow(
                             fontFamily = AppFontFamily,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 12.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp),
                         )
                     }
                 }
@@ -769,20 +824,24 @@ private fun BibliotecaTtsMiniPlayer(info: TTSGlobalState.Info?) {
     val colors = QNTheme.colors
     val context = LocalContext.current
 
-    AnimatedVisibility(
+    val density = LocalDensity.current
+
+        AnimatedVisibility(
         visible = info != null,
-        enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { it },
-        exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { it },
-        modifier = Modifier
-            .fillMaxWidth()
-            // Márgenes del <include> en fragment_downloads.xml: 8dp a los lados y 4dp
-            // arriba/abajo.
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+        // TTSMiniPlayerBinder: entra con translationY de 16dp (220ms) y al ocultar
+        // desaparece al instante (isVisible = false).
+        enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { with(density) { 16.dp.roundToPx() } },
+        exit = ExitTransition.None,
+        modifier = Modifier.fillMaxWidth(),
     ) {
         val current = info ?: return@AnimatedVisibility
         Row(
-            Modifier
+            modifier = Modifier
                 .fillMaxWidth()
+                // Márgenes del <include> en fragment_downloads.xml: 8dp a los lados y 4dp
+                // arriba/abajo, DENTRO del AnimatedVisibility para que sin sesión TTS no
+                // quede ningún fantasma (un include gone no ocupa nada).
+                .padding(horizontal = 8.dp, vertical = 4.dp)
                 .height(56.dp)
                 .shadow(elevation = 8.dp, shape = RoundedCornerShape(16.dp), clip = false)
                 .clip(RoundedCornerShape(16.dp))
@@ -859,14 +918,25 @@ private fun BibliotecaTtsMiniPlayer(info: TTSGlobalState.Info?) {
                 size = 40.dp,
                 onClick = { TTSGlobalState.skipBackward() },
             )
-            // Botón redondo de play/pausa (tts_mini_player_play_bg: círculo colorPrimary)
+            // Botón redondo de play/pausa (tts_mini_player_play_bg: círculo colorPrimary
+            // con ripple #40FFFFFF, no el flash opaco global)
+            val playInteraction = remember { MutableInteractionSource() }
+            val playPressed by playInteraction.collectIsPressedAsState()
             Box(
                 Modifier
                     .padding(horizontal = 2.dp)
                     .size(44.dp)
                     .clip(CircleShape)
                     .background(colors.colorPrimary)
-                    .clickable { TTSGlobalState.playPause() },
+                    .clickable(
+                        interactionSource = playInteraction,
+                        indication = null,
+                        onClick = { TTSGlobalState.playPause() }
+                    )
+                    .then(
+                        if (playPressed) Modifier.drawBehind { drawCircle(Color(0x40FFFFFF)) }
+                        else Modifier
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -878,7 +948,8 @@ private fun BibliotecaTtsMiniPlayer(info: TTSGlobalState.Info?) {
                         }
                     ),
                     contentDescription = stringResource(R.string.tts_mini_player_play_pause),
-                    tint = Color.White,
+                    // app:tint="?attr/white": el blanco del tema (negro en LightMode)
+                    tint = colors.white,
                     modifier = Modifier.size(24.dp),
                 )
             }

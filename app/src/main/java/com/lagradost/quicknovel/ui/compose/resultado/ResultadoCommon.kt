@@ -21,7 +21,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -55,14 +58,11 @@ fun Context.findActivity(): Activity? {
 }
 
 /**
- * Chip de etiqueta de la ficha, equivalente a result_tag.xml: píldora con borde de 2dp
- * del color de acento (strokeColor colorAccent), texto del color normal y 13sp (este
- * fork no usa los colores sub/dub/type de la app oficial: sus etiquetas son esta
- * píldora con borde).
- *
- * El MaterialButton del XML tiene 40dp de alto con inset vertical de 6dp, así que la
- * píldora dibujada mide 28dp; el padding horizontal es el de los botones outlined
- * (16dp) y el texto va centrado.
+ * Chip de etiqueta de la ficha. En el original NO se usaba ningún layout: ResultFragment
+ * creaba Chips por código con ChipDrawable.createFromAttributes(R.style.ChipFilled),
+ * es decir un chip M3 Filter RELLENO de 32dp con esquinas de 8dp, texto de 14sp en
+ * textColor (fijado en código con setTextColor) y fondo gris; el stroke del estilo
+ * (white_transparent_toggle) no es visible sin foco, así que no hay borde.
  */
 @Composable
 fun ResultadoTagChip(
@@ -73,9 +73,9 @@ fun ResultadoTagChip(
     val colors = QNTheme.colors
     Box(
         modifier = modifier
-            .height(28.dp)
-            .clip(RoundedCornerShape(100.dp))
-            .border(2.dp, colors.colorAccent, RoundedCornerShape(100.dp))
+            .height(32.dp) // chip M3 Filter: 32dp de alto
+            .clip(RoundedCornerShape(8.dp)) // esquinas del chip M3, no stadium
+            .background(colors.primaryGrayBackground)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 16.dp),
         contentAlignment = Alignment.Center
@@ -83,7 +83,7 @@ fun ResultadoTagChip(
         Text(
             text = text,
             color = colors.textColor,
-            fontSize = 13.sp,
+            fontSize = 14.sp, // labelLarge de M3, tamaño del texto del chip
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -105,7 +105,7 @@ fun ResultadoReviewChip(
     Box(
         modifier = modifier
             .height(32.dp)
-            .clip(RoundedCornerShape(100.dp))
+            .clip(RoundedCornerShape(8.dp)) // esquinas del chip M3, no stadium
             .background(background)
             .padding(horizontal = 16.dp),
         contentAlignment = Alignment.Center
@@ -143,7 +143,7 @@ fun ResultadoFilterChip(
     Box(
         modifier = modifier
             .height(32.dp)
-            .clip(RoundedCornerShape(100.dp))
+            .clip(RoundedCornerShape(8.dp)) // esquinas del chip M3, no stadium
             .background(bg)
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp),
@@ -256,7 +256,9 @@ fun ResultadoReviewLoadingItem(modifier: Modifier = Modifier) {
         LoadingLine(modifier = Modifier.padding(top = 15.dp))
         LoadingLine(modifier = Modifier.padding(top = 15.dp))
         LoadingLine(modifier = Modifier.padding(top = 15.dp))
-        Spacer(modifier = Modifier.height(30.dp))
+        // El XML conserva el marginBottom 15dp de la última línea + la View final de 30dp:
+        // 45dp de aire total entre bloques de reseña (no 30dp)
+        Spacer(modifier = Modifier.height(45.dp))
     }
 }
 
@@ -290,21 +292,29 @@ fun ResultadoIconTextButton(
     onClick: () -> Unit,
 ) {
     val colors = QNTheme.colors
+    val interaction = remember { MutableInteractionSource() }
     Column(
         modifier = modifier
             .height(50.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            // @style/TextButton: fondo selectableItemBackgroundBorderless (ripple
+            // unbounded, colorControlHighlight opaco), sin clip
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = ripple(color = colors.textColor, bounded = false),
+                onClick = onClick
+            ),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        // TextView de 50dp con gravity por defecto (top): el texto queda ARRIBA
         Text(
             text = text,
             color = colors.textColor,
             fontSize = 16.sp,
             fontWeight = fontWeight
         )
-        Box(modifier = Modifier.padding(top = 2.dp)) { icon() }
+        // drawableBottom con drawablePadding 0dp: el icono va PEGADO AL FONDO
+        Spacer(modifier = Modifier.weight(1f))
+        Box { icon() }
     }
 }
 
@@ -334,12 +344,17 @@ fun ResultadoPrimaryButton(
             .alpha(if (enabled) 1f else disabledAlpha)
             .clip(shape)
             .background(colors.textColor)
+            // WhiteButton: strokeColor ?attr/iconGrayBackground (MaterialButton pinta
+            // 1dp por defecto, mtrl_btn_stroke_size)
             .border(1.dp, colors.iconGrayBackground, shape)
             .combinedClickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = ripple(color = colors.primaryBlackBackground),
                 onClick = onClick,
                 onLongClick = onLongClick
             )
-            .padding(horizontal = 12.dp),
+            // NiceButton: android:padding 5dp
+            .padding(5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
     ) {
@@ -358,7 +373,7 @@ fun ResultadoPrimaryButton(
             fontWeight = FontWeight.Bold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            // iconPadding por defecto de MaterialButton (8dp)
+            // mtrl_btn_icon_padding por defecto del AAR material 1.13.0 = 8dp
             modifier = Modifier.padding(start = if (iconRes != null) 8.dp else 0.dp)
         )
     }
@@ -374,7 +389,7 @@ fun ResultadoSecondaryButton(
     text: String,
     modifier: Modifier = Modifier,
     iconRes: Int? = null,
-    iconSize: Dp = 18.dp,
+    iconSize: Dp = 20.dp,
     enabled: Boolean = true,
     disabledAlpha: Float = 0.5f,
     onClick: () -> Unit,
@@ -388,12 +403,16 @@ fun ResultadoSecondaryButton(
             .alpha(if (enabled) 1f else disabledAlpha)
             .clip(shape)
             .background(colors.iconGrayBackground)
+            // BlackButton: strokeColor ?attr/textColor (1dp por defecto)
             .border(1.dp, colors.textColor, shape)
             .combinedClickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = ripple(color = colors.textColor),
                 onClick = onClick,
                 onLongClick = onLongClick
             )
-            .padding(horizontal = 12.dp),
+            // NiceButton: android:padding 5dp
+            .padding(5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
     ) {
@@ -412,7 +431,7 @@ fun ResultadoSecondaryButton(
             fontWeight = FontWeight.Bold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            // iconPadding por defecto de MaterialButton (8dp)
+            // mtrl_btn_icon_padding por defecto del AAR material 1.13.0 = 8dp
             modifier = Modifier.padding(start = if (iconRes != null) 8.dp else 0.dp)
         )
     }

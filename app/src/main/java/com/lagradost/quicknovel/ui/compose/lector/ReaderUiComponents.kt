@@ -18,12 +18,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.ripple
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -31,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -82,9 +86,11 @@ internal fun ReaderSettingsButton(
             .clip(ReaderButtonShape)
             .background(colors.iconGrayBackground)
             .border(BorderStroke(1.dp, colors.textColor), ReaderButtonShape)
+            // rippleColor = ?attr/textColor del estilo BlackButton (NiceButton): ripple
+            // opaco #E9EAEE, no el translúcido por defecto de M3
             .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
-                indication = null,
+                indication = ripple(color = colors.textColor),
                 onClick = onClick,
                 onLongClick = onLongClick,
             ),
@@ -98,11 +104,13 @@ internal fun ReaderSettingsButton(
                     tint = colors.textColor,
                     modifier = Modifier.size(20.dp),
                 )
-                Spacer(Modifier.size(8.dp))
+                // iconPadding por defecto de MaterialButton (mtrl_btn_icon_padding)
+                Spacer(Modifier.size(12.dp))
             }
             Text(
                 text = text,
                 color = colors.textColor,
+                // textSize 15sp de NiceButton (styles.xml), en negrita
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
             )
@@ -132,7 +140,8 @@ internal fun ReaderSettingsPrimaryButton(
             .border(BorderStroke(1.dp, colors.iconGrayBackground), ReaderButtonShape)
             .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
-                indication = null,
+                // rippleColor = ?attr/primaryBlackBackground del estilo WhiteButton
+                indication = ripple(color = colors.primaryBlackBackground),
                 onClick = onClick,
                 onLongClick = onLongClick,
             ),
@@ -146,11 +155,13 @@ internal fun ReaderSettingsPrimaryButton(
                     tint = colors.iconGrayBackground,
                     modifier = Modifier.size(20.dp),
                 )
-                Spacer(Modifier.size(8.dp))
+                // iconPadding por defecto de MaterialButton (mtrl_btn_icon_padding)
+                Spacer(Modifier.size(12.dp))
             }
             Text(
                 text = text,
                 color = colors.iconGrayBackground,
+                // textSize 15sp de NiceButton (styles.xml), en negrita
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
             )
@@ -171,13 +182,14 @@ internal fun ReaderCheckRow(
 ) {
     val colors = QNTheme.colors
     Row(
+        // El WhiteCheckmark original era un MaterialCheckBox con su texto: la vista ocupa el
+        // ancho de su contenido (no la fila completa) y muestra el ripple acotado de
+        // colorControlHighlight (= ?attr/textColor opaco) al pulsarla.
         modifier = Modifier
-            .fillMaxWidth()
             .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) { onCheckedChange(!checked) }
-            .padding(vertical = 2.dp),
+                indication = ripple(color = colors.textColor),
+            ) { onCheckedChange(!checked) },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Checkbox(
@@ -310,7 +322,8 @@ internal fun ReaderSliderRow(
             stepSize = stepSize,
             modifier = Modifier
                 .weight(1f)
-                .padding(horizontal = 8.dp),
+                // layout_marginStart/End 30dp del SettingsSliderTheme
+                .padding(horizontal = 30.dp),
         )
         if (fastIconRes != null) {
             Icon(
@@ -343,9 +356,14 @@ private fun ReaderStyledSlider(
     val fraction = ((value - valueFrom) / (valueTo - valueFrom)).coerceIn(0f, 1f)
     // el thumb del styles.xml viaja con su centro desde thumbRadius hasta width - thumbRadius
     val thumbWidth = 10.dp
+    // labelBehavior FLOATING por defecto del Slider de Material: al arrastrar aparece la
+    // etiqueta flotante con el valor sobre el thumb
+    var dragging by remember { mutableStateOf(false) }
+    val label = if (stepSize >= 1f) value.roundToInt().toString() else "%.1f".format(value)
     BoxWithConstraints(
         modifier = modifier
-            .height(20.dp)
+            // el Material Slider original ocupaba ~48dp de alto (área táctil completa)
+            .height(48.dp)
             .pointerInput(valueFrom, valueTo, stepSize) {
                 // mismo snap a los ticks que hacía el Slider de Material con stepSize
                 fun snappedValue(fractionTouched: Float): Float {
@@ -364,13 +382,17 @@ private fun ReaderStyledSlider(
                     val tick = ((raw - valueFrom) / stepSize).roundToInt()
                     return (valueFrom + tick * stepSize).coerceIn(valueFrom, valueTo)
                 }
-                detectHorizontalDragGestures { change, _ ->
+                detectHorizontalDragGestures(
+                    onDragStart = { dragging = true },
+                    onDragEnd = { dragging = false },
+                    onDragCancel = { dragging = false }
+                ) { change, _ ->
                     val touched = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
                     onValueChange(snappedValue(touched))
                     change.consume()
                 }
             },
-        contentAlignment = Alignment.CenterStart,
+        contentAlignment = Alignment.Center,
     ) {
         val thumbRadius = thumbWidth / 2
         // pista del slider (10dp de alto): inactiva primaryGrayBackground y activa blanca
@@ -420,6 +442,33 @@ private fun ReaderStyledSlider(
                 .clip(RoundedCornerShape(5.dp))
                 .background(colors.white),
         )
+        // etiqueta flotante del Slider de Material (mtrl_slider_label_background:
+        // colorPrimary, radio 2dp, texto blanco) mientras se arrastra, centrada sobre el
+        // thumb y flotando por encima de la pista
+        if (dragging) {
+            var bubbleWidth by remember { mutableIntStateOf(0) }
+            val thumbCenter = (maxWidth - thumbWidth) * fraction + thumbWidth / 2
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .offset {
+                        IntOffset(
+                            thumbCenter.roundToPx() - bubbleWidth / 2,
+                            (-8).dp.roundToPx()
+                        )
+                    }
+                    .onSizeChanged { bubbleWidth = it.width }
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(colors.colorPrimary)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+            ) {
+                Text(
+                    text = label,
+                    color = colors.white,
+                    fontSize = 12.sp
+                )
+            }
+        }
     }
 }
 
@@ -441,15 +490,18 @@ internal fun ReaderColorCircle(
     onClick: () -> Unit,
 ) {
     val colors = QNTheme.colors
-    // updateImages(): alpha completo 200/255, atenuado 50/255
-    val circleAlpha = if (isCustom) {
+    // updateImages(): el imageAlpha del original SOLO atenúa el src (color_selection_outline,
+    // el anillo): 200/255 seleccionado y 50/255 no seleccionado. El fondo (color_selection
+    // tintado) y el icono del foreground siempre son opacos.
+    val ringAlpha = if (isCustom) {
         if (isSelected) 50f / 255f else 200f / 255f
     } else {
         if (isSelected) 200f / 255f else 50f / 255f
     }
     val iconRes = when {
-        // el custom siempre enseña "+" salvo que la selección actual sea un preset
-        isCustom && !isSelected -> R.drawable.ic_baseline_add_24
+        // custom: "+" cuando la selección actual es un PRESET (foundCurrentColor del
+        // updateImages original) y "✓" cuando el custom es la selección activa
+        isCustom && isSelected -> R.drawable.ic_baseline_add_24
         // los presets no seleccionados no enseñan nada (foregroundTint transparente)
         !isCustom && !isSelected -> null
         else -> R.drawable.ic_baseline_check_24
@@ -457,12 +509,14 @@ internal fun ReaderColorCircle(
     Box(
         modifier = modifier
             .size(50.dp)
-            .alpha(circleAlpha)
             .clip(CircleShape)
-            .background(backgroundColor)
+            .background(backgroundColor) // fondo SIEMPRE opaco (el alpha solo va al anillo)
             .border(
-                // color_selection_outline: stroke 2dp colorPrimary en todos los círculos
-                border = BorderStroke(width = 2.dp, color = colors.colorPrimary),
+                // color_selection_outline: stroke 2dp colorPrimary, atenuado con el imageAlpha
+                border = BorderStroke(
+                    width = 2.dp,
+                    color = colors.colorPrimary.copy(alpha = ringAlpha),
+                ),
                 shape = CircleShape,
             )
             .combinedClickable(
@@ -500,15 +554,20 @@ internal fun ReaderRoundIconButton(
             .size(47.dp)
             .clip(CircleShape)
             .background(Color.Black)
-            .clickable(onClick = onClick),
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                // nav_button_circle: ripple blanco al 25% (#40FFFFFF)
+                indication = ripple(color = Color(0x40FFFFFF)),
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             painter = painterResource(iconRes),
             contentDescription = contentDescription,
             tint = colors.white,
-            // padding 10dp de los 47dp del botón original
-            modifier = Modifier.size(27.dp),
+            // los ImageButton de 47dp usaban padding 10dp: el GLYPH era el vector de 24dp
+            modifier = Modifier.size(24.dp),
         )
     }
 }
@@ -528,15 +587,21 @@ internal fun ReaderPillIconButton(
     Box(
         modifier = modifier
             .size(57.dp)
-            .clickable(onClick = onClick),
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                // ripple_regular: ripple blanco a plena opacidad (?attr/white)
+                indication = ripple(color = colors.white),
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             painter = painterResource(iconRes),
             contentDescription = contentDescription,
             tint = colors.white,
-            // padding 13dp de los 57dp del botón original
-            modifier = Modifier.size(31.dp),
+            // los ImageButton de 57dp usaban padding 13dp con scaleType centerInside:
+            // el GLYPH se dibujaba al tamaño natural del vector (24dp)
+            modifier = Modifier.size(24.dp),
         )
     }
 }

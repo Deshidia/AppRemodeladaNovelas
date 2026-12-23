@@ -7,6 +7,8 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.material3.ripple
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -40,8 +43,10 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +60,7 @@ import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -63,11 +69,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
@@ -77,6 +86,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -149,15 +159,22 @@ fun BusquedaScreen(
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     // Span fijo igual que SearchFragment.fixLayout: 6 en horizontal, 3 en vertical
     val spanCount = if (isLandscape) 6 else 3
+    // Altura de la portada igual que el AutofitRecyclerView original:
+    // itemWidth = ancho del recycler (CON sus paddings de 8dp incluidos) / columnas,
+    // coverHeight = itemWidth / 0.68.
+    val coverHeight: Dp = configuration.screenWidthDp.dp / spanCount / 0.68f
 
     val searchResponse by viewModel.searchResponse.observeAsState()
     val currentSearch by viewModel.currentSearch.observeAsState()
     val providers by homeViewModel.homeApis.observeAsState()
 
     // Ajuste "advanced_search" (SharedPreferences por defecto, como el fragment original).
-    val isAdvancedSearch = remember {
-        PreferenceManager.getDefaultSharedPreferences(context)
-            .getBoolean("advanced_search", true)
+    // SearchFragment además FORZABA el modo avanzado (agrupado por proveedor) cuando se
+    // abría con una query pre-cargada (startQuery != null).
+    val isAdvancedSearch = remember(initialQuery) {
+        initialQuery != null ||
+            PreferenceManager.getDefaultSharedPreferences(context)
+                .getBoolean("advanced_search", true)
     }
 
     var query by rememberSaveable { mutableStateOf("") }
@@ -168,7 +185,15 @@ fun BusquedaScreen(
     var expandedGroup by remember { mutableStateOf<HomePageList?>(null) }
 
     // El original abría el teclado al entrar (SOFT_INPUT_STATE_VISIBLE): FocusRequester
-    LaunchedEffect(Unit) { focusRequester.requestFocus() }
+    // + show() (el foco programático solo no levanta el IME). Si la búsqueda llega ya
+    // lanzada (ARG_QUERY), el fragment viejo escondía el teclado, así que no lo pedimos.
+    val keyboardController = LocalSoftwareKeyboardController.current
+    LaunchedEffect(Unit) {
+        if (initialQuery == null) {
+            focusRequester.requestFocus()
+            keyboardController?.show()
+        }
+    }
 
     // Consulta inicial (equivalente a SearchFragment ARG_QUERY): llega ya lanzada
     LaunchedEffect(initialQuery) {
@@ -224,6 +249,17 @@ fun BusquedaScreen(
         val flatResults: List<SearchResponse> =
             (response as? Resource.Success<*>)?.value as? List<SearchResponse> ?: emptyList()
 
+        // El RecyclerView del fragment original NO se vacía mientras carga ni en fallo:
+        // los resultados anteriores (stale) siguen en pantalla hasta que llega el Success.
+        val lastFlat = remember { mutableStateOf<List<SearchResponse>>(emptyList()) }
+        val lastGroups = remember { mutableStateOf<List<HomePageList>>(emptyList()) }
+        SideEffect {
+            if (flatResults.isNotEmpty()) lastFlat.value = flatResults
+            if (groups.isNotEmpty()) lastGroups.value = groups
+        }
+        val shownFlat = if (flatResults.isNotEmpty()) flatResults else lastFlat.value
+        val shownGroups = if (groups.isNotEmpty()) groups else lastGroups.value
+
         when {
             // Sin búsqueda activa: parrilla de proveedores reordenable (BrowseAdapter)
             response == null -> {
@@ -248,37 +284,28 @@ fun BusquedaScreen(
 
             // Búsqueda avanzada: resultados separados por proveedor (search_master_recycler)
             isAdvancedSearch -> when {
-                groups.isNotEmpty() -> GroupedResults(
-                    groups = groups,
+                shownGroups.isNotEmpty() -> GroupedResults(
+                    groups = shownGroups,
                     onOpenResult = { card -> AppNav.navigate(AppNav.routeResultado(card.url, card.apiName)) },
                     onShowMetadata = { card -> viewModel.showMetadata(card) },
                     onMoreInfo = { group -> expandedGroup = group }
                 )
 
-                // Igual que el fragment original: mientras carga, en fallo y sin
-                // resultados la pantalla simplemente se queda en blanco.
-                response is Resource.Loading -> Box(Modifier.fillMaxSize())
-
-                response is Resource.Failure -> Box(Modifier.fillMaxSize())
-
+                // Primera carga sin datos previos: pantalla en blanco, como el original
                 else -> Box(Modifier.fillMaxSize())
             }
 
             // Búsqueda normal: parrilla plana intercalada (search_all_recycler)
             else -> when {
-                flatResults.isNotEmpty() -> SearchResultsGrid(
-                    items = flatResults,
+                shownFlat.isNotEmpty() -> SearchResultsGrid(
+                    items = shownFlat,
                     spanCount = spanCount,
+                    coverHeight = coverHeight,
                     onOpenResult = { card -> AppNav.navigate(AppNav.routeResultado(card.url, card.apiName)) },
                     onShowMetadata = { card -> viewModel.showMetadata(card) }
                 )
 
-                // Igual que el fragment original: mientras carga, en fallo y sin
-                // resultados la pantalla simplemente se queda en blanco.
-                response is Resource.Loading -> Box(Modifier.fillMaxSize())
-
-                response is Resource.Failure -> Box(Modifier.fillMaxSize())
-
+                // Primera carga sin datos previos: pantalla en blanco, como el original
                 else -> Box(Modifier.fillMaxSize())
             }
         }
@@ -297,9 +324,10 @@ fun BusquedaScreen(
 }
 
 // ----------------------------------------------------------------------------
-// Barra de búsqueda (fragment_search.xml)
+// Barra de búsqueda (fragment_search.xml): SearchView con el frame interior
+// insetado 30dp del borde derecho (marginEnd=30dp) donde viven la X de limpiar
+// y el spinner de carga.
 // ----------------------------------------------------------------------------
-
 @Composable
 private fun SearchBarRow(
     query: String,
@@ -316,18 +344,21 @@ private fun SearchBarRow(
             // píldora redondeada = @drawable/search_background (25dp, iconGrayBackground)
             .clip(RoundedCornerShape(25.dp))
             .background(colors.iconGrayBackground)
-            .height(40.dp)
-            .padding(horizontal = 10.dp),
+            .height(40.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        // search_icon: SearchView con paddingStart -10dp y hueco de 32dp
+        // (abc_dropdownitem_icon_width): el icono 24dp a escala 0.65 queda al ras
+        // del borde izquierdo de la píldora
         Icon(
             painter = painterResource(R.drawable.search_icon),
             contentDescription = null,
             tint = colors.white,
-            // searchMagIcon.scaleX/Y = 0.65 sobre 24dp ≈ 16dp
-            modifier = Modifier.size(16.dp)
+            modifier = Modifier
+                .offset(x = 4.dp)
+                .size(20.dp)
         )
-        Box(modifier = Modifier.weight(1f).padding(horizontal = 8.dp)) {
+        Box(modifier = Modifier.weight(1f).padding(start = 14.dp)) {
             if (query.isEmpty()) {
                 Text(
                     text = stringResource(R.string.search_hint),
@@ -343,7 +374,11 @@ private fun SearchBarRow(
                 onValueChange = onQueryChange,
                 textStyle = TextStyle(color = colors.textColor, fontSize = 18.sp),
                 singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardOptions = KeyboardOptions(
+                    imeAction = ImeAction.Search,
+                    // el SearchView de AppCompat imponía textNoSuggestions
+                    autoCorrectEnabled = false
+                ),
                 keyboardActions = KeyboardActions(onSearch = { onSubmit(query) }),
                 cursorBrush = SolidColor(colors.colorPrimary),
                 modifier = Modifier
@@ -351,15 +386,27 @@ private fun SearchBarRow(
                     .focusRequester(focusRequester)
             )
         }
-        // search_loading_bar (spinner dentro de la barra) / search_close_btn (limpiar)
-        if (isLoading) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(20.dp),
-                color = colors.white,
-                strokeWidth = 2.dp
-            )
-        } else if (query.isNotEmpty()) {
-            IconActionClose(onClear)
+        // Slot final: el frame interior del SearchView termina 30dp antes del borde
+        // de la píldora; la X son 24dp de icono + 8dp de padding a cada lado dentro
+        // de ese frame, así que su centro queda a 50dp del borde derecho. El spinner
+        // (hijo extra con marginStart -35dp) centra a 55dp, 5dp a la derecha de la X.
+        Box(
+            modifier = Modifier
+                .padding(end = 30.dp)
+                .size(40.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            if (isLoading) {
+                CircularProgressIndicator(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .offset(x = (-5).dp),
+                    color = colors.white,
+                    strokeWidth = 3.dp
+                )
+            } else if (query.isNotEmpty()) {
+                IconActionClose(onClear)
+            }
         }
     }
 }
@@ -368,12 +415,13 @@ private fun SearchBarRow(
 private fun IconActionClose(onClear: () -> Unit) {
     val colors = QNTheme.colors
     Icon(
-        // search_close_btn del SearchView (ic_sharp_clear en el proyecto)
+        // search_close_btn del SearchView (abc_ic_clear_material = 24dp); el tint del
+        // icono original es colorControlNormal -> #CAC4D0 (secondary text del tema oscuro)
         painter = painterResource(R.drawable.ic_sharp_clear_24),
         contentDescription = "Clear query",
-        tint = colors.textColor,
+        tint = Color(0xFFCAC4D0),
         modifier = Modifier
-            .size(20.dp)
+            .size(24.dp)
             .combinedClickable(onClick = onClear)
     )
 }
@@ -428,20 +476,38 @@ private fun ProviderItem(
     val currentMove by rememberUpdatedState(onMove)
     val currentFinished by rememberUpdatedState(onOrderFinished)
 
+    // BrowseAdapter animaba la escala/alpha al arrastrar en 100ms
+    val dragging = dragState.draggingIndex == index
+    val dragScale by animateFloatAsState(
+        targetValue = if (dragging) 1.1f else 1f,
+        animationSpec = tween(100),
+        label = "dragScale"
+    )
+    val dragAlpha by animateFloatAsState(
+        targetValue = if (dragging) 0.85f else 1f,
+        animationSpec = tween(100),
+        label = "dragAlpha"
+    )
+
     Column(
         modifier = Modifier
             .padding(2.dp)
             .clip(RoundedCornerShape(5.dp))
             .background(colors.iconGrayBackground)
-            .combinedClickable(onClick = onProviderClick)
+            .combinedClickable(
+                interactionSource = remember { MutableInteractionSource() },
+                // browse_list_compact.xml: foreground selectableItemBackgroundBorderless
+                // (ripple unbounded, colorControlHighlight opaco)
+                indication = ripple(color = colors.textColor, bounded = false),
+                onClick = onProviderClick
+            )
             .onGloballyPositioned { coords ->
                 dragState.bounds[currentIndex] = coords.boundsInWindow()
             }
             .graphicsLayer {
-                val dragging = dragState.draggingIndex == index
-                scaleX = if (dragging) 1.1f else 1f
-                scaleY = if (dragging) 1.1f else 1f
-                alpha = if (dragging) 0.85f else 1f
+                scaleX = dragScale
+                scaleY = dragScale
+                alpha = dragAlpha
             }
             // Arrastrar manteniendo pulsado (isLongPressDragEnabled del ItemTouchHelper)
             .pointerInput(dragState) {
@@ -476,10 +542,14 @@ private fun ProviderItem(
             .padding(vertical = 10.dp, horizontal = 5.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // icono del proveedor sobre su color de fondo (browse_icon_background)
+        // icono del proveedor sobre su color de fondo (browse_icon_background);
+        // la CardView interior llevaba margin 5dp alrededor y su elevación POR DEFECTO
+        // de CardView (2dp) — la sombra no se pintaba y se ve la ficha plana
         Box(
             modifier = Modifier
+                .padding(5.dp)
                 .size(40.dp)
+                .shadow(2.dp, RoundedCornerShape(2.dp))
                 .clip(RoundedCornerShape(2.dp)) // CardView interior sin radio = 2dp
                 .background(colorResource(provider.iconBackgroundId))
                 .padding(5.dp)
@@ -497,8 +567,9 @@ private fun ProviderItem(
             color = colors.textColor,
             fontSize = 14.sp,
             textAlign = TextAlign.Center,
-            // el TextView original no limita líneas: el nombre envuelve completo
-            modifier = Modifier.padding(top = 5.dp)
+            // el TextView original no lleva margen: el hueco de 5dp lo da el margen de la
+            // CardView del icono (con padding(top=5dp) el hueco quedaba en 10dp)
+            modifier = Modifier
         )
     }
 }
@@ -512,6 +583,7 @@ private fun ProviderItem(
 private fun SearchResultsGrid(
     items: List<SearchResponse>,
     spanCount: Int,
+    coverHeight: Dp,
     onOpenResult: (SearchResponse) -> Unit,
     onShowMetadata: (SearchResponse) -> Unit
 ) {
@@ -524,6 +596,7 @@ private fun SearchResultsGrid(
         items(items) { item ->
             SearchResultCard(
                 item = item,
+                coverHeight = coverHeight,
                 onOpen = { onOpenResult(item) },
                 onShowMetadata = { onShowMetadata(item) }
             )
@@ -535,29 +608,40 @@ private fun SearchResultsGrid(
 @Composable
 private fun SearchResultCard(
     item: SearchResponse,
+    coverHeight: Dp,
     onOpen: () -> Unit,
     onShowMetadata: () -> Unit
 ) {
     val colors = QNTheme.colors
-    // LinearLayout con margen 2dp; la CardView (solo la portada) lleva marginBottom 2dp
+    // LinearLayout con margen 2dp; SOLO la portada es clicable (SearchAdapter: el click
+    // y el long-click están en el imageView, el título es inerte). El ripple era el
+    // foreground borderless de la CardView (unbounded, colorControlHighlight opaco).
     Column(
-        modifier = Modifier
-            .padding(2.dp)
-            .combinedClickable(
-                onClick = onOpen,
-                onLongClick = onShowMetadata
-            )
+        modifier = Modifier.padding(2.dp)
     ) {
-        // CardView de la portada: fondo primaryGrayBackground y radio 7dp
+        // CardView de la portada: fondo primaryGrayBackground y radio 7dp.
+        // La altura la fijaba el AutofitRecyclerView: itemWidth / 0.68 con el ancho
+        // COMPLETO del recycler (incluidos sus paddings), no el ancho de la celda.
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(bottom = 2.dp)
+                .height(coverHeight)
                 .clip(RoundedCornerShape(7.dp))
                 .background(colors.primaryGrayBackground)
-                .aspectRatio(182f / 268f)
+                .combinedClickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = ripple(color = colors.textColor, bounded = false),
+                    onClick = onOpen,
+                    onLongClick = onShowMetadata
+                )
         ) {
-            PosterImage(item.posterUrl, Modifier.fillMaxSize(), radius = 7.dp)
+            PosterImage(
+                item.posterUrl,
+                Modifier.fillMaxSize(),
+                radius = 7.dp,
+                placeholderColor = colors.primaryGrayBackground
+            )
         }
         // texto DEBAJO de la tarjeta y sin fondo (13sp, minLines 2, centrado)
         Text(
@@ -589,7 +673,12 @@ private fun GroupedResults(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .combinedClickable(onClick = { onMoreInfo(group) })
+                        // selectableItemBackgroundBorderless del XML: ripple circular sin bordes
+                        .combinedClickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = ripple(bounded = false, color = colors.textColor),
+                            onClick = { onMoreInfo(group) }
+                        )
                         .padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -604,7 +693,10 @@ private fun GroupedResults(
                         painter = painterResource(R.drawable.ic_baseline_arrow_forward_24),
                         contentDescription = stringResource(R.string.home_more_info),
                         tint = colors.white, // el drawable lleva tint #FFFFFF
-                        modifier = Modifier.size(30.dp)
+                        // ImageView de 30dp de ancho con match_parent de alto + marginEnd 5dp
+                        modifier = Modifier
+                            .padding(end = 5.dp)
+                            .size(30.dp)
                     )
                 }
                 // fila horizontal de tarjetas pequeñas (HomeChildItemAdapter)
@@ -639,11 +731,19 @@ private fun SearchChildCard(
             .clip(RoundedCornerShape(7.dp))
             .background(colors.primaryBlackBackground)
             .combinedClickable(
+                interactionSource = remember { MutableInteractionSource() },
+                // home_result_grid.xml: foreground selectableItemBackgroundBorderless
+                indication = ripple(color = colors.textColor, bounded = false),
                 onClick = onOpen,
                 onLongClick = onShowMetadata
             )
     ) {
-        PosterImage(item.posterUrl, Modifier.fillMaxSize(), radius = 7.dp)
+        PosterImage(
+            item.posterUrl,
+            Modifier.fillMaxSize(),
+            radius = 7.dp,
+            placeholderColor = colors.primaryBlackBackground
+        )
         // title_shadow.xml: degradado transparente -> primaryBlackBackground
         Box(
             modifier = Modifier
@@ -658,7 +758,9 @@ private fun SearchChildCard(
         )
         Text(
             text = item.name,
-            color = colors.textColor,
+            // home_result_grid.xml usa @color/textColor (NO ?attr): #E9EAEE fijo incluso
+            // en modo claro — el propio XML lo documenta
+            color = Color(0xFFE9EAEE),
             fontSize = 14.sp,
             fontWeight = FontWeight.Bold,
             textAlign = TextAlign.Center,
@@ -687,12 +789,16 @@ private fun ProviderResultsSheet(
     onDismiss: () -> Unit
 ) {
     val colors = QNTheme.colors
-    val sheetState = rememberModalBottomSheetState()
+    val sheetState = rememberModalBottomSheetState(
+        // BottomSheetDialog: abría en peek (wrap_content) y se estiraba arrastrando
+        skipPartiallyExpanded = false
+    )
     val scope = rememberCoroutineScope()
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        dragHandle = null, // el sheet original no tenía handle de arrastre
         // BottomSheetDialog de la app: rounded_dialog (primaryBlack, 16dp arriba)
         containerColor = colors.primaryBlackBackground,
         shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
@@ -701,7 +807,10 @@ private fun ProviderResultsSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    // selectableItemBackgroundBorderless del XML: ripple circular sin bordes
                     .combinedClickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = ripple(bounded = false, color = colors.textColor),
                         onClick = {
                             // icono de "arrastrar hacia abajo" del sheet original
                             scope.launch { sheetState.hide() }.invokeOnCompletion { onDismiss() }
@@ -721,20 +830,23 @@ private fun ProviderResultsSheet(
                     painter = painterResource(R.drawable.ic_baseline_keyboard_arrow_down_24),
                     contentDescription = stringResource(R.string.home_expanded_hide),
                     tint = colors.white, // tint #FFFFFF del drawable
-                    modifier = Modifier.size(30.dp)
+                    modifier = Modifier
+                        .padding(end = 5.dp)
+                        .size(30.dp)
                 )
             }
             LazyVerticalGrid(
                 columns = GridCells.Fixed(spanCount),
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 480.dp),
+                    .fillMaxWidth(),
                 // el AutofitRecyclerView del sheet no tiene paddings
                 contentPadding = PaddingValues(0.dp)
             ) {
                 items(list.list) { item ->
                     SearchResultCard(
                         item = item,
+                        // mismo cálculo de altura: ancho del sheet ≈ ancho de pantalla
+                        coverHeight = LocalConfiguration.current.screenWidthDp.dp / spanCount / 0.68f,
                         onOpen = { onOpenResult(item) },
                         onShowMetadata = { onShowMetadata(item) }
                     )

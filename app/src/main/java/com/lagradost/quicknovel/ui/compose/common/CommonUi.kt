@@ -8,14 +8,15 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,14 +38,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -72,19 +75,21 @@ fun PosterImage(
     url: String?,
     modifier: Modifier = Modifier,
     radius: Dp = 8.dp,
-    contentDescription: String? = null
+    contentDescription: String? = null,
+    placeholderColor: Color = QNTheme.colors.boxItemBackground
 ) {
     val colors = QNTheme.colors
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(radius))
-            .background(colors.boxItemBackground)
+            .background(placeholderColor)
     ) {
         if (url != null) {
             AsyncImage(
                 model = ImageRequest.Builder(LocalContext.current)
                     .data(url)
-                    .crossfade(true)
+                    // el ImageLoader original de la app usaba crossfade(200)
+                    .crossfade(200)
                     .build(),
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
@@ -94,48 +99,79 @@ fun PosterImage(
     }
 }
 
-/** Bloque de carga con pulso (reemplazo de ShimmerFrameLayout). */
+/** Bloque de carga con barrido (reemplazo de ShimmerFrameLayout: base grayShimmer
+ *  #DCDCDC con base_alpha 0.2, highlight 0.3 y duración @integer/loading_time = 2000ms;
+ *  todos los includes loading_* del original vivían dentro de un ShimmerFrameLayout).
+ *
+ *  `color` permite replicar los placeholders cuyo fondo se fijaba por XML/código
+ *  (p.ej. #424242 de las filas del historial). */
 @Composable
 fun LoadingPulse(
     modifier: Modifier = Modifier,
-    radius: Dp = 4.dp
+    radius: Dp = 3.dp,
+    color: Color = Color(0xFFDCDCDC),
+    baseAlpha: Float = 0.2f,
+    highlightAlpha: Float = 0.3f,
+    durationMillis: Int = 2000
 ) {
-    val colors = QNTheme.colors
     val transition = rememberInfiniteTransition(label = "loading")
-    val alpha by transition.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 0.6f,
+    val progress by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
+            animation = tween(durationMillis = durationMillis, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
         ),
-        label = "loadingAlpha"
+        label = "loadingSweep"
     )
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(radius))
-            .background(colors.grayTextColor.copy(alpha = alpha))
+            .drawBehind {
+                // base: el color del placeholder al base_alpha del shimmer
+                drawRect(color.copy(alpha = baseAlpha))
+                // banda de brillo direccional: ShimmerFrameLayout pinta un MÁSCARA de
+                // alpha sobre el color del propio hijo (grayShimmer), así que el brillo
+                // también es del color del placeholder al highlight_alpha
+                val band = size.width * 2f
+                val x = progress * (size.width + band) - band
+                drawRect(
+                    brush = Brush.linearGradient(
+                        listOf(
+                            Color.Transparent,
+                            color.copy(alpha = highlightAlpha),
+                            Color.Transparent
+                        ),
+                        // tilt 20º por defecto de la librería
+                        start = Offset(x, size.height / 2f - band * 0.18f),
+                        end = Offset(x + band, size.height / 2f + band * 0.18f)
+                    )
+                )
+            }
     )
 }
 
-/** Placeholder de portada mientras carga una lista (loading_poster.xml). */
+/** Placeholder de portada mientras carga una lista (loading_poster.xml):
+ *  100x140dp con radio loading_radius (3dp). */
 @Composable
 fun LoadingPoster(modifier: Modifier = Modifier) {
     LoadingPulse(
         modifier = modifier
-            .width(88.dp)
-            .height(138.dp),
-        radius = 8.dp
+            .width(100.dp)
+            .height(140.dp),
+        radius = 3.dp
     )
 }
 
-/** Línea de carga de texto (loading_line.xml / loading_line_short.xml). */
+/** Línea de carga de texto (loading_line.xml / loading_line_short.xml):
+ *  alto loading_line_height (15dp) y radio 3dp; la corta es de 120dp fijo. */
 @Composable
 fun LoadingLine(modifier: Modifier = Modifier, short: Boolean = false) {
     LoadingPulse(
         modifier = modifier
-            .fillMaxWidth(if (short) 0.5f else 1f)
-            .height(16.dp)
+            .then(if (short) Modifier.width(120.dp) else Modifier.fillMaxWidth())
+            .height(15.dp),
+        radius = 3.dp
     )
 }
 
@@ -259,7 +295,8 @@ fun IconAction(
 ) {
     Box(
         modifier = modifier
-            .size(40.dp)
+            // ActionMenuItemView del MaterialToolbar: celdas de menú de 48dp
+            .size(48.dp)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -286,16 +323,22 @@ fun TtsMiniPlayer(
 ) {
     val context = LocalContext.current
     val colors = QNTheme.colors
+    val density = LocalDensity.current
 
     AnimatedVisibility(
         visible = info != null,
-        enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 2 },
-        exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { it / 2 },
+        // TTSMiniPlayerBinder: entra con translationY 16dp + alpha en 220ms;
+        // al recibir null se oculta SIN animación de salida.
+        enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { with(density) { 16.dp.roundToPx() } },
+        exit = ExitTransition.None,
         modifier = modifier
     ) {
         val current = info ?: return@AnimatedVisibility
         // CardView de tts_mini_player.xml: 56dp, primaryGrayBackground, radio 16dp,
-        // elevación 8dp y el degradado tts_mini_player_sheen encima
+        // elevación 8dp, foreground selectableItemBackground (ripple OPACO del tema
+        // sobre el contenido, como cualquier CardView con foreground)
+        val interaction = remember { MutableInteractionSource() }
+        val pressed by interaction.collectIsPressedAsState()
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -303,15 +346,25 @@ fun TtsMiniPlayer(
                 .shadow(8.dp, RoundedCornerShape(16.dp))
                 .clip(RoundedCornerShape(16.dp))
                 .background(colors.primaryGrayBackground)
-                .clickable { TTSGlobalState.openReader(context) }
-                .drawWithContent {
-                    drawContent()
-                    // sheen: blanco translúcido de izquierda a derecha (#22FFFFFF -> #00FFFFFF)
+                .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = { TTSGlobalState.openReader(context) }
+            )
+                .drawBehind {
+                    // sheen: blanco translúcido de izquierda a derecha (#22FFFFFF -> #00FFFFFF);
+                    // en el XML es el android:background del LinearLayout, es decir DEBAJO del contenido
                     drawRect(
                         brush = Brush.horizontalGradient(
                             listOf(Color(0x22FFFFFF), Color(0x00FFFFFF))
                         )
                     )
+                }
+                .drawWithContent {
+                    // foreground=?attr/selectableItemBackground: el flash de presión
+                    // (colorControlHighlight OPACO = textColor) se pintaba ENCIMA del contenido
+                    drawContent()
+                    if (pressed) drawRect(colors.textColor)
                 }
                 .padding(start = 8.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -424,6 +477,8 @@ private fun MiniPlayerIconButton(
     circle: Boolean = false
 ) {
     val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val colors = QNTheme.colors
     Box(
         modifier = modifier
             .size(size)
@@ -431,13 +486,23 @@ private fun MiniPlayerIconButton(
                 if (circle) {
                     Modifier
                         .clip(CircleShape)
-                        .background(QNTheme.colors.colorPrimary)
+                        .background(colors.colorPrimary)
                 } else Modifier
             )
             .clickable(
                 interactionSource = interaction,
-                indication = ripple(bounded = false),
+                // tts_mini_player_play_bg: ripple #40FFFFFF (el círculo de colorPrimary) y
+                // selectableItemBackgroundBorderless -> colorControlHighlight OPACO (textColor).
+                // Se dibujan a mano: el ripple global opaco sustituiría sus alphas.
+                indication = null,
                 onClick = onClick
+            )
+            .then(
+                if (circle && pressed) {
+                    Modifier.drawBehind { drawCircle(Color(0x40FFFFFF)) }
+                } else if (!circle && pressed) {
+                    Modifier.drawBehind { drawCircle(colors.textColor) }
+                } else Modifier
             )
             .padding(iconPadding),
         contentAlignment = Alignment.Center

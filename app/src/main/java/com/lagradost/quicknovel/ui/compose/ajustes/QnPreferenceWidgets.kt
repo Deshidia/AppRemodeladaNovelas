@@ -1,6 +1,12 @@
 package com.lagradost.quicknovel.ui.compose.ajustes
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -21,12 +28,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.edit
 import androidx.preference.PreferenceManager
 import com.lagradost.quicknovel.mvvm.safe
+import com.lagradost.quicknovel.ui.compose.AppFontFamily
 import com.lagradost.quicknovel.ui.compose.QNTheme
 import com.lagradost.quicknovel.util.SingleSelectionHelper.showBottomDialog
 import com.lagradost.quicknovel.util.SingleSelectionHelper.showDialog
@@ -70,14 +80,18 @@ private val PreferenceCategoryTitleColor = Color(0xFF008577)
 fun QnSettingsSection(title: String) {
     Text(
         text = title,
+        // preferenceCategoryTitleTextAppearance -> Body2 14sp REGULAR; el
+        // android:textViewStyle (AppTextViewStyle) le pone google_sans por encima
         color = PreferenceCategoryTitleColor,
-        fontSize = 14.sp, // TextAppearance.AppCompat.Body2 (peso normal, sin mayúsculas)
+        fontSize = 14.sp,
+        fontWeight = FontWeight.Normal,
+        fontFamily = AppFontFamily,
         maxLines = 3,
         overflow = TextOverflow.Ellipsis,
         modifier = Modifier
             .fillMaxWidth()
-            // marginTop 16dp + paddingTop 8dp antes del texto y paddingBottom 8dp
-            // después (preference_category_material.xml); 16dp laterales.
+            // preference_category_material.xml: marginTop 16dp del contenedor +
+            // paddingTop/Bottom 8dp del bloque de texto
             .padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 8.dp)
     )
 }
@@ -88,36 +102,38 @@ fun QnPreference(
     iconRes: Int,
     title: String,
     summary: String? = null,
+    // Tinte explícito del icono: null = attr "white" del tema. Los drawables con
+    // fillColor blanco literal (p. ej. ic_baseline_lock_24) van SIEMPRE blancos.
+    iconTint: Color? = null,
     onClick: () -> Unit,
 ) {
     val colors = QNTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            // minHeight 48dp (listPreferredItemHeightSmall) + ripple ?selectableItemBackground
+            // minHeight = listPreferredItemHeightSmall (48dp) de preference_material.xml
             .heightIn(min = 48.dp)
             .clickable(onClick = onClick)
             // 16dp laterales (listPreferredItemPaddingStart/End)
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // image_frame del layout original: minWidth 56dp con 8dp de padding final,
-        // icono en su tamaño natural (los drawables son vectores de 24dp; Discord es
-        // 24x27.5dp) pegado al inicio y centrado verticalmente.
+        // image_frame del layout original: minWidth 56dp, gravity start|center_vertical:
+        // el icono pega al inicio de la fila (los drawables son vectores de 24dp)
         Box(
-            modifier = Modifier
-                .width(56.dp)
-                .padding(end = 8.dp),
+            modifier = Modifier.width(56.dp),
             contentAlignment = Alignment.CenterStart
         ) {
             Icon(
                 painter = painterResource(iconRes),
                 contentDescription = null,
-                // Los drawables originales ya son blancos (android:tint="?attr/white" o
+                // Los drawables originales son blancos (android:tint="?attr/white" o
                 // fillColor blanco); el ImageView de androidx.preference no aplica ningún
                 // tinte adicional, así que se respeta el attr "white" del tema (negro en
-                // LightMode, blanco en el resto) en vez de iconColor.
-                tint = colors.white
+                // LightMode, blanco en el resto) en vez de iconColor. EXCEPCIÓN: iconos
+                // como ic_baseline_lock_24 llevan fillColor blanco LITERAL (sin tint) y
+                // siguen blancos incluso en LightMode -> override con [iconTint].
+                tint = iconTint ?: colors.white
             )
         }
         Column(
@@ -128,14 +144,21 @@ fun QnPreference(
         ) {
             Text(
                 text = title,
-                color = colors.textColor, // textColorPrimary del tema
-                fontSize = 16.sp          // textAppearanceListItem
+                // textAppearanceListItem = TitleMedium (16sp, peso 500, letterSpacing
+                // 0.15sp) y por encima el android:textViewStyle = AppTextViewStyle
+                // (google_sans): Product Sans Medium
+                color = colors.textColor,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.15.sp,
+                fontFamily = AppFontFamily
             )
             if (!summary.isNullOrEmpty()) {
                 Text(
                     text = summary,
                     color = colors.grayTextColor, // textColorSecondary -> grayTextColor
-                    fontSize = 14.sp,             // textAppearanceSmall
+                    fontSize = 14.sp,
+                    fontFamily = AppFontFamily,
                     maxLines = 10,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -182,9 +205,7 @@ fun QnSwitchPreference(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
-            modifier = Modifier
-                .width(56.dp)
-                .padding(end = 8.dp),
+            modifier = Modifier.width(56.dp),
             contentAlignment = Alignment.CenterStart
         ) {
             Icon(
@@ -202,22 +223,74 @@ fun QnSwitchPreference(
         ) {
             Text(
                 text = title,
+                // TitleMedium (16sp, peso 500, letterSpacing 0.15sp) + AppTextViewStyle
                 color = colors.textColor,
-                fontSize = 16.sp
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.15.sp,
+                fontFamily = AppFontFamily
             )
             if (!summary.isNullOrEmpty()) {
                 Text(
                     text = summary,
                     color = colors.grayTextColor,
                     fontSize = 14.sp,
+                    fontFamily = AppFontFamily,
                     maxLines = 10,
                     overflow = TextOverflow.Ellipsis
                 )
             }
         }
-        Switch(
-            checked = checked,
-            onCheckedChange = toggle
+        // Switch del framework (preference_widget_switch.xml): track fino de 14dp y
+        // thumb de ~28dp, SIN icono interior ni borde M3.
+        FrameworkSwitch(checked = checked, onCheckedChange = toggle)
+    }
+}
+
+/**
+ * Réplica del android.widget.Switch del framework que usaba preference_widget_switch.xml:
+ *  - track de 14dp de alto con inset de 4dp (switch_track_material):
+ *      marcado = colorControlActivated (#3b65f5) al ~50% sobre base blanca;
+ *      sin marcar = ~50% de android:colorForeground (textColor del tema).
+ *  - thumb circular de ~28dp (switch_thumb_material):
+ *      marcado = colorControlActivated; sin marcar = gris #BDBDBD (dark theme).
+ *  Sin icono en el thumb y sin borde (el Switch M3 se veía totalmente distinto).
+ */
+@Composable
+private fun FrameworkSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val colors = QNTheme.colors
+    val activated = colors.colorAccent // colorControlActivated = colorAccent del tema
+    val trackColor =
+        if (checked) activated.copy(alpha = 0.5f)
+        else colors.textColor.copy(alpha = 0.5f)
+    val thumbColor = if (checked) activated else Color(0xFFBDBDBD)
+
+    Box(
+        modifier = Modifier
+            .size(width = 48.dp, height = 28.dp)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { onCheckedChange(!checked) },
+        contentAlignment = Alignment.Center
+    ) {
+        // track de 14dp centrado verticalmente (48 - 2*4dp de inset = 40dp de ancho)
+        Box(
+            Modifier
+                .size(width = 40.dp, height = 14.dp)
+                .clip(RoundedCornerShape(7.dp))
+                .background(trackColor)
+        )
+        // thumb de 28dp que viaja entre los extremos (x=0 y x=20)
+        Box(
+            Modifier
+                .align(if (checked) Alignment.CenterEnd else Alignment.CenterStart)
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(thumbColor)
         )
     }
 }

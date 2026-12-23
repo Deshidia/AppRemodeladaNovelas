@@ -27,6 +27,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -168,32 +169,18 @@ fun AjustesScreen() {
             .fillMaxSize()
             .background(colors.primaryBlackBackground)
     ) {
-        // Barra de título estilo toolbar de las demás pantallas migradas
-        // (56dp + primaryGrayBackground, igual que HistoryToolbar en historial/).
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.primaryGrayBackground)
-                .statusBarsPadding()
-                .height(56.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = stringResource(R.string.title_settings),
-                color = colors.textColor,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(horizontal = 16.dp)
-            )
-        }
-
+        // El original (PreferenceFragmentCompat dentro del NavHost) NO tenía barra de
+        // título: la lista empezaba arriba del todo, solo con el padding de la status
+        // bar translúcida.
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
+            // windowTranslucentStatus=true: el contenido empezaba DEBAJO de la barra de
+            // estado translúcida, sin insets (PreferenceFragmentCompat no los aplicaba)
         ) {
-            // La primera <PreferenceCategory /> de settings.xml (vacía, sin título) ocupa
-            // 16dp de marginTop + 8dp + 8dp de padding interno = 32dp de espacio superior.
+            // La primera <PreferenceCategory /> de settings.xml (vacía, sin título) mide
+            // 32dp: marginTop 16dp + paddingTop 8dp + paddingBottom 8dp.
             item { Spacer(modifier = Modifier.height(32.dp)) }
 
             // ============================ Búsqueda ============================
@@ -299,6 +286,9 @@ fun AjustesScreen() {
             item {
                 QnPreference(
                     iconRes = R.drawable.ic_baseline_lock_24,
+                    // fillColor blanco LITERAL en el drawable (sin android:tint): se ve
+                    // blanco también en LightMode
+                    iconTint = Color.White,
                     title = stringResource(R.string.library_lock_timeout_title),
                     summary = lockTimeoutNames[lockTimeoutIndex],
                 ) {

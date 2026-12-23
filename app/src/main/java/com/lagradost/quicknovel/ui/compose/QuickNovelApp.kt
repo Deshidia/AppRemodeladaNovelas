@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.material3.ripple
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -141,6 +142,10 @@ fun QuickNovelApp(
 
     // Estado global del TTS; en biblioteca esta tarjeta se oculta (la muestra la pantalla).
     val ttsInfo by TTSGlobalState.info.observeAsState()
+    // ¿El mini reproductor del SHELL está visible? (en biblioteca lo pinta la propia
+    // pantalla). En la ficha/resultado la barra inferior desaparece pero el mini
+    // player del shell seguía viéndose anclado al fondo, igual que el original.
+    val miniPlayerVisible = ttsInfo != null && !onLibraryScreen
 
     Scaffold(
         containerColor = colors.primaryBlackBackground,
@@ -166,10 +171,23 @@ fun QuickNovelApp(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                // nav_host_fragment tenía un margen inferior de 4dp sobre la barra
-                .padding(bottom = if (showBottomBar) 4.dp else 0.dp)
+                // nav_host_fragment: margen inferior de 4dp sobre el mini reproductor
+                // cuando está VISIBLE (layout_goneMarginBottom=0dp: sin TTS, sin margen)
+                .padding(bottom = if (showBottomBar && miniPlayerVisible) 4.dp else 0.dp)
         ) {
             AppNavHost(navController)
+            // En la ficha (resultado) la barra inferior desaparecía pero el mini
+            // player del shell seguía anclado al fondo (marginBottom 4dp, original).
+            if (!showBottomBar && !onLibraryScreen) {
+                TtsMiniPlayer(
+                    info = ttsInfo,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp)
+                        .padding(bottom = 4.dp)
+                )
+            }
         }
     }
 
@@ -178,10 +196,11 @@ fun QuickNovelApp(
 }
 
 /**
- * Barra inferior: réplica del BottomNavigationView original (M2): 70dp de alto,
+ * Barra inferior: réplica del BottomNavigationView original (M2/M3): 70dp de alto,
  * fondo primaryGrayBackground, solo iconos (labelVisibilityMode unlabeled),
- * item marcado teñido de colorPrimary y el resto de grayTextColor (item_select_color).
- * Sin indicador M3 y con ripple circular sin bordes al pulsar.
+ * item marcado teñido de colorPrimary y el resto de grayTextColor (item_select_color),
+ * píldora indicadora activa de colorPrimary al 10% detrás del icono marcado
+ * (itemActiveIndicatorColor del MainActivity original) y ripple colorPrimary 10%.
  */
 @Composable
 private fun MainBottomBar(currentTab: String?) {
@@ -200,14 +219,15 @@ private fun MainBottomBar(currentTab: String?) {
             iconSize = 24.dp,
             modifier = Modifier.weight(1f)
         )
-        // La lupa del menú original (search_icon) es un vector de 850dp y se ve
-        // mucho más grande que el resto de iconos en la barra.
+        // El BottomNavigationView original dibuja TODOS los iconos a 24dp (sin
+        // app:itemIconSize). El vector search_icon de 850dp se ve algo más pequeño
+        // porque su contenido ocupa ~68% del viewport, exactamente como el original.
         BottomTabItem(
             selected = currentTab == AppNav.ROUTE_BUSQUEDA,
             onClick = { AppNav.navigateTab(AppNav.ROUTE_BUSQUEDA) },
             iconRes = R.drawable.search_icon,
             contentDescription = stringResource(R.string.title_search),
-            iconSize = 64.dp,
+            iconSize = 24.dp,
             modifier = Modifier.weight(1f)
         )
         BottomTabItem(
@@ -229,8 +249,9 @@ private fun MainBottomBar(currentTab: String?) {
     }
 }
 
-/** Item de la barra inferior: icono centrado con ripple circular (selectableItemBackgroundBorderless). */
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+/** Item de la barra inferior: píldora activa colorPrimary@10% detrás del icono
+ *  marcado + flash de presión colorPrimary@10% limitado a la celda (itemRippleColor:
+ *  un ripple BOUNDED de colorPrimary al 10%; el ripple global opaco no aplica aquí). */
 @Composable
 private fun BottomTabItem(
     selected: Boolean,
@@ -241,16 +262,36 @@ private fun BottomTabItem(
     modifier: Modifier = Modifier
 ) {
     val colors = QNTheme.colors
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
     Box(
         modifier = modifier
             .fillMaxHeight()
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = ripple(bounded = false),
+                interactionSource = interaction,
+                indication = null, // el flash de presión se dibuja a mano (10% fijo)
                 onClick = onClick
             ),
         contentAlignment = Alignment.Center
     ) {
+        // itemActiveIndicatorColor = colorPrimary@10%: píldora 64x32dp detrás del icono activo
+        if (selected) {
+            Box(
+                modifier = Modifier
+                    .size(width = 64.dp, height = 32.dp)
+                    .clip(RoundedCornerShape(percent = 50))
+                    .background(colors.colorPrimary.copy(alpha = 0.10f))
+            )
+        }
+        // itemRippleColor = colorPrimary@10% limitado a la celda: flash de presión
+        if (pressed) {
+            Box(
+                modifier = Modifier
+                    .size(width = 64.dp, height = 32.dp)
+                    .clip(RoundedCornerShape(percent = 50))
+                    .background(colors.colorPrimary.copy(alpha = 0.10f))
+            )
+        }
         Icon(
             painter = painterResource(iconRes),
             contentDescription = contentDescription,
@@ -373,6 +414,10 @@ private fun PreviewPopup(viewModel: ResultViewModel) {
         is Resource.Loading -> {
             ModalBottomSheet(
                 onDismissRequest = { viewModel.clear() },
+                // BottomSheetDialog de la app: sin tirador (dragHandle) y con el dim
+                // ~60% de los diálogos clásicos, no el 32% de M3
+                dragHandle = null,
+                scrimColor = Color.Black.copy(alpha = 0.6f),
                 // BottomSheetDialog de la app: rounded_dialog (primaryBlack, 16dp arriba)
                 containerColor = colors.primaryBlackBackground,
                 shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
@@ -381,14 +426,17 @@ private fun PreviewPopup(viewModel: ResultViewModel) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(16.dp)
+                        // bottom_preview.xml: la fila del esqueleto lleva márgenes 16/16/16
+                        // y SIN margen inferior (el margen va en el pulso de abajo)
+                        .padding(top = 16.dp, start = 16.dp, end = 16.dp)
                 ) {
                     LoadingPoster()
                     Column(
                         modifier = Modifier
                             .weight(1f)
                             .padding(horizontal = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        // loading_line.xml: marginBottom 15dp entre líneas
+                        verticalArrangement = Arrangement.spacedBy(15.dp)
                     ) {
                         LoadingLine()
                         LoadingLine(short = true)
@@ -400,9 +448,10 @@ private fun PreviewPopup(viewModel: ResultViewModel) {
                 LoadingPulse(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(16.dp)
+                        .padding(top = 16.dp, start = 16.dp, end = 16.dp, bottom = 15.dp)
                         .height(26.dp),
-                    radius = 8.dp
+                    // loading_bottom.xml del popup: radio loading_radius (3dp)
+                    radius = 3.dp
                 )
             }
         }
@@ -416,6 +465,8 @@ private fun PreviewPopup(viewModel: ResultViewModel) {
 
             ModalBottomSheet(
                 onDismissRequest = { viewModel.clear() },
+                dragHandle = null,
+                scrimColor = Color.Black.copy(alpha = 0.6f),
                 containerColor = colors.primaryBlackBackground,
                 shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
             ) {
@@ -443,7 +494,9 @@ private fun PreviewPopup(viewModel: ResultViewModel) {
                                 .padding(start = 10.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                // Título: pulsación larga busca la novela en otros proveedores
+                                // Título: el TextView original SIEMPRE reserva marginEnd 25dp
+                                // (el hueco del icono de borrado), incluso cuando el icono no
+                                // se muestra.
                                 Text(
                                     text = d.name,
                                     color = colors.textColor,
@@ -478,6 +531,7 @@ private fun PreviewPopup(viewModel: ResultViewModel) {
                                         contentDescription = stringResource(R.string.delete),
                                         tint = colors.textColor,
                                         modifier = Modifier
+                                            .padding(end = 5.dp)
                                             .size(25.dp)
                                             .clickable { viewModel.deleteAlert() }
                                     )
@@ -486,6 +540,8 @@ private fun PreviewPopup(viewModel: ResultViewModel) {
 
                             FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
+                                // FlowLayout del fork: itemSpacing SOLO separa columnas; entre
+                                // filas no añade nada (currentChildHookPointy = currentHeight)
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 d.rating?.let { rating ->
@@ -498,8 +554,9 @@ private fun PreviewPopup(viewModel: ResultViewModel) {
                                     MetaText(text = statusTxt)
                                 }
                                 if (d is StreamResponse) {
-                                    // Igual que el original: el total guardado manda si la
-                                    // vista previa viene de una tarjeta sin capítulos.
+                                    // Igual que el observer original: maxOf(respuesta, total
+                                    // cacheado del elemento guardado) para que el popup abierto
+                                    // desde historial/descargas muestre el número de capítulos.
                                     val shownTotal = maxOf(
                                         d.data.size,
                                         viewModel.storedTotalChapterCount() ?: 0
@@ -598,11 +655,12 @@ private fun PreviewPoster(image: UiImage?, modifier: Modifier = Modifier) {
         is UiImage.Image -> AsyncImage(
             model = ImageRequest.Builder(LocalContext.current)
                 .data(image.url)
-                .crossfade(true)
+                .crossfade(200) // crossfade(200) del ImageLoader original
                 .build(),
             contentDescription = stringResource(R.string.poster_descript),
             contentScale = ContentScale.Crop,
-            modifier = modifier.background(colors.boxItemBackground)
+            // CardView sin cardBackgroundColor: el fondo por defecto era #424242
+            modifier = modifier.background(Color(0xFF424242))
         )
         is UiImage.Drawable -> Icon(
             painter = painterResource(image.resId),
@@ -619,16 +677,21 @@ private fun PreviewPoster(image: UiImage?, modifier: Modifier = Modifier) {
     }
 }
 
-/** Texto pequeño de metadatos (estilo ResultInfoText: blanco, 14sp, minHeight 24dp). */
+/** Texto pequeño de metadatos (estilo ResultInfoText: blanco, 14sp, minHeight 24dp,
+ *  centrado verticalmente dentro del bloque de 24dp como gravity=center). */
 @Composable
 private fun MetaText(text: String) {
     val colors = QNTheme.colors
-    Text(
-        text = text,
-        color = colors.white, // textColor ?attr/white del estilo
-        fontSize = 14.sp,     // TextView sin textSize = 14sp
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.defaultMinSize(minHeight = 24.dp)
-    )
+    Box(
+        modifier = Modifier.defaultMinSize(minHeight = 24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            color = colors.white, // textColor ?attr/white del estilo
+            fontSize = 14.sp,     // TextView sin textSize = 14sp
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
 }

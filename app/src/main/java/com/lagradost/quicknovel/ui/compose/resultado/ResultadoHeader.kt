@@ -4,6 +4,8 @@ import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.material3.ripple
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
@@ -30,9 +32,11 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -59,13 +63,17 @@ import com.lagradost.quicknovel.ui.compose.common.PosterImage
  */
 @Composable
 fun ResultadoBanner(image: UiImage?, modifier: Modifier = Modifier) {
+    // setImage(radius = 11, sample = 3) del fragment: el blur se aplicaba sobre un bitmap
+    // a 1/3 y se reescalaba ×3 → 33px a resolución completa (≈11dp en xxhdpi). El radio
+    // en px era fijo, así que en dp depende de la densidad del dispositivo.
+    val bannerBlur = with(LocalDensity.current) { (33f / this.density).dp }
     Box(modifier = modifier.fillMaxWidth().height(250.dp)) {
         when (image) {
             is UiImage.Image -> PosterImage(
                 url = image.url,
                 modifier = Modifier
                     .fillMaxSize()
-                    .blur(11.dp)
+                    .blur(bannerBlur)
                     .alpha(0.3f),
                 radius = 0.dp
             )
@@ -76,7 +84,7 @@ fun ResultadoBanner(image: UiImage?, modifier: Modifier = Modifier) {
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
-                    .blur(11.dp)
+                    .blur(bannerBlur)
                     .alpha(0.3f)
             )
 
@@ -133,8 +141,15 @@ fun ResultadoInfoHeader(
                 .height(150.dp)
                 .shadow(10.dp, RoundedCornerShape(7.dp))
                 .clip(RoundedCornerShape(7.dp))
-                .background(colors.primaryGrayBackground)
-                .combinedClickable(onClick = onPosterClick)
+                // CardView del fragment_result sin cardBackgroundColor: superficie oscura
+                // por defecto del tema M3 (surfaceContainerHighest ≈ #36343B), NO boxItemBackground
+                .background(Color(0xFF36343B))
+                // foreground=selectableItemBackgroundBorderless: ripple circular sin recorte
+                .combinedClickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = ripple(color = colors.textColor, bounded = false),
+                    onClick = onPosterClick
+                )
         ) {
             when (poster) {
                 is UiImage.Image -> PosterImage(
@@ -157,9 +172,10 @@ fun ResultadoInfoHeader(
         Column(
             modifier = Modifier
                 .weight(1f)
-                .padding(start = 10.dp, end = 40.dp)
+                .padding(start = 10.dp)
         ) {
-            // título: toque corto despliega, pulsación larga busca por título original
+            // título: toque corto despliega, pulsación larga busca por título original.
+            // El marginEnd de 40dp del XML es SOLO del título (para no chocar con la cruz).
             Text(
                 text = title,
                 color = colors.textColor,
@@ -168,6 +184,7 @@ fun ResultadoInfoHeader(
                 overflow = if (titleExpanded) TextOverflow.Clip else TextOverflow.Ellipsis,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(end = 40.dp)
                     .combinedClickable(
                         onClick = { titleExpanded = !titleExpanded },
                         onLongClick = {
@@ -236,7 +253,12 @@ fun ResultadoBackButton(fade: Float, modifier: Modifier = Modifier) {
             .size(30.dp)
             .alpha(fade)
             .then(
-                if (fade > 0f) Modifier.clickable { AppNav.goBack() } else Modifier
+                if (fade > 0f) Modifier.clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    // la X del fragment_result no tiene background: sin ripple al tocar
+                    indication = null,
+                    onClick = { AppNav.goBack() }
+                ) else Modifier
             ),
         contentAlignment = Alignment.Center
     ) {

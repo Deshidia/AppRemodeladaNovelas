@@ -1,7 +1,12 @@
 package com.lagradost.quicknovel.ui.compose.resultado
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.material3.ripple
 import androidx.compose.foundation.clickable
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,12 +25,19 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.fromHtml
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -62,13 +74,20 @@ fun ResultadoNovelTab(
     searchViewModel: SearchViewModel,
     res: LoadResponse,
     downloadState: DownloadProgressState?,
+    onContentMeasured: (Int) -> Unit = {},
 ) {
     val colors = QNTheme.colors
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
     val repo = viewModel.repo
 
-    Column(modifier = Modifier.fillMaxWidth()) {
+    // Alto medido del contenido de la pestaña: ResultFragment.updateScrollHeight lo usaba
+    // para el paddingBottom del holder (pantalla - tarjeta)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onSizeChanged { onContentMeasured(it.height) }
+    ) {
 
         // ==== Estadísticas: Views / Rating / Chapters (views_and_rating) ====
         // 10dp de result_scroll_padding + 10dp de layout_margin del LinearLayout (todos lados)
@@ -98,8 +117,8 @@ fun ResultadoNovelTab(
                         text = res.peopleVoted?.let { stringResource(R.string.votes_format, it) }
                             ?: stringResource(R.string.no_data),
                         color = colors.grayTextColor,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(top = 2.dp)
+                        fontSize = 12.sp
+                        // sin padding extra: el XML apila rating y votos sin separación
                     )
                 }
             }
@@ -139,16 +158,22 @@ fun ResultadoNovelTab(
             } else {
                 synopsis
             }
-            // html() des-escapa entidades y convierte <br> en saltos; se pinta como texto
-            // plano porque el estilo de la ficha no llevaba spans destacables
+            // html() des-escapa entidades y convierte <b>/<i>/<br> en spans, como
+            // TextView.setText(x.html()) del fragment: se pinta el Spanned entero
             Text(
-                text = (if (synopsisExpanded) synopsis else truncated).html().toString(),
+                text = AnnotatedString.fromHtml(
+                    if (synopsisExpanded) synopsis else truncated
+                ),
                 color = colors.textColor,
                 fontSize = 14.sp,
                 modifier = Modifier
                     .padding(horizontal = 10.dp)
                     .fillMaxWidth()
-                    .clickable { synopsisExpanded = !synopsisExpanded }
+                    // el TextView de la sinopsis no tiene background: sin ripple al tocar
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { synopsisExpanded = !synopsisExpanded }
             )
         } else {
             Text(
@@ -174,7 +199,12 @@ fun ResultadoNovelTab(
                     text = stringResource(R.string.author_prefix),
                     color = colors.textColor,
                     fontSize = 14.sp,
-                    modifier = Modifier.clickable(enabled = altNames.isNotEmpty()) {
+                    // ClickableSpan con highlightColor TRANSPARENT: sin feedback visual
+                    modifier = Modifier.clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        enabled = altNames.isNotEmpty()
+                    ) {
                         // "Autor:" enseña/vuelve a ocultar los nombres alternativos
                         altNamesVisible = !altNamesVisible
                     }
@@ -184,7 +214,11 @@ fun ResultadoNovelTab(
                     // el span del fragment usaba colorFromAttribute(colorAccent), sin negrita
                     color = if (authorUrl != null) colors.colorAccent else colors.textColor,
                     fontSize = 14.sp,
-                    modifier = Modifier.clickable(enabled = authorUrl != null) {
+                    modifier = Modifier.clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        enabled = authorUrl != null
+                    ) {
                         // el nombre abre las obras del autor en el propio proveedor
                         resultadoOpenAuthorWorks(activity, viewModel, searchViewModel, res)
                     }
@@ -203,7 +237,11 @@ fun ResultadoNovelTab(
                             text = name,
                             color = colors.textColor,
                             fontSize = 13.sp,
-                            modifier = Modifier.clickable {
+                            // ClickableSpan sin highlightColor: sin feedback visual
+                            modifier = Modifier.clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {
                                 // copia el nombre al portapapeles (el toast lo pone el helper)
                                 UIHelper.clipboardHelper(txt(name), name)
                             }
@@ -224,10 +262,12 @@ fun ResultadoNovelTab(
         if (tags.isNotEmpty() || res.status != null) {
             FlowRow(
                 modifier = Modifier
-                    .padding(horizontal = 12.dp)
+                    .padding(horizontal = 10.dp)
                     .fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                // ChipGroup chipSpacingHorizontal 5dp (ChipParent) y chipSpacingVertical
+                // -7dp del XML (compensaba el inset vertical del chip M3): filas casi pegadas
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(1.dp)
             ) {
                 tags.forEach { tag ->
                     val index = tagMap[tag]
@@ -273,34 +313,37 @@ fun ResultadoNovelTab(
                 .padding(horizontal = 10.dp)
         )
 
+        // Barras de descarga del original: dos ContentLoadingProgressBar horizontales
+        // superpuestas de 16dp de alto (Widget.Material.ProgressBar.Horizontal):
+        //  - base: pista y progreso SÓLIDOS en ?attr/textColor (total descargado)
+        //  - encima: parte SIN descargar en colorPrimary
+        // El fragment animaba el progreso con ObjectAnimator 500ms DecelerateInterpolator.
+        val overlayFraction by animateFloatAsState(
+            targetValue = if (downloadState == null || downloadState.total <= 0) 0f
+            else ((downloadState.progress - downloadState.downloaded).toFloat() /
+                    downloadState.total).coerceIn(0f, 1f),
+            animationSpec = tween(500, easing = LinearOutSlowInEasing),
+            label = "downloadOverlay"
+        )
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(vertical = 10.dp)
-        ) {
-            // barra base: progreso total en textColor
-            LinearProgressIndicator(
-                progress = {
-                    if (downloadState == null || downloadState.total <= 0) 0f
-                    else (downloadState.progress.toFloat() / downloadState.total)
-                        .coerceIn(0f, 1f)
-                },
-                modifier = Modifier.fillMaxWidth(),
-                color = colors.textColor,
-                trackColor = colors.textColor.copy(alpha = 0.2f)
-            )
-            // barra superpuesta: la parte sin descargar en colorPrimary (track transparente)
-            LinearProgressIndicator(
-                progress = {
-                    if (downloadState == null || downloadState.total <= 0) 0f
-                    else ((downloadState.progress - downloadState.downloaded).toFloat() / downloadState.total)
-                        .coerceIn(0f, 1f)
-                },
-                modifier = Modifier.fillMaxWidth(),
-                color = colors.colorPrimary,
-                trackColor = Color.Transparent
-            )
-        }
+                // Widget.Material.ProgressBar.Horizontal: la vista admite 16dp pero el
+                // drawable progress_horizontal_material mide 4dp (progress_bar_height_material)
+                // y se centra: se ve una línea fina de 4dp, sin esquinas redondeadas.
+                .height(4.dp)
+                .drawBehind {
+                    // barra base: track sólido textColor (progressBackgroundTint + progressTint)
+                    drawRect(colors.textColor)
+                    // barra superior: fracción sin descargar en colorPrimary
+                    drawRect(
+                        colors.colorPrimary,
+                        topLeft = Offset.Zero,
+                        size = Size(size.width * overlayFraction, size.height)
+                    )
+                }
+        )
 
         Row(
             modifier = Modifier
@@ -342,7 +385,11 @@ fun ResultadoNovelTab(
                     DownloadState.IsDone -> R.drawable.ic_outline_settings_24
                     DownloadState.Nothing ->
                         if (canDownload) R.drawable.netflix_download else R.drawable.ic_outline_settings_24
-                    else -> R.drawable.netflix_download
+                    DownloadState.IsStopped -> R.drawable.netflix_download
+                    DownloadState.IsPending -> R.drawable.netflix_download
+                    // downloadState == null (sin datos de descarga): result_download_btt
+                    // se queda sin icono (ResultFragment salta el bind con return temprano)
+                    null -> null
                 }
 
                 val onDownloadClick: () -> Unit = {
@@ -374,7 +421,9 @@ fun ResultadoNovelTab(
                     iconRes = iconRes,
                     // result_download_btt: app:iconSize="30dp"
                     iconSize = 30.dp,
-                    enabled = progressState != null && progressState.total > 0,
+                    // null = aún sin datos de descarga: el original queda clicable y sin
+                    // atenuar (solo se deshabilita con un total conocido e igual a 0)
+                    enabled = progressState?.total?.let { it > 0 } ?: true,
                     onClick = onDownloadClick,
                     onLongClick = {
                         // pulsación larga abre el menú completo si hay opciones
