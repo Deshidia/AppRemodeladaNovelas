@@ -7,6 +7,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.appcompat.app.AlertDialog
 import com.lagradost.quicknovel.CommonActivity
+import com.lagradost.quicknovel.Foreground
 import com.lagradost.quicknovel.R
 import com.lagradost.quicknovel.util.Coroutines.main
 import com.lagradost.quicknovel.util.Coroutines.runOnMainThread
@@ -38,7 +39,9 @@ object LoginWebView {
             var webView: WebView? = null
 
             main {
-                val activity = CommonActivity.activity
+                // La actividad que se ve ahora (principal o lector): la principal queda detenida
+                // mientras se lee y un diálogo enseñado en ella no aparece
+                val activity = Foreground.resumedActivity() ?: CommonActivity.activity
                 if (activity == null || activity.isFinishing) {
                     cancelled.complete(Unit)
                     return@main

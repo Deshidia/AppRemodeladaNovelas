@@ -307,6 +307,10 @@
     <string name="less_spacing">Меньше отступов</string>
     <string name="unable_to_inflate">Не удаётся создать интерфейс корректно — КРИТИЧЕСКАЯ ОШИБКА, срочно сообщите %s</string>
 
+    <string name="site_verification_title">Пройдите проверку сайта</string>
+    <string name="site_verification_title_format">Пройдите проверку для %1$s</string>
+    <string name="download_needs_verification">%1$s требует проверку Cloudflare. Откройте сайт в приложении, пройдите проверку в открывшемся окне и возобновите загрузку</string>
+
     <string name="crash_report_title">Отчёт об ошибке</string>
     <string name="crash_report_message">В прошлый раз приложение аварийно остановилось. Скопируйте этот отчёт и вставьте его в чат, чтобы можно было найти точную причину.</string>
     <string name="crash_report_copy">Копировать</string>

@@ -66,6 +66,8 @@ import com.lagradost.quicknovel.ImageDownloader.getImageBitmapFromUrl
 import com.lagradost.quicknovel.NotificationHelper.etaToString
 import com.lagradost.quicknovel.extractors.ExtractorApi
 import com.lagradost.quicknovel.mvvm.logError
+import com.lagradost.quicknovel.network.CloudflareBrowser
+import com.lagradost.quicknovel.network.CloudflareKiller
 import com.lagradost.quicknovel.ui.download.DownloadFragment
 import com.lagradost.quicknovel.ui.settings.SettingsFragment.Companion.getBasePath
 import com.lagradost.quicknovel.ui.settings.SettingsFragment.Companion.getDefaultDir
@@ -671,6 +673,25 @@ object BookDownloader2Helper {
         return null
     }
 
+    /** Último aviso de "Cloudflare pide verificación" (una descarga entera avisa una vez). */
+    @Volatile
+    private var verificationToastAt = 0L
+
+    /**
+     * Cloudflare espera a una persona para este sitio y una descarga nunca interrumpe con una
+     * ventana: se cierra el capítulo ya (reintentar cada 5 s solo alarga el fallo) y se avisa.
+     */
+    private fun verificationNeeded(url: String): Boolean {
+        if (CloudflareBrowser.lastFailure(url) != CloudflareBrowser.NEEDS_PERSON) return false
+        val now = System.currentTimeMillis()
+        if (now - verificationToastAt > 30_000L) {
+            verificationToastAt = now
+            context?.getString(R.string.download_needs_verification, Uri.parse(url).host ?: url)
+                ?.let { showToast(it, Toast.LENGTH_LONG) }
+        }
+        return true
+    }
+
     suspend fun downloadIndividualChapter(
         filepath: String,
         api: APIRepository,
@@ -690,7 +711,9 @@ object BookDownloader2Helper {
                 api.api.rateLimitMutex.lock()
             }
             try {
-                val page = api.loadHtml(data.url, forceReload)
+                // Descarga: si Cloudflare pide una persona, el navegador no abre ventana; la
+                // verificación se hace desde la interfaz ([CloudflareKiller.background])
+                val page = CloudflareKiller.background { api.loadHtml(data.url, forceReload) }
 
                 if (!page.isNullOrBlank()) {
                     rFile.createNewFile() // only create the file when actually needed
@@ -700,6 +723,7 @@ object BookDownloader2Helper {
                     }
                     return@withContext true
                 } else {
+                    if (verificationNeeded(data.url)) return@withContext false
                     delay(5000) // ERROR
                     if (api.rateLimitTime > 0) {
                         delay(api.rateLimitTime)
@@ -1156,7 +1180,8 @@ object BookDownloader2 {
         if (streamResultMutex.isLocked) return@ioSafe
         streamResultMutex.withLock {
             val api = getApiFromName(card.apiName)
-            val data = api.load(card.source)
+            // Trabajo de fondo: si Cloudflare pide una persona, no se le enseña una ventana
+            val data = CloudflareKiller.background { api.load(card.source) }
 
             if (data is com.lagradost.quicknovel.mvvm.Resource.Success) {
                 stream(data.value, card.apiName)
@@ -1321,7 +1346,7 @@ object BookDownloader2 {
         return getNewTotalChaptersSemaphore.withPermit {
             try {
                 val api = getApiFromNameOrNull(cached.apiName) ?: return@withPermit false
-                val response = api.load(cached.source, true)
+                val response = CloudflareKiller.background { api.load(cached.source, true) }
 
                 if (response !is com.lagradost.quicknovel.mvvm.Resource.Success) return@withPermit false
                 val loaded = response.value as? StreamResponse ?: return@withPermit false
@@ -1669,7 +1694,7 @@ object BookDownloader2 {
 
         try {
             val api = getApiFromName(card.apiName)
-            val data = api.load(card.source, allowCache = false)
+            val data = CloudflareKiller.background { api.load(card.source, allowCache = false) }
 
             if (data is com.lagradost.quicknovel.mvvm.Resource.Success) {
                 val res = data.value

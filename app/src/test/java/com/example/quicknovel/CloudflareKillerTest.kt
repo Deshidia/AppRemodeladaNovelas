@@ -149,6 +149,65 @@ class CloudflareKillerTest {
     }
 
     @Test
+    fun siteRejectionNeverOpensTheBrowser() {
+        val browser = FakeBrowser()
+        // La página con la que FuckNovelpia bloquea una IP: va detrás de Cloudflare, pero la
+        // escribe el sitio y llega igual a cualquier navegador
+        val block = "<title>403 — IP Address Restricted</title>" +
+            "<h1>403 — IP Address Restricted</h1>" +
+            "<p>HTTP 403 · IP ADDRESS RESTRICTED · ANTI-SCRAPING. " +
+            "Requests from this specific IP address are blocked on fucknovelpia.com.</p>"
+        val server = Server(403, block, mapOf("server" to "cloudflare", "cf-ray" to "8f1"))
+        assertEquals(403 to block, call(browser, server))
+        // Mientras sigue rechazando no hay ni WebView ni ventana: solo la petición, y su respuesta
+        assertEquals(403 to block, call(browser, server))
+        assertTrue(browser.requests.isEmpty())
+        assertEquals(2, server.seen.size)
+    }
+
+    @Test
+    fun rejectionIsForgottenWhenTheSiteStopsRejecting() {
+        val browser = FakeBrowser()
+        val block = "<title>403 — IP Address Restricted</title><p>IP ADDRESS RESTRICTED · ANTI-SCRAPING</p>"
+        assertEquals(403, call(browser, Server(403, block, CLOUDFLARE)).first)
+        assertTrue(browser.requests.isEmpty())
+        // El sitio levanta el bloqueo y Cloudflare pide la verificación: se resuelve como siempre
+        assertEquals(200 to "<p>real</p>", call(browser, Server(403, "", MITIGATED)))
+        assertEquals(1, browser.requests.size)
+    }
+
+    @Test
+    fun backgroundRequestsNeverOpenAWindow() {
+        val browser = FakeBrowser()
+        val server = Server(403, "", MITIGATED)
+        val request = Request.Builder().url(URL)
+            .header(CommonHeaders.cloudflareKillerBackgroundHeader, "1").build()
+        assertEquals(200 to "<p>real</p>", call(browser, server, request))
+        assertFalse(browser.requests.single().interactive)
+        // La marca es para CloudflareKiller: no viaja hasta el sitio
+        assertEquals(null, server.seen.single().header(CommonHeaders.cloudflareKillerBackgroundHeader))
+    }
+
+    @Test
+    fun backgroundRequestsOfABrowserOnlyHostAreSilentToo() {
+        val browser = FakeBrowser()
+        val server = Server(403, "denied", CLOUDFLARE)
+        repeat(2) { call(browser, server) }
+        assertTrue(browser.requests.last().interactive)
+        val request = Request.Builder().url(URL)
+            .header(CommonHeaders.cloudflareKillerBackgroundHeader, "1").build()
+        assertEquals(200, call(browser, server, request).first)
+        assertFalse(browser.requests.last().interactive)
+    }
+
+    @Test
+    fun requestsFromTheInterfaceCanAskForAWindow() {
+        val browser = FakeBrowser()
+        call(browser, Server(403, "", MITIGATED))
+        assertTrue(browser.requests.single().interactive)
+    }
+
+    @Test
     fun sessionHostsAlwaysUseTheBrowserUserAgent() {
         CloudflareKiller.browserSessionHosts.add("ranobes.net")
         val server = Server(200, "ok")

@@ -14,12 +14,14 @@ import com.lagradost.quicknovel.SearchResponse
 import com.lagradost.quicknovel.SearchFilter
 import com.lagradost.quicknovel.SearchFilterOption
 import com.lagradost.quicknovel.SearchFilterType
+import com.lagradost.quicknovel.SiteRejectedException
 import com.lagradost.quicknovel.DownloadLink
 import com.lagradost.quicknovel.StreamResponse
 import com.lagradost.quicknovel.fixUrl
 import com.lagradost.quicknovel.newEpubResponse
 import com.lagradost.quicknovel.newStreamResponse
 import com.lagradost.quicknovel.network.CloudflareBrowser
+import com.lagradost.quicknovel.network.CloudflareDetector
 import com.lagradost.quicknovel.network.CloudflareKiller
 import com.lagradost.quicknovel.network.LoginWebView
 import com.lagradost.quicknovel.util.Coroutines.ioSafe
@@ -45,6 +47,12 @@ import kotlin.random.Random
  * petición directa con la sesión del navegador, WebView oculto y, si la verificación pide
  * intervención, un diálogo visible donde la completa la persona. El interceptor general no
  * borra ni renueva cookies de estos hosts ([CloudflareKiller.browserSessionHosts]).
+ *
+ * BLOQUEO DE IP (medido 2026-12-26): el sitio responde "403 — IP Address Restricted" —"Anti
+ * scraping", "Automated Scraping / Bulk Content Extraction"— a una IP desde la que ha visto
+ * descargas masivas o a una VPN compartida. Va detrás de Cloudflare pero NO es un desafío: lo
+ * recibe igual cualquier navegador. Se reconoce en [requestDirect] y se dice claro en el acto,
+ * sin WebView, sin ventana y sin reintentos hasta que cambia la red.
  *
  * CAMBIO DE LA WEB (medido 2026-12-11): el listado canónico ahora es
  * `search.php?quality=standard&sort=newest&page=1`. Es la forma EXACTA con la que
@@ -246,6 +254,9 @@ class FuckNovelpiaProvider : MainAPI() {
          */
         const val SMALL_PAGE_CHARS = 30_000
 
+        /** El bloqueo de IP lo firma el sitio entero: se recuerda por su host principal. */
+        const val RESTRICTED_HOST = "fucknovelpia.com"
+
         /** Valor del tag "Raws" en el selector de la portada */
         const val RAWS_TAG = "raws"
 
@@ -377,13 +388,31 @@ class FuckNovelpiaProvider : MainAPI() {
         interactive: Boolean = true,
     ): Document = fetchPage(url, cache, PAGE_SELECTOR, interactive = interactive) { it }
 
-    /** Null si la respuesta es una verificación de Cloudflare; lanza ante otros errores HTTP. */
+    /**
+     * Null si la respuesta es una verificación de Cloudflare; lanza ante otros errores HTTP.
+     *
+     * El "403 — IP Address Restricted" llega con cabeceras de Cloudflare, pero no es un
+     * desafío: es el sitio rechazando ESTA dirección IP y responde lo mismo a cualquier
+     * navegador. Antes se tomaba por verificación, se abría el WebView, se esperaba medio
+     * minuto y se perdía la causa; ahora se dice en el acto.
+     */
     private suspend fun requestDirect(url: String): Document? {
+        if (CloudflareKiller.isRejected(RESTRICTED_HOST)) throw ipRestrictedError()
         val response = withNetworkRetries("GET $url") { app.get(url) }
         val code = response.code
         val raw = response.okhttpResponse
         val challenged = raw.header("cf-mitigated")?.contains("challenge", true) == true ||
             (code == 403 && raw.header("server")?.contains("cloudflare", true) == true)
+        // El cuerpo solo hace falta si puede ser el del bloqueo: en un desafío no se lee
+        if (!challenged || code == 403) {
+            val text = response.text
+            if (code !in 200..299 && CloudflareDetector.isRejection(text)) {
+                logE("El sitio rechaza esta dirección IP (HTTP $code): $url")
+                raw.close()
+                CloudflareKiller.reject(RESTRICTED_HOST)
+                throw ipRestrictedError()
+            }
+        }
         if (challenged) {
             logD("HTTP $code con verificación → navegador: $url")
             raw.close()
@@ -399,6 +428,13 @@ class FuckNovelpiaProvider : MainAPI() {
         val document = response.document
         return document.takeUnless { isBlockedPage(it, response.text) }
     }
+
+    /** El sitio no quiere peticiones de esta red; nada de la app puede cambiarlo. */
+    private fun ipRestrictedError() = SiteRejectedException(
+        "FuckNovelpia bloquea esta conexión por su dirección IP («IP Address Restricted»: " +
+            "peticiones automáticas o VPN compartido). La app no puede quitar ese bloqueo: " +
+            "desconecta el VPN o el proxy, cambia de red (Wi-Fi ↔ datos) y vuelve a intentarlo."
+    )
 
     /**
      * Expresión JavaScript que devuelve el HTML completo solo cuando el DOM ya está entero
@@ -421,19 +457,42 @@ class FuckNovelpiaProvider : MainAPI() {
         }
         // La ventana solo sale ante un desafío de Cloudflare que no se resuelva solo: un
         // timeout por red lenta o un selector ausente ya no interrumpen a nadie
-        val html = CloudflareKiller.loadUntil(url, pageExpression(selector), interactive = interactive)
-            ?: throw ErrorLoadingException("No se completó la verificación de FuckNovelpia. Vuelve a intentarlo.")
+        val html = CloudflareKiller.loadUntil(
+            url,
+            pageExpression(selector),
+            interactive = interactive,
+            // Si hasta al navegador le llega la página de bloqueo de IP, no hay nada que esperar
+            blocked = "/ip address restricted/i.test(document.title || '')"
+        ) ?: throw browserFailure(url)
 
         val document = Jsoup.parse(html, url)
         if (isBlockedPage(document, html)) {
+            if (CloudflareKiller.isRejected(RESTRICTED_HOST)) throw ipRestrictedError()
             throw ErrorLoadingException("FuckNovelpia ha bloqueado esta petición. Prueba más tarde.")
         }
         return document
     }
 
+    /** Por qué el navegador no consiguió la página, dicho para quien lo lee. */
+    private fun browserFailure(url: String): ErrorLoadingException {
+        // El sitio rechazó también al navegador: mismo bloqueo que en [requestDirect]
+        if (CloudflareKiller.isRejected(RESTRICTED_HOST)) return ipRestrictedError()
+        return when (CloudflareBrowser.lastFailure(url)) {
+            CloudflareBrowser.NEEDS_PERSON -> ErrorLoadingException(
+                "FuckNovelpia pide la verificación de Cloudflare y no se puede completar con la " +
+                    "app en segundo plano. Ábrela y vuelve a cargarlo: la ventana sale sola."
+            )
+            CloudflareBrowser.CANCELLED, CloudflareBrowser.UNFINISHED -> ErrorLoadingException(
+                "Verificación de FuckNovelpia cancelada o sin completar. Vuelve a cargarlo cuando quieras."
+            )
+            else -> ErrorLoadingException("No se completó la verificación de FuckNovelpia. Vuelve a intentarlo.")
+        }
+    }
+
     /**
      * Marcadores de página de bloqueo de Cloudflare/WAF (challenge intersticial, "Blocked",
-     * error 1020/1015). Solo se recorre el cuerpo si la página es pequeña ([SMALL_PAGE_CHARS]).
+     * error 1020/1015) y del bloqueo de IP propio del sitio. Solo se recorre el cuerpo si la
+     * página es pequeña ([SMALL_PAGE_CHARS]).
      */
     private fun isBlockedPage(document: Document, responseText: String): Boolean {
         val title = document.title().lowercase()
@@ -447,6 +506,7 @@ class FuckNovelpiaProvider : MainAPI() {
         return title.contains("just a moment") ||
             title.contains("attention required") ||
             title.contains("access denied") ||
+            title.contains("ip address restricted") ||
             title.contains("403 forbidden") ||
             title.contains("429 too many requests") ||
             plainBody == "blocked" ||
@@ -1160,7 +1220,9 @@ class FuckNovelpiaProvider : MainAPI() {
                 // la sesión queda en las cookies del sistema para las siguientes. Si
                 // la persona no inicia sesión, queda el enlace sin cookies para que
                 // el error del sitio (403) sea visible en vez de colapsar la ficha.
-                if (askRawLogin()) {
+                // Una descarga o una actualización en segundo plano no pide contraseñas:
+                // el diálogo solo sale con alguien delante.
+                if (!CloudflareKiller.inBackground() && askRawLogin()) {
                     epubLinks += downloadPhpLink(session = true)
                 } else {
                     epubLinks += downloadPhpLink(session = false)

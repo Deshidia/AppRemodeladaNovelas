@@ -25,6 +25,9 @@ class BaseApplication : Application(), SingletonImageLoader.Factory, Configurati
 
     override fun onCreate() {
         super.onCreate()
+        // La actividad en pantalla ahora mismo (principal o lector): la verificación de
+        // Cloudflare monta su WebView y su ventana en ella
+        registerActivityLifecycleCallbacks(Foreground)
         // Captura los stack traces de los crasheos a un archivo + diálogo para copiarlos al
         // abrir la app (ver util/CrashReporter.kt). El crash sigue su curso normal.
         CrashReporter.install(this)

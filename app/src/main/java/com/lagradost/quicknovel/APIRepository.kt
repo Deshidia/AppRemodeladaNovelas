@@ -330,6 +330,9 @@ class APIRepository(val api: MainAPI) {
             // Bloqueo de Cloudflare: no es un fallo transitorio (reintentar en segundos no cambia
             // nada) y el mensaje específico es el que tiene que ver la persona en el lector.
             throw e
+        } catch (e: SiteRejectedException) {
+            // El sitio rechaza esta IP: tampoco cambia en segundos, y la causa tiene que llegar al lector
+            throw e
         } catch (e: Exception) {
             logError(e)
             null

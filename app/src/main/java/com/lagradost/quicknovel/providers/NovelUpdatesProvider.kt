@@ -136,6 +136,22 @@ class NovelUpdatesProvider : MainAPI() {
         Log.d(TAG, message)
     }
 
+    /**
+     * Una petición cada [REQUEST_GAP_MS]. Las páginas de la tabla de capítulos salían en ráfagas
+     * de nueve en menos de un segundo (logcat del 26-12: 21:59:41 → 21:59:41) y Cloudflare
+     * volvía a pedir la verificación nada más terminar.
+     */
+    private val paceMutex = Mutex()
+    private var lastRequestAt = 0L
+
+    private suspend fun pace() {
+        paceMutex.withLock {
+            val wait = lastRequestAt + REQUEST_GAP_MS - System.currentTimeMillis()
+            if (wait > 0) delay(wait)
+            lastRequestAt = System.currentTimeMillis()
+        }
+    }
+
     // El visor de reseñas de la app llama siempre a esto; sin implementarlo lanza NotImplementedError
     override suspend fun loadReviews(url: String, page: Int, data: String?): List<UserReview> =
         emptyList()
@@ -458,8 +474,10 @@ class NovelUpdatesProvider : MainAPI() {
         var parsed = parseChapters(document, chaptersRaw)
 
         // La ventana de login SOLO si sin sesión no hay ni un enlace (la tabla pública basta
-        // casi siempre) y hay una persona delante
+        // casi siempre) y hay una persona delante: una descarga o una actualización de la
+        // biblioteca en segundo plano no pide contraseñas
         if (parsed.chapters.isEmpty() && parsed.rowCount != 0 && !isLoggedIn() &&
+            !CloudflareKiller.inBackground() &&
             CloudflareBrowser.hasScreen() &&
             System.currentTimeMillis() - loginDeclinedAt > LOGIN_COOLDOWN_MS
         ) {
@@ -738,10 +756,12 @@ class NovelUpdatesProvider : MainAPI() {
         return try {
             val body = app.post(
                 "$mainUrl/wp-admin/admin-ajax.php",
-                headers = browserHeaders() + mapOf(
-                    "x-requested-with" to "XMLHttpRequest",
-                    "origin" to mainUrl,
-                    "accept" to "*/*",
+                headers = CloudflareKiller.backgroundHeaders(
+                    browserHeaders() + mapOf(
+                        "x-requested-with" to "XMLHttpRequest",
+                        "origin" to mainUrl,
+                        "accept" to "*/*",
+                    )
                 ),
                 cookies = CookiesUtils.getAllCookiesForUrl(mainUrl),
                 referer = seriesUrl,
@@ -944,9 +964,11 @@ class NovelUpdatesProvider : MainAPI() {
 
     /** La página pedida, o null si no se consiguió o no es de NovelUpdates. */
     private suspend fun requestDocument(url: String): Document? = try {
+        pace()
         val response = app.get(
             url,
-            headers = browserHeaders(),
+            // Una descarga o una precarga va marcada: el navegador no le enseña una ventana
+            headers = CloudflareKiller.backgroundHeaders(browserHeaders()),
             cookies = CookiesUtils.getAllCookiesForUrl(url),
             referer = "$mainUrl/"
         )
@@ -966,11 +988,19 @@ class NovelUpdatesProvider : MainAPI() {
     private fun isRealPage(document: Document): Boolean =
         document.title().contains("Novel Updates", ignoreCase = true)
 
+    /**
+     * [reason] es la causa que deja el navegador ([CloudflareBrowser.lastFailure]): se traduce
+     * para que se sepa qué hacer, en vez de un "no respondió" con la causa en clave interna.
+     */
     private fun blockedError(reason: String? = null) = ErrorLoadingException(
-        buildString {
-            append("NovelUpdates no respondió")
-            if (!reason.isNullOrBlank()) append(" — $reason")
-            append(". Vuelve a intentarlo en unos segundos")
+        when (reason) {
+            CloudflareBrowser.NEEDS_PERSON ->
+                "NovelUpdates pide la verificación de Cloudflare, que no se puede completar con la " +
+                    "app en segundo plano. Ábrela y vuelve a cargarlo: la ventana sale sola."
+            CloudflareBrowser.CANCELLED, CloudflareBrowser.UNFINISHED ->
+                "Verificación de NovelUpdates cancelada o sin completar. Vuelve a cargarlo cuando quieras."
+            null, "" -> "NovelUpdates no respondió. Vuelve a intentarlo en unos segundos"
+            else -> "NovelUpdates no respondió — $reason. Vuelve a intentarlo en unos segundos"
         }
     )
 
@@ -1113,8 +1143,11 @@ class NovelUpdatesProvider : MainAPI() {
         /** Fichas en memoria ([seriesCache]). */
         const val SERIES_CACHE_SIZE = 12
 
-        /** Páginas de la tabla a la vez: más provoca límites de tasa. */
-        const val TABLE_WORKERS = 6
+        /** Páginas de la tabla a la vez: más provoca límites de tasa (y van a [REQUEST_GAP_MS]). */
+        const val TABLE_WORKERS = 3
+
+        /** Separación mínima entre dos peticiones a NovelUpdates. */
+        const val REQUEST_GAP_MS = 250L
 
         /** TTL y carpeta de la redirección /extnu/ recordada en disco. */
         const val EXTNU_CACHE_TTL_MS = 7 * 24 * 60 * 60_000L

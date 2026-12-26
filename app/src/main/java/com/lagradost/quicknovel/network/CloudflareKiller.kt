@@ -4,6 +4,7 @@ import com.lagradost.quicknovel.util.CommonHeaders
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -14,8 +15,12 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.jsoup.Jsoup
 import java.io.IOException
+import java.net.NetworkInterface
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.coroutineContext
 
 /**
  * Puerta única de Cloudflare para toda la app.
@@ -27,6 +32,9 @@ import java.util.concurrent.ConcurrentHashMap
  *    o que ni siquiera desafían al navegador, así que no hay cookie que copiar.
  * 3. Si un host rechaza a OkHttp justo después de que el navegador sí pasara, durante
  *    [BROWSER_ONLY_MS] sus páginas van directas al navegador.
+ * 4. Si el SITIO (no Cloudflare) responde con su propia página de bloqueo —FuckNovelpia y su
+ *    "403 — IP Address Restricted"—, durante [REJECTED_MS] no se vuelve a intentar con el
+ *    navegador: es el sitio el que no quiere estas peticiones y ninguna verificación lo cambia.
  *
  * La ventana visible solo la abre el navegador, y solo si el desafío no se resuelve solo.
  * Nunca se borran cookies: borrarlas cerraba la sesión y obligaba a verificar de nuevo.
@@ -41,10 +49,14 @@ class CloudflareKiller(
         const val BROWSER_ONLY_MS = 30 * 60_000L
         private const val LEARN_WINDOW_MS = 10 * 60_000L
         private const val RESOURCE_SOLVE_COOLDOWN_MS = 5 * 60_000L
+        const val REJECTED_MS = 2 * 60_000L
 
         private val browserOnlyUntil = ConcurrentHashMap<String, Long>()
         private val browserSuccessAt = ConcurrentHashMap<String, Long>()
         private val resourceSolvedAt = ConcurrentHashMap<String, Long>()
+
+        /** Host (sin "www.") → (caducidad, redes activas al ser rechazado). */
+        private val rejectedHosts = ConcurrentHashMap<String, Pair<Long, String>>()
 
         /**
          * Hosts (sin "www.") cuyo proveedor lleva su propio flujo de verificación: aquí solo se
@@ -71,27 +83,87 @@ class CloudflareKiller(
             browserOnlyUntil.clear()
             browserSuccessAt.clear()
             resourceSolvedAt.clear()
+            rejectedHosts.clear()
         }
+
+        /**
+         * El sitio rechazó a esta red hace menos de [REJECTED_MS] y desde entonces no cambió de
+         * red (Wifi ↔ datos): volver a pedir es inútil.
+         */
+        fun isRejected(host: String, now: Long = System.currentTimeMillis()): Boolean {
+            val (until, networks) = rejectedHosts[host] ?: return false
+            if (now > until || networks != activeNetworks()) {
+                rejectedHosts.remove(host)
+                return false
+            }
+            return true
+        }
+
+        fun reject(host: String, now: Long = System.currentTimeMillis()) {
+            rejectedHosts[host] = now + REJECTED_MS to activeNetworks()
+        }
+
+        /** Redes con dirección IPv4 por su nombre: cambia al pasar de Wifi a datos móviles. */
+        private fun activeNetworks(): String = runCatching {
+            NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+                .filter { nic -> !nic.isLoopback && nic.interfaceAddresses.any { it.address is java.net.Inet4Address } }
+                .sortedBy { it.name }
+                .joinToString(",") { nic -> nic.name + "=" + nic.interfaceAddresses.first { it.address is java.net.Inet4Address }.address.hostAddress }
+        }.getOrDefault("")
+
+        /** Marca de la corrutina: su verificación se intenta oculta y nunca abre una ventana. */
+        private class Silent : AbstractCoroutineContextElement(Key) {
+            companion object Key : CoroutineContext.Key<Silent>
+        }
+
+        private val silent = Silent()
+
+        suspend fun inBackground(): Boolean = coroutineContext[Silent] != null
+
+        /**
+         * Descargas y precargas: el navegador resuelve lo que pueda sin ventana (la ventana solo
+         * la merece algo que una persona está esperando) y no interrumpe a quien lee o navega.
+         */
+        suspend fun <T> background(block: suspend () -> T): T = withContext(silent) { block() }
+
+        /**
+         * [headers] con la marca de petición de fondo cuando la corrutina es una descarga o una
+         * precarga ([background]): los interceptores corren en un hilo de OkHttp y no ven la
+         * corrutina, así que la marca viaja en la propia petición.
+         */
+        suspend fun backgroundHeaders(headers: Map<String, String>): Map<String, String> =
+            if (inBackground()) headers + (CommonHeaders.cloudflareKillerBackgroundHeader to "1")
+            else headers
 
         /** Destino externo de un enlace que redirige fuera del sitio (p. ej. /extnu/). */
         suspend fun resolveRedirect(url: String, referer: String?): String? =
             CloudflareBrowser.resolveRedirect(url, referer)
 
-        /** Carga [url] en el navegador hasta que [expression] devuelva un texto. */
+        /**
+         * Carga [url] en el navegador hasta que [expression] devuelva un texto.
+         *
+         * @param needsHuman expresión JS: true cuando la web pide un captcha propio.
+         * @param blocked expresión JS: true en la página con la que el sitio rechaza la petición;
+         *   se abandona en el acto en vez de esperar al timeout.
+         */
         suspend fun loadUntil(
             url: String,
             expression: String,
             needsHuman: String? = null,
-            interactive: Boolean = true
-        ): String? = CloudflareBrowser.loadUntil(url, expression, needsHuman, interactive)
+            interactive: Boolean = true,
+            blocked: String? = null
+        ): String? = CloudflareBrowser.loadUntil(url, expression, needsHuman, interactive, blocked)
     }
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val original = chain.request()
         val selector = original.header(CommonHeaders.cloudflareKillerWaitSelectorHeader)
             ?.takeIf { it.isNotBlank() }
+        // Una descarga o una precarga: el navegador no le enseña una ventana a nadie
+        val background = original.header(CommonHeaders.cloudflareKillerBackgroundHeader) == "1"
         val request = original.newBuilder()
             .removeHeader(CommonHeaders.cloudflareKillerWaitSelectorHeader)
+            .removeHeader(CommonHeaders.cloudflareKillerBackgroundHeader)
             .removeHeader(CommonHeaders.useCloudflareKillerHeader)
             .removeHeader(CommonHeaders.useIgnore500Header.first)
             .build()
@@ -104,8 +176,8 @@ class CloudflareKiller(
 
         val canUseBrowser = request.method == "GET" || request.method == "POST"
 
-        if (canUseBrowser && (browserOnlyUntil[host] ?: 0L) > clock()) {
-            loadInBrowser(chain, request, selector)?.let { return it }
+        if (canUseBrowser && (browserOnlyUntil[host] ?: 0L) > clock() && !isRejected(host, clock())) {
+            loadInBrowser(chain, request, selector, interactive = !background)?.let { return it }
             // El navegador falló: se devuelve lo que diga OkHttp, sin un segundo intento
             // (serían dos esperas y dos ventanas seguidas)
             browserOnlyUntil.remove(host)
@@ -115,6 +187,16 @@ class CloudflareKiller(
         val hasClearance = engine.cookies(request.url.toString())?.contains("cf_clearance=") == true
         val response = chain.proceed(if (hasClearance) withSession(request) else request)
         val verdict = inspect(response)
+        when (verdict) {
+            CloudflareVerdict.REJECTED -> {
+                reject(host, clock())
+                return response
+            }
+            // Ya no rechaza a esta red (página normal, o un desafío que el navegador sí resuelve):
+            // se olvida el rechazo y se sigue como siempre
+            else -> rejectedHosts.remove(host)
+        }
+
         val missingContent = verdict == CloudflareVerdict.PASS && selector != null &&
                 response.isSuccessful && !hasSelector(response, selector)
         if (!canUseBrowser || (verdict == CloudflareVerdict.PASS && !missingContent)) return response
@@ -126,7 +208,7 @@ class CloudflareKiller(
         ) {
             browserOnlyUntil[host] = clock() + BROWSER_ONLY_MS
         }
-        val fromBrowser = loadInBrowser(chain, request, selector) ?: return saved
+        val fromBrowser = loadInBrowser(chain, request, selector, interactive = !background) ?: return saved
         return fromBrowser
     }
 
@@ -145,7 +227,12 @@ class CloudflareKiller(
         return chain.proceed(withSession(request)).also { saved.close() }
     }
 
-    private fun loadInBrowser(chain: Interceptor.Chain, request: Request, selector: String?): Response? {
+    private fun loadInBrowser(
+        chain: Interceptor.Chain,
+        request: Request,
+        selector: String?,
+        interactive: Boolean
+    ): Response? {
         val body = request.body?.let { Buffer().also(it::writeTo).readUtf8() }
         val headers = request.headers.names()
             .filter { it.lowercase() !in BROWSER_OWNED && !it.lowercase().startsWith("sec-") }
@@ -156,7 +243,7 @@ class CloudflareKiller(
 
         val page = askBrowser(
             chain,
-            BrowserRequest(request.url.toString(), request.method, headers, body, selector)
+            BrowserRequest(request.url.toString(), request.method, headers, body, selector, interactive)
         ) ?: return null
 
         if (page.code < 400) browserSuccessAt[request.url.host] = clock()

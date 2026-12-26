@@ -10,6 +10,7 @@ import com.lagradost.quicknovel.StreamResponse
 import com.lagradost.quicknovel.MainAPI
 import com.lagradost.quicknovel.MainActivity.Companion.appWithInterceptor
 import com.lagradost.quicknovel.USER_AGENT
+import com.lagradost.quicknovel.network.CloudflareKiller
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -174,10 +175,13 @@ class WebLinkProvider : MainAPI() {
         private suspend fun getHtml(url: String): String {
             val response = appWithInterceptor.get(
                 url,
-                headers = mapOf(
-                    "user-agent" to USER_AGENT,
-                    "accept" to "text/html,application/xhtml+xml,*/*;q=0.8",
-                    "accept-language" to "es,en;q=0.8"
+                // Una descarga o una precarga va marcada: el navegador no le enseña una ventana
+                headers = CloudflareKiller.backgroundHeaders(
+                    mapOf(
+                        "user-agent" to USER_AGENT,
+                        "accept" to "text/html,application/xhtml+xml,*/*;q=0.8",
+                        "accept-language" to "es,en;q=0.8"
+                    )
                 )
             )
             return response.text
@@ -525,10 +529,17 @@ class WebLinkProvider : MainAPI() {
 
         private suspend fun verifyPage(url: String): Boolean {
             return try {
-                val response = appWithInterceptor.get(
-                    url,
-                    headers = mapOf("user-agent" to USER_AGENT, "accept" to "text/html,*/*;q=0.8")
-                )
+                // Comprueba un capítulo ADIVINADO (el siguiente o el anterior de la URL): nunca es
+                // lo que espera una persona, así que no interrumpe con una ventana aunque el sitio
+                // pida una persona
+                val response = CloudflareKiller.background {
+                    appWithInterceptor.get(
+                        url,
+                        headers = CloudflareKiller.backgroundHeaders(
+                            mapOf("user-agent" to USER_AGENT, "accept" to "text/html,*/*;q=0.8")
+                        )
+                    )
+                }
                 val ok = response.okhttpResponse
                 // evita webs que devuelven la portada (200) o redirigen cuando la página no existe
                 val finalPath = URI(ok.request.url.toString()).path.orEmpty().trimEnd('/')

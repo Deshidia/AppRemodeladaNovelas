@@ -232,6 +232,15 @@ open class ErrorLoadingException(message: String? = null) : Exception(message)
  */
 class CloudflareBlockedException(message: String) : ErrorLoadingException(message)
 
+/**
+ * El SITIO rechaza a esta conexión con una página suya (el "403 — IP Address Restricted" de
+ * FuckNovelpia, por uso automatizado o VPN compartido). No es un desafío de Cloudflare: ni el
+ * navegador ni una ventana lo quitan, y reintentar en segundos tampoco. Como
+ * [CloudflareBlockedException], [APIRepository.loadHtml] la relanza para que el lector enseñe la
+ * causa en vez del genérico "Error loading chapter".
+ */
+class SiteRejectedException(message: String) : ErrorLoadingException(message)
+
 fun MainAPI.fixUrlNull(url: String?): String? {
     if (url.isNullOrEmpty()) {
         return null

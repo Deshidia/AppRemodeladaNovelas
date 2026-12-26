@@ -212,6 +212,10 @@
     <string name="download_path_pref">İndirme yolu</string>
     <string name="bionic_reading">Biyonik Okuma</string>
 
+    <string name="site_verification_title">Site doğrulamasını tamamlayın</string>
+    <string name="site_verification_title_format">%1$s doğrulamasını tamamlayın</string>
+    <string name="download_needs_verification">%1$s Cloudflare doğrulaması istiyor. Siteyi uygulamada açın, beliren pencerede doğrulamayı tamamlayın ve indirmeyi sürdürün</string>
+
     <string name="crash_report_title">Hata raporu</string>
     <string name="crash_report_message">Uygulama geçen sefer beklenmedik şekilde durdu. Kesin hatayı bulabilmek için bu raporu kopyalayıp sohbete yapıştırın.</string>
     <string name="crash_report_copy">Kopyala</string>

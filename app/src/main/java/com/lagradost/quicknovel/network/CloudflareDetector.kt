@@ -8,7 +8,13 @@ enum class CloudflareVerdict {
     CHALLENGE,
 
     /** 403/503 de Cloudflare sin desafío (p. ej. huella TLS de OkHttp rechazada). */
-    BLOCKED
+    BLOCKED,
+
+    /**
+     * El SITIO rechaza a esta red con una página suya (anti-scraping, "IP Address Restricted"):
+     * no es un desafío de Cloudflare y ni el navegador ni una ventana lo quitan.
+     */
+    REJECTED
 }
 
 /** Lógica pura de detección, sin dependencias de Android para poder probarla en la JVM. */
@@ -22,7 +28,19 @@ object CloudflareDetector {
     private val hardMarkers = listOf(
         "_cf_chl_opt", "cf-browser-verification", "id=\"challenge-form\"", "id=\"challenge-running\""
     )
+
+    /** Páginas con las que un sitio avisa de que ha bloqueado la IP: no hay nada que resolver. */
+    private val rejectedMarkers = listOf(
+        "ip address restricted", "anti-scraping", "ip address blocked", "ip has been blocked",
+        "your access to this site has been limited"
+    )
     private val TITLE = Regex("<title[^>]*>([^<]*)</title>", RegexOption.IGNORE_CASE)
+
+    /** ¿La página con la que el sitio avisa de que ha bloqueado a quien pide? Nada que resolver. */
+    fun isRejection(bodySample: String): Boolean {
+        val body = bodySample.lowercase()
+        return rejectedMarkers.any { it in body }
+    }
 
     fun classify(
         code: Int,
@@ -45,6 +63,9 @@ object CloudflareDetector {
             if (hard || (challengeTitle && cloudflare)) return CloudflareVerdict.CHALLENGE
             // Un 429 sin desafío es un límite de tasa: un navegador no lo arregla
             if (code == 429) return CloudflareVerdict.PASS
+            // El rechazo propio del sitio manda sobre "es Cloudflare": delante está, pero la
+            // página la ha escrito el sitio y devuelve la misma a cualquier navegador
+            if (isRejection(body)) return CloudflareVerdict.REJECTED
             return if (cloudflare) CloudflareVerdict.BLOCKED else CloudflareVerdict.PASS
         }
         // En un 2xx se exigen DOS señales: las páginas normales llevan scripts /cdn-cgi/
