@@ -139,8 +139,12 @@ class MainPageViewModel : ViewModel() {
         tag: Int?
     ) {
         if (hasInit) return
-        hasInit = true
+        // repo ANTES de hasInit: si la construcción falla (apiName desconocido tras restaurar
+        // el back stack), hasInit queda en false y el siguiente init reintenta; al revés,
+        // la instancia quedaba rota para siempre (repo lateinit sin asignar ->
+        // UninitializedPropertyAccessException en cada recomposición de ExplorarScreen).
         repo = MainPageRepository(Apis.getApiFromName(apiName))
+        hasInit = true
         load(
             0,
             mainCategory,

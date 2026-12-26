@@ -173,7 +173,17 @@ class PreferenceDelegateLiveView<T : Any>(
 
     init {
         cache = getKeyClass(key, klass.java) ?: default
-        _liveData.postValue(cache)
+        // Valor INICIAL síncrono si estamos en el hilo principal: el ViewModel se crea en
+        // ReadActivity2.onCreate y la primera composición de LectorScreen lee estas LiveData
+        // con delegates no nulos (observeAsState + `by`). postValue llega UN GIRO DE LOOPER
+        // más tarde y, si la composición gana la carrera, el delegado desempaqueta un null
+        // ("LectorScreen$lambda$0(...) must not be null"). setValue es legal aquí: el
+        // constructor corre en el hilo principal de onCreate.
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            _liveData.value = cache
+        } else {
+            _liveData.postValue(cache)
+        }
     }
 
     operator fun getValue(self: Any?, property: KProperty<*>) = cache
@@ -2698,9 +2708,9 @@ class ReadActivityViewModel : ViewModel() {
         }
 
 
-    val textFontLive: MutableLiveData<String> = MutableLiveData(null)
+    val textFontLive: MutableLiveData<String> = MutableLiveData()
     var textFont by PreferenceDelegateLiveView(EPUB_FONT, "", String::class, textFontLive)
-    val textSizeLive: MutableLiveData<Int> = MutableLiveData(null)
+    val textSizeLive: MutableLiveData<Int> = MutableLiveData()
     var textSize by PreferenceDelegateLiveView(
         EPUB_TEXT_SIZE,
         DEF_FONT_SIZE,
@@ -2708,7 +2718,7 @@ class ReadActivityViewModel : ViewModel() {
         textSizeLive
     )
 
-    val bionicReadingLive: MutableLiveData<Boolean> = MutableLiveData(null)
+    val bionicReadingLive: MutableLiveData<Boolean> = MutableLiveData()
     var bionicReading by PreferenceDelegateLiveView(
         EPUB_TEXT_BIONIC,
         false,
@@ -2716,7 +2726,7 @@ class ReadActivityViewModel : ViewModel() {
         bionicReadingLive
     )
 
-    val isTextSelectableLive: MutableLiveData<Boolean> = MutableLiveData(null)
+    val isTextSelectableLive: MutableLiveData<Boolean> = MutableLiveData()
     var isTextSelectable by PreferenceDelegateLiveView(
         EPUB_TEXT_SELECTABLE,
         false,
@@ -2724,67 +2734,67 @@ class ReadActivityViewModel : ViewModel() {
         isTextSelectableLive
     )
 
-    val orientationLive: MutableLiveData<Int> = MutableLiveData(null)
+    val orientationLive: MutableLiveData<Int> = MutableLiveData()
     var orientation by PreferenceDelegateLiveView(
         EPUB_LOCK_ROTATION,
         OrientationType.DEFAULT.prefValue,
         Int::class, orientationLive
     )
 
-    val textColorLive: MutableLiveData<Int> = MutableLiveData(null)
+    val textColorLive: MutableLiveData<Int> = MutableLiveData()
     var textColor by PreferenceDelegateLiveView(
         EPUB_TEXT_COLOR, "#cccccc".toColorInt(), Int::class, textColorLive
     )
 
-    val textVerticalPaddingLive: MutableLiveData<Float> = MutableLiveData(null)
+    val textVerticalPaddingLive: MutableLiveData<Float> = MutableLiveData()
     var textVerticalPadding by PreferenceDelegateLiveView(
         EPUB_TEXT_VERTICAL_PADDING, 7.5f, Float::class, textVerticalPaddingLive
     )
 
-    val backgroundColorLive: MutableLiveData<Int> = MutableLiveData(null)
+    val backgroundColorLive: MutableLiveData<Int> = MutableLiveData()
     var backgroundColor by PreferenceDelegateLiveView(
         EPUB_BG_COLOR, "#292832".toColorInt(), Int::class, backgroundColorLive
     )
 
-    val showBatteryLive: MutableLiveData<Boolean> = MutableLiveData(null)
+    val showBatteryLive: MutableLiveData<Boolean> = MutableLiveData()
     var showBattery by PreferenceDelegateLiveView(
         EPUB_HAS_BATTERY, true, Boolean::class, showBatteryLive
     )
 
-    val showTimeLive: MutableLiveData<Boolean> = MutableLiveData(null)
+    val showTimeLive: MutableLiveData<Boolean> = MutableLiveData()
     var showTime by PreferenceDelegateLiveView(
         EPUB_HAS_TIME, true, Boolean::class, showTimeLive
     )
 
-    val paddingHorizontalLive: MutableLiveData<Int> = MutableLiveData(null)
+    val paddingHorizontalLive: MutableLiveData<Int> = MutableLiveData()
     var paddingHorizontal by PreferenceDelegateLiveView(
         EPUB_TEXT_PADDING, DEF_HORIZONTAL_PAD, Int::class, paddingHorizontalLive
     )
 
-    val paddingVerticalLive: MutableLiveData<Int> = MutableLiveData(null)
+    val paddingVerticalLive: MutableLiveData<Int> = MutableLiveData()
     var paddingVertical by PreferenceDelegateLiveView(
         EPUB_TEXT_PADDING_TOP, DEF_VERTICAL_PAD, Int::class, paddingVerticalLive
     )
 
-    //val time12HLive: MutableLiveData<Boolean> = MutableLiveData(null)
+    //val time12HLive: MutableLiveData<Boolean> = MutableLiveData()
     //var time12H by PreferenceDelegateLiveView(
     //    EPUB_TWELVE_HOUR_TIME, false, Boolean::class, time12HLive
     //)
 
-    val screenAwakeLive: MutableLiveData<Boolean> = MutableLiveData(null)
+    val screenAwakeLive: MutableLiveData<Boolean> = MutableLiveData()
     var screenAwake by PreferenceDelegateLiveView(
         EPUB_KEEP_SCREEN_ACTIVE, true, Boolean::class, screenAwakeLive
     )
 
     // in milliseconds
-    val ttsTimerLive: MutableLiveData<Long> = MutableLiveData(null)
+    val ttsTimerLive: MutableLiveData<Long> = MutableLiveData()
     var ttsTimer by PreferenceDelegateLiveView(
         EPUB_SLEEP_TIMER, 0, Long::class, ttsTimerLive
     )
 
-    val ttsTimeRemaining: MutableLiveData<Long?> = MutableLiveData(null)
+    val ttsTimeRemaining: MutableLiveData<Long?> = MutableLiveData()
 
-    val mlFromLanguageLive: MutableLiveData<String> = MutableLiveData(null)
+    val mlFromLanguageLive: MutableLiveData<String> = MutableLiveData()
     var mlFromLanguage by PreferenceDelegateLiveView(
         EPUB_ML_FROM_LANGUAGE,
         TranslateLanguage.ENGLISH,
@@ -2792,7 +2802,7 @@ class ReadActivityViewModel : ViewModel() {
         mlFromLanguageLive
     )
 
-    val mlToLanguageLive: MutableLiveData<String> = MutableLiveData(null)
+    val mlToLanguageLive: MutableLiveData<String> = MutableLiveData()
     var mlToLanguage by PreferenceDelegateLiveView(
         EPUB_ML_TO_LANGUAGE,
         TranslateLanguage.ENGLISH,

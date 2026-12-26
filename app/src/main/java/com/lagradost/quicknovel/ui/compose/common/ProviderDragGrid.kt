@@ -1,43 +1,37 @@
-package com.lagradost.quicknovel.ui.compose.explorar
+@file:OptIn(ExperimentalFoundationApi::class)
 
-import android.content.res.Configuration
-import android.widget.Toast
+package com.lagradost.quicknovel.ui.compose.common
+
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.geometry.Offset as GeometryOffset
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.livedata.observeAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,168 +40,50 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInWindow
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.Velocity
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.viewmodel.compose.viewModel
-import com.lagradost.quicknovel.DataStore.getKey
-import com.lagradost.quicknovel.DataStore.setKey
 import com.lagradost.quicknovel.MainAPI
-import com.lagradost.quicknovel.PROVIDER_ORDER
-import com.lagradost.quicknovel.PROVIDER_ORDER_HINT_SHOWN
-import com.lagradost.quicknovel.CommonActivity.showToast
 import com.lagradost.quicknovel.R
-import com.lagradost.quicknovel.ui.compose.AppNav
 import com.lagradost.quicknovel.ui.compose.QNTheme
-import com.lagradost.quicknovel.ui.home.HomeViewModel
 
 /**
- * INICIO — migración de [com.lagradost.quicknovel.ui.home.HomeFragment] + fragment_home.xml.
+ * Parrilla de iconos de proveedores con reordenado por arrastre.
  *
- * Parrilla de iconos de proveedores (3 columnas retrato / 6 apaisado, como el fragment):
- * mantener pulsado un icono lo "levanta" y arrastrándolo se reordenan los proveedores;
- * al soltar se guarda el orden con DataStore.setKey(PROVIDER_ORDER, ...), igual que hacía
- * BrowseAdapter. La primera vez se muestra la pista de arrastre (PROVIDER_ORDER_HINT_SHOWN).
- * Al tocar un proveedor se abre EXPLORAR con su nombre (antes: navigate(global_to_navigation_mainpage)).
+ * Migración del [com.lagradost.quicknovel.ui.home.BrowseAdapter] (ItemTouchHelper) que
+ * usaban igual HomeFragment (Explorar/Inicio) y SearchFragment (Buscador): mantener
+ * pulsado un icono lo "levanta" (escala 1.1, alpha 0.85) y, mientras se arrastra, sigue
+ * al dedo 1:1 como onChildDraw; al pasar sobre otra celda se intercambian y al soltar
+ * se avisa [onOrderChanged] con la lista final para guardar PROVIDER_ORDER.
+ *
+ * Implementación: se miden las cajas de cada item (por nombre del proveedor, en
+ * coordenadas de ventana) y durante el arrastre se busca el item bajo el dedo; si es
+ * otro, se mueve en la lista.
+ *
+ * El RecyclerView original (AutofitRecyclerView) lleva padding lateral de 5dp y sin
+ * padding vertical (fragment_home.xml / fragment_search.xml); los propios items aportan
+ * el margen de 2dp de su CardView.
  */
 @Composable
-fun InicioScreen() {
-    val colors = QNTheme.colors
-    val context = LocalContext.current
-    val viewModel: HomeViewModel = viewModel()
-
-    val homeApis by viewModel.homeApis.observeAsState()
-
-    // Pista de una sola vez: el reordenado se hace manteniendo pulsado el icono
-    LaunchedEffect(Unit) {
-        if (context.getKey<Boolean>(PROVIDER_ORDER_HINT_SHOWN) != true) {
-            context.setKey(PROVIDER_ORDER_HINT_SHOWN, true)
-            // El HomeFragment original usaba el toast CUSTOM de CommonActivity (CardView de
-            // 10dp con fondo primaryBlackBackground), no el del sistema
-            showToast(R.string.browse_drag_hint)
-        }
-    }
-
-    // Lista ordenada local: parte del LiveData del ViewModel y se reordena al arrastrar
-    var ordered by remember { mutableStateOf<List<MainAPI>>(emptyList()) }
-    LaunchedEffect(homeApis) {
-        homeApis?.let { ordered = it }
-    }
-
-    val spanCount =
-        if (LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE) 6 else 3
-
-    // ===== cabecera colapsable (scroll|enterAlways del toolbar original) =====
-    // Al scrollear hacia arriba se esconde 1:1 con el gesto; CUALQUIER gesto hacia
-    // abajo (o fling) la hace reaparecer antes de mover la lista.
-    val gridState = rememberLazyGridState()
-    var headerHeightPx by remember { mutableStateOf(0f) }
-    var headerOffsetPx by remember { mutableStateOf(0f) }
-    val enterAlways = remember {
-        object : NestedScrollConnection {
-            override fun onPreScroll(available: GeometryOffset, source: NestedScrollSource): GeometryOffset {
-                val delta = available.y
-                if (headerHeightPx <= 0f) return GeometryOffset.Zero
-                val new = (headerOffsetPx + delta).coerceIn(-headerHeightPx, 0f)
-                val consumed = new - headerOffsetPx
-                headerOffsetPx = new
-                return GeometryOffset(0f, consumed)
-            }
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.primaryBlackBackground)
-    ) {
-        // ===== barra superior (fragment_home.xml: MaterialToolbar) =====
-        // bg ?attr/primaryGrayBackground, altura actionBarSize del tema M3 (64dp) con el
-        // título de 22sp (TitleLarge del MaterialToolbar M3) centrado verticalmente y 16dp
-        // de inset lateral.
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .layout { measurable, constraints ->
-                    // como el AppBarLayout original (scroll|enterAlways): al colapsar
-                    // libera su alto para la lista desplazándose fuera de la pantalla
-                    val p = measurable.measure(constraints)
-                    headerHeightPx = p.height.toFloat()
-                    val dy = headerOffsetPx.toInt().coerceAtMost(0)
-                    layout(p.width, (p.height + dy).coerceAtLeast(0)) {
-                        p.place(0, dy)
-                    }
-                }
-                .background(colors.primaryGrayBackground)
-                .statusBarsPadding()
-                .height(64.dp)
-                .padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = stringResource(R.string.explore),
-                color = colors.textColor,
-                // MaterialToolbar M3 (textAppearanceTitleLarge): Roboto REGULAR 22sp
-                fontFamily = FontFamily.SansSerif,
-                fontSize = 22.sp
-            )
-        }
-
-        if (ordered.isEmpty()) {
-            // El fragment original deja la parrilla vacía, sin mensaje de "no data"
-            Box(modifier = Modifier.fillMaxSize())
-        } else {
-            ProviderDragGrid(
-                apis = ordered,
-                spanCount = spanCount,
-                state = gridState,
-                modifier = Modifier.nestedScroll(enterAlways),
-                onMove = { newList -> ordered = newList },
-                onDragFinished = {
-                    // Igual que BrowseAdapter.onOrderChanged -> HomeFragment: guardar el orden
-                    context.setKey(PROVIDER_ORDER, ordered.map { it.name })
-                }
-            )
-        }
-    }
-}
-
-/**
- * Parrilla de proveedores con reordenado por arrastre (pulsación larga + mover).
- *
- * Implementación: se miden las cajas de cada item (por nombre del proveedor, en coordenadas
- * de ventana) y durante el arrastre se busca el item bajo el dedo; si es otro, se mueve en
- * la lista. Al soltar se avisa por [onDragFinished] para guardar el orden.
- *
- * El RecyclerView original (AutofitRecyclerView) lleva padding lateral de 5dp y sin padding
- * vertical (fragment_home.xml); los propios items aportan el margen de 2dp de su CardView.
- */
-@Composable
-private fun ProviderDragGrid(
+fun ProviderDragGrid(
     apis: List<MainAPI>,
     spanCount: Int,
-    state: androidx.compose.foundation.lazy.grid.LazyGridState,
+    state: LazyGridState = rememberLazyGridState(),
     modifier: Modifier = Modifier,
-    onMove: (List<MainAPI>) -> Unit,
-    onDragFinished: () -> Unit
+    onProviderClick: (MainAPI) -> Unit,
+    onOrderChanged: (List<MainAPI>) -> Unit
 ) {
-    val gridState = state
+    // Lista editable local: el arrastre mueve items en caliente, igual que BrowseAdapter;
+    // una lista nueva desde el padre (submitList) la reinicia
+    var items by remember(apis) { mutableStateOf(apis) }
+
     var draggingName by remember { mutableStateOf<String?>(null) }
 
     // Cajas medidas de cada item (clave = nombre del proveedor; coordenadas de ventana).
@@ -224,13 +100,11 @@ private fun ProviderDragGrid(
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
 
     // Siempre frescos dentro del gesture detector (pointerInput(Unit) no se reinicia al mover)
-    val currentApis by rememberUpdatedState(apis)
-    val currentOnMove by rememberUpdatedState(onMove)
-    val currentOnDragFinished by rememberUpdatedState(onDragFinished)
+    val currentOnOrderChanged by rememberUpdatedState(onOrderChanged)
 
     LazyVerticalGrid(
         columns = GridCells.Fixed(spanCount),
-        state = gridState,
+        state = state,
         contentPadding = PaddingValues(horizontal = 5.dp),
         modifier = modifier
             .fillMaxSize()
@@ -254,7 +128,7 @@ private fun ProviderDragGrid(
                             ?.key
                             ?: return@detectDragGesturesAfterLongPress
 
-                        val list = currentApis
+                        val list = items
                         val from = list.indexOfFirst { it.name == dragging }
                         val to = list.indexOfFirst { it.name == target }
                         if (from >= 0 && to >= 0 && from != to) {
@@ -271,12 +145,12 @@ private fun ProviderDragGrid(
                             }
                             val newList = list.toMutableList()
                             newList.add(to, newList.removeAt(from))
-                            currentOnMove(newList)
+                            items = newList
                         }
                     },
                     onDragEnd = {
                         // Al soltar se guarda el orden nuevo (como clearView() en BrowseAdapter)
-                        if (draggingName != null) currentOnDragFinished()
+                        if (draggingName != null) currentOnOrderChanged(items)
                         draggingName = null
                         dragOffset = Offset.Zero
                     },
@@ -287,11 +161,12 @@ private fun ProviderDragGrid(
                 )
             }
     ) {
-        itemsIndexed(apis, key = { _, api -> api.name }) { _, api ->
+        itemsIndexed(items, key = { _, api -> api.name }) { _, api ->
             ProviderIcon(
                 api = api,
                 dragging = draggingName == api.name,
                 dragOffset = dragOffset,
+                onProviderClick = onProviderClick,
                 modifier = Modifier.onGloballyPositioned { coords ->
                     val topLeft = coords.positionInWindow()
                     val rect = Rect(
@@ -314,12 +189,12 @@ private fun ProviderDragGrid(
  * márgenes 5dp/10dp, la tarjeta del icono (CardView por defecto: radio 2dp y elevación
  * 2dp, fondo con el color propio del proveedor) y el nombre debajo.
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ProviderIcon(
     api: MainAPI,
     dragging: Boolean,
     dragOffset: Offset,
+    onProviderClick: (MainAPI) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = QNTheme.colors
@@ -358,7 +233,7 @@ private fun ProviderIcon(
                 .combinedClickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = ripple(color = colors.textColor, bounded = false),
-                ) { AppNav.navigate(AppNav.routeExplorar(api.name)) }
+                ) { onProviderClick(api) }
                 .padding(horizontal = 5.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {

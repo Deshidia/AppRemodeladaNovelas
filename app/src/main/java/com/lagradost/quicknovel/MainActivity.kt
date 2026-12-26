@@ -51,6 +51,7 @@ import com.lagradost.quicknovel.util.Apis.Companion.getApiSettings
 import com.lagradost.quicknovel.util.Apis.Companion.printProviders
 import com.lagradost.quicknovel.util.BackupUtils.setUpBackup
 import com.lagradost.quicknovel.util.Coroutines
+import com.lagradost.quicknovel.util.CrashReporter
 import com.lagradost.quicknovel.util.Coroutines.ioSafe
 import com.lagradost.quicknovel.util.Coroutines.main
 import com.lagradost.quicknovel.util.InAppUpdater.Companion.runAutoUpdate
@@ -182,7 +183,11 @@ class MainActivity : AppCompatActivity() {
                         if (query.isNullOrBlank()) {
                             AppNav.navigateTab(AppNav.ROUTE_BIBLIOTECA)
                         } else {
-                            AppNav.navigate("biblioteca?providerQuery=${Uri.encode(query)}")
+                            // El original usaba navOptions (popUpTo nav_download + singleTop):
+                            // recortaba la pila y reutilizaba la biblioteca raíz con el filtro.
+                            // Con AppNav.navigate se APILABA una segunda biblioteca y quedaban
+                            // fichas fantasma debajo; se replica la semántica original.
+                            AppNav.navigateTabReset("biblioteca?providerQuery=${Uri.encode(query)}")
                         }
                     }
 
@@ -421,6 +426,36 @@ class MainActivity : AppCompatActivity() {
         setContent {
             QuickNovelTheme {
                 QuickNovelApp(previewViewModel = viewModel)
+            }
+        }
+
+        // Informe de un crash anterior (util/CrashReporter.kt): se ofrece copiarlo con un
+        // toque para poder pegarlo en el chat y clavar el fallo exacto. Es un diálogo de
+        // diagnóstico aparte: no cambia nada de la estética de la app.
+        CrashReporter.readPendingCrash(this)?.let { report ->
+            runOnUiThread {
+                val reportView = android.widget.TextView(this).apply {
+                    text = getString(R.string.crash_report_message) + "\n\n" + report
+                    textSize = 11f
+                    typeface = android.graphics.Typeface.MONOSPACE
+                    setTextIsSelectable(true)
+                    setPadding(48, 32, 48, 32)
+                }
+                val scroll = android.widget.ScrollView(this).apply { addView(reportView) }
+                androidx.appcompat.app.AlertDialog.Builder(this, R.style.AlertDialogCustom)
+                    .setTitle(R.string.crash_report_title)
+                    .setView(scroll)
+                    .setPositiveButton(R.string.crash_report_copy) { dialog, _ ->
+                        CrashReporter.copyToClipboard(this, report)
+                        CrashReporter.clear(this)
+                        showToast(R.string.toast_copied)
+                        dialog.dismiss()
+                    }
+                    .setNegativeButton(R.string.crash_report_discard) { dialog, _ ->
+                        CrashReporter.clear(this)
+                        dialog.dismiss()
+                    }
+                    .show()
             }
         }
 

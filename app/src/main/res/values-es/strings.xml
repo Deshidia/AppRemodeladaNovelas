@@ -452,4 +452,9 @@
     <string name="untranslated_search_prev">Coincidencia anterior</string>
     <string name="untranslated_search_next">Coincidencia siguiente</string>
     <string name="untranslated_search_close">Cerrar búsqueda</string>
+
+    <string name="crash_report_title">Informe de error</string>
+    <string name="crash_report_message">La última vez la app se detuvo de forma inesperada. Copia este informe y pégalo en el chat para poder localizar el fallo exacto.</string>
+    <string name="crash_report_copy">Copiar</string>
+    <string name="crash_report_discard">Descartar</string>
 </resources>

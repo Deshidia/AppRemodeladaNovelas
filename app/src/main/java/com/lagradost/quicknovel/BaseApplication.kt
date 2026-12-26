@@ -14,6 +14,7 @@ import com.lagradost.quicknovel.DataStore.removeKey
 import com.lagradost.quicknovel.DataStore.removeKeys
 import com.lagradost.quicknovel.DataStore.setKey
 import com.lagradost.quicknovel.ui.LibraryRepair
+import com.lagradost.quicknovel.util.CrashReporter
 import java.lang.ref.WeakReference
 
 class BaseApplication : Application(), SingletonImageLoader.Factory, Configuration.Provider  {
@@ -24,6 +25,9 @@ class BaseApplication : Application(), SingletonImageLoader.Factory, Configurati
 
     override fun onCreate() {
         super.onCreate()
+        // Captura los stack traces de los crasheos a un archivo + diálogo para copiarlos al
+        // abrir la app (ver util/CrashReporter.kt). El crash sigue su curso normal.
+        CrashReporter.install(this)
         // Repara una vez por proceso los datos de la biblioteca (tarjetas con el id interno
         // desfasado, la misma novela duplicada entre categorías, entradas huérfanas). En segundo
         // plano para no retrasar el arranque; la biblioteca además espera a que termine antes de

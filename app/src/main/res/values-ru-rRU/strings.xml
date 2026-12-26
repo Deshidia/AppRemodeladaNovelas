@@ -306,4 +306,9 @@
     <string name="more_spacing">Больше отступов</string>
     <string name="less_spacing">Меньше отступов</string>
     <string name="unable_to_inflate">Не удаётся создать интерфейс корректно — КРИТИЧЕСКАЯ ОШИБКА, срочно сообщите %s</string>
+
+    <string name="crash_report_title">Отчёт об ошибке</string>
+    <string name="crash_report_message">В прошлый раз приложение аварийно остановилось. Скопируйте этот отчёт и вставьте его в чат, чтобы можно было найти точную причину.</string>
+    <string name="crash_report_copy">Копировать</string>
+    <string name="crash_report_discard">Отклонить</string>
 </resources>

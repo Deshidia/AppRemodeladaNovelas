@@ -211,4 +211,9 @@
     <string name="download_path_key">download_path_key</string>
     <string name="download_path_pref">İndirme yolu</string>
     <string name="bionic_reading">Biyonik Okuma</string>
+
+    <string name="crash_report_title">Hata raporu</string>
+    <string name="crash_report_message">Uygulama geçen sefer beklenmedik şekilde durdu. Kesin hatayı bulabilmek için bu raporu kopyalayıp sohbete yapıştırın.</string>
+    <string name="crash_report_copy">Kopyala</string>
+    <string name="crash_report_discard">At</string>
 </resources>

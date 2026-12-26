@@ -534,4 +534,9 @@
     <string name="untranslated_search_next">Next match</string>
     <string name="untranslated_search_close">Close search</string>
     <string name="site_verification_title">Complete the site verification</string>
+
+    <string name="crash_report_title">Error report</string>
+    <string name="crash_report_message">The app stopped unexpectedly last time. Copy this report and paste it in the chat so the exact error can be located.</string>
+    <string name="crash_report_copy">Copy</string>
+    <string name="crash_report_discard">Discard</string>
 </resources>
