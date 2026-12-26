@@ -4,9 +4,8 @@ import android.webkit.CookieManager
 import com.fasterxml.jackson.annotation.JsonProperty
 import com.lagradost.quicknovel.*
 import com.lagradost.quicknovel.mvvm.logError
-import com.lagradost.quicknovel.network.BackgroundWebView
+import com.lagradost.quicknovel.network.CloudflareBrowser
 import com.lagradost.quicknovel.network.CloudflareKiller
-import com.lagradost.quicknovel.network.VerificationWebView
 import com.lagradost.quicknovel.util.AppUtils.parseJson
 import com.lagradost.quicknovel.util.Coroutines.ioSafe
 import kotlinx.coroutines.CancellationException
@@ -46,9 +45,9 @@ import kotlin.random.Random
  * Flujo de este proveedor (idéntico al de FuckNovelpiaProvider, ya probado en producción):
  *  - Petición directa OkHttp con la sesión del WebView ([CloudflareKiller.browserSessionHosts]
  *    adjunta cookies + User-Agent del WebView; el interceptor general no la borra nunca).
- *  - Si la respuesta es un intersticial: WebView oculto en ventana ([BackgroundWebView]),
- *    que resuelve solo la fase 1 (la 2 avisa enseguida con un centinela).
- *  - Si el captcha pide a una persona: diálogo visible ([VerificationWebView]) donde la
+ *  - Si la respuesta es un intersticial: WebView oculto en ventana ([CloudflareBrowser]),
+ *    que resuelve solo la fase 1.
+ *  - Si el captcha pide a una persona: diálogo visible ([CloudflareBrowser]) donde la
  *    persona pulsa la imagen una vez; las cookies quedan en el CookieManager del sistema.
  *  - Todo se cachea con TTL (listados 1 min, fichas/TOC 15 min, capítulos 30 min): menos
  *    peticiones → el presupuesto por dirección dura mucho más.
@@ -212,17 +211,6 @@ object RanobesProvider : MainAPI() {
     /** Texto de capítulos: es inmutable */
     private const val CHAPTER_TTL_MS = 30 * 60_000L
 
-    /** Margen del WebView oculto antes de pedir ayuda a la persona.
-     *  La fase 1 (vb_gate) se resuelve sola en ~4 s (dos recargas de 1,2 s + la página
-     *  real); si lo que aparece es el captcha, el centinela avisa antes de este plazo. */
-    private const val HIDDEN_TIMEOUT_S = 20L
-
-    /** Plazo del diálogo visible: una persona resolviendo el captcha con calma. */
-    private const val DIALOG_TIMEOUT_S = 150L
-
-    /** Tras cancelar la verificación no se vuelve a mostrar durante este tiempo. */
-    private const val DIALOG_COOLDOWN_MS = 60_000L
-
     /**
      * Los intersticiales del sitio son diminutos (429: ~1 KB; 503: ~30 KB) y las páginas
      * reales pesan mucho más: por encima de este tamaño no se buscan marcadores.
@@ -233,10 +221,6 @@ object RanobesProvider : MainAPI() {
      *  (ficha, listado, índice de capítulos o capítulo). */
     private const val CONTENT_SELECTOR =
         "#arrticle, h1.title, div.short-cont, ul.chapters-scroll-list, a.read-continue, div.chapters-list"
-
-    /** Centinela que entrega el script del WebView oculto cuando el captcha necesita a
-     *  una persona: así el diálogo salta en ~1 s en vez de esperar el plazo entero. */
-    private const val NEEDS_HUMAN = "__ranobes_needs_human__"
 
     /** Reintentos ante fallos de red puros (timeout, conexión reiniciada, DNS). */
     private const val NETWORK_ATTEMPTS = 3
@@ -249,9 +233,6 @@ object RanobesProvider : MainAPI() {
 
     /** Una sola verificación a la vez (comparten cookies, no deben pisarse) */
     private val browserMutex = Mutex()
-
-    @Volatile
-    private var dialogDismissedAt = 0L
 
     private val listingCache = TtlCache<Document>(LISTING_TTL_MS, maxEntries = 20)
     private val detailCache = TtlCache<Document>(DETAIL_TTL_MS, maxEntries = 8)
@@ -367,24 +348,6 @@ object RanobesProvider : MainAPI() {
         })()
     """.trimIndent()
 
-    /**
-     * Script del WebView oculto: sondea la expresión y entrega el HTML al puente; si
-     * aparece el captcha, entrega el centinela para pedir ayuda cuanto antes.
-     */
-    private fun backgroundScript(): String = """
-        var t = setInterval(function () {
-            try {
-                if (document.getElementById('vb-captcha-shell')) {
-                    clearInterval(t);
-                    NativeAndroid.onElementFound('$NEEDS_HUMAN');
-                    return;
-                }
-                var r = ${pageExpression()};
-                if (r) { clearInterval(t); NativeAndroid.onElementFound(r); }
-            } catch (e) {}
-        }, 500);
-    """.trimIndent()
-
     /** Petición directa OkHttp. Devuelve null si la respuesta es un bloqueo del sitio. */
     private suspend fun requestDirect(url: String): Document? {
         val response = withNetworkRetries("GET $url") { app.get(url) }
@@ -400,35 +363,19 @@ object RanobesProvider : MainAPI() {
     }
 
     /**
-     * Descarga la página en el navegador: primero el WebView oculto en ventana (resuelve
-     * solo la fase 1 y avisa enseguida si hay captcha) y, si hace falta una persona, el
-     * diálogo visible de verificación. Las cookies quedan en el CookieManager del sistema.
+     * Descarga la página en el navegador de [CloudflareKiller]: la ventana solo sale si el sitio
+     * pide un captcha (o Cloudflare no se resuelve solo).
      */
     private suspend fun requestInBrowser(url: String, interactive: Boolean): Document {
-        if (!BackgroundWebView.isAvailable()) {
+        if (!CloudflareBrowser.hasScreen()) {
             throw ErrorLoadingException("Abre la app para completar la verificación de Ranobes.")
         }
-        var html: String? = null
-        try {
-            val hidden = BackgroundWebView.run(
-                url = url,
-                script = backgroundScript(),
-                timeoutSeconds = HIDDEN_TIMEOUT_S,
-            )
-            if (hidden != null && hidden != NEEDS_HUMAN) html = hidden
-        } catch (e: Exception) {
-            logError(e)
-        }
-        if (html == null && interactive &&
-            System.currentTimeMillis() - dialogDismissedAt > DIALOG_COOLDOWN_MS
-        ) {
-            html = VerificationWebView.open(url, pageExpression(), timeoutSeconds = DIALOG_TIMEOUT_S)
-            if (html == null) dialogDismissedAt = System.currentTimeMillis()
-        }
-        if (html == null) {
-            throw ErrorLoadingException("No se completó la verificación de Ranobes. Vuelve a intentarlo.")
-        }
-        CookieManager.getInstance().flush()
+        val html = CloudflareKiller.loadUntil(
+            url,
+            pageExpression(),
+            needsHuman = "!!document.getElementById('vb-captcha-shell')",
+            interactive = interactive
+        ) ?: throw ErrorLoadingException("No se completó la verificación de Ranobes. Vuelve a intentarlo.")
 
         val document = Jsoup.parse(html, url)
         if (isBlockedPage(document, html)) {

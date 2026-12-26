@@ -19,10 +19,9 @@ import com.lagradost.quicknovel.StreamResponse
 import com.lagradost.quicknovel.fixUrl
 import com.lagradost.quicknovel.newEpubResponse
 import com.lagradost.quicknovel.newStreamResponse
-import com.lagradost.quicknovel.network.BackgroundWebView
+import com.lagradost.quicknovel.network.CloudflareBrowser
 import com.lagradost.quicknovel.network.CloudflareKiller
 import com.lagradost.quicknovel.network.LoginWebView
-import com.lagradost.quicknovel.network.VerificationWebView
 import com.lagradost.quicknovel.util.Coroutines.ioSafe
 import com.lagradost.quicknovel.util.PosterUrlRepair
 import kotlinx.coroutines.CancellationException
@@ -220,10 +219,8 @@ class FuckNovelpiaProvider : MainAPI() {
         const val CHAPTER_TTL_MS = 30 * 60_000L
 
         /** Margen del WebView oculto antes de pedir ayuda a la persona. */
-        const val HIDDEN_TIMEOUT_S = 15L
 
         /** Tras cancelar la verificación no se vuelve a mostrar durante este tiempo. */
-        const val DIALOG_COOLDOWN_MS = 60_000L
 
         /** Elementos que demuestran que la página real del sitio ya cargó */
         const val PAGE_SELECTOR = ".card-book, article.row, #chapter-list, a[href*=\"chapter.php\"], " +
@@ -234,8 +231,6 @@ class FuckNovelpiaProvider : MainAPI() {
         /** Una sola verificación a la vez */
         val browserMutex = Mutex()
 
-        @Volatile
-        var dialogDismissedAt = 0L
 
         /** Reintentos ante fallos de red puros (timeout, conexión reiniciada, DNS). */
         const val NETWORK_ATTEMPTS = 3
@@ -421,26 +416,13 @@ class FuckNovelpiaProvider : MainAPI() {
     """.trimIndent()
 
     private suspend fun requestInBrowser(url: String, selector: String, interactive: Boolean): Document {
-        if (!BackgroundWebView.isAvailable()) {
+        if (!CloudflareBrowser.hasScreen()) {
             throw ErrorLoadingException("Abre la app para completar la verificación de FuckNovelpia.")
         }
-        val expression = pageExpression(selector)
-        var html = BackgroundWebView.run(
-            url = url,
-            script = "var t = setInterval(function () { var r = $expression; " +
-                "if (r) { clearInterval(t); NativeAndroid.onElementFound(r); } }, 400);",
-            timeoutSeconds = HIDDEN_TIMEOUT_S,
-        )
-        if (html == null && interactive &&
-            System.currentTimeMillis() - dialogDismissedAt > DIALOG_COOLDOWN_MS
-        ) {
-            html = VerificationWebView.open(url, expression)
-            if (html == null) dialogDismissedAt = System.currentTimeMillis()
-        }
-        if (html == null) {
-            throw ErrorLoadingException("No se completó la verificación de FuckNovelpia. Vuelve a intentarlo.")
-        }
-        CookieManager.getInstance().flush()
+        // La ventana solo sale ante un desafío de Cloudflare que no se resuelva solo: un
+        // timeout por red lenta o un selector ausente ya no interrumpen a nadie
+        val html = CloudflareKiller.loadUntil(url, pageExpression(selector), interactive = interactive)
+            ?: throw ErrorLoadingException("No se completó la verificación de FuckNovelpia. Vuelve a intentarlo.")
 
         val document = Jsoup.parse(html, url)
         if (isBlockedPage(document, html)) {

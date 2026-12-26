@@ -41,7 +41,7 @@ object CookiesUtils {
     }
 
 
-    /** Removes Cloudflare clearance cookies for a host to force a clean bypass. */
+    /** Removes ONLY Cloudflare cookies for a host; login/session cookies are kept. */
     fun clearCookiesForHost(url: HttpUrl) {
         val manager = CookieManager.getInstance()
         val uri = url.toString()
@@ -56,7 +56,9 @@ object CookiesUtils {
             if (!name.isNullOrBlank()) keys.add(name)
         }
 
-        keys.forEach { name ->
+        // Solo las de Cloudflare: borrar el resto cerraba la sesión del sitio (login de
+        // NovelUpdates, etc.) y volvía a saltar la ventana de acceso
+        keys.filter { it == "cf_clearance" || it == "__cf_bm" || it.startsWith("cf_chl") }.forEach { name ->
             val deleteSuffix = "=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/"
 
             manager.setCookie(uri, "$name$deleteSuffix")

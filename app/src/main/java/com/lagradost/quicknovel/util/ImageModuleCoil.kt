@@ -43,21 +43,14 @@ import java.nio.ByteBuffer
  */
 
 class DynamicInterceptor : Interceptor {
-    private val cloudflareKiller by lazy { CloudflareKiller() }
+    private val cloudflareKiller by lazy { CloudflareKiller(resourcesOnly = true) }
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val useIgnore500 = chain.request()
             .header(DefaultImagesHeaders.useIgnore500Header.first) == "true"
 
-        // TODAS las imágenes pasan por CloudflareKiller. Para un host que
-        // no desafía es passthrough (UNA sola petición, igual que antes);
-        // para uno que desafía, se resuelve por WebView en vez de dejar
-        // la imagen muerta. Antes solo lo llevaban los proveedores con
-        // usesCloudFlareKiller=true vía fixPosterHeaders, y cualquier
-        // pantalla que pintara una portada SIN esas cabeceras (tarjetas y
-        // fichas construidas con el constructor directo, biblioteca,
-        // previews) se quedaba con el hueco vacío en cuanto la CDN ponía
-        // el challenge al dispositivo.
+        // Todas las imágenes pasan por CloudflareKiller en modo recurso: adjunta la sesión del
+        // navegador y, si la CDN desafía, lo intenta oculto. Nunca abre ventanas.
         val response = cloudflareKiller.intercept(chain)
         return if (useIgnore500 && response.code == 500) {
             response.newBuilder()

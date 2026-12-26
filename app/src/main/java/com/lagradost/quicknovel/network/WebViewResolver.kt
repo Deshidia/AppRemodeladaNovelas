@@ -89,7 +89,7 @@ class WebViewResolver(
 
         /**
          * El User-Agent por defecto del WebView del sistema — el mismo con el que navegan los
-         * WebView que NO modifican el UA ([BackgroundWebView], LoginWebView, el WebView visible
+         * WebView que NO modifican el UA ([CloudflareBrowser], LoginWebView, el WebView visible
          * de la app). Cloudflare liga la cf_clearance al UA que resolvió el challenge: una
          * réplica OkHttp de una clearance ganada en pantalla tiene que presentarse con ESTE UA,
          * no con el "chromeificado" del bypass desacoplado, o Cloudflare la rechaza (403).

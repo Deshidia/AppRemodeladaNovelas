@@ -41,7 +41,6 @@ abstract class MainAPI {
     // --- Portado del oficial QuickNovel (actualizacion de providers) ---
     fun cloudflareHeaders(
         waitSelector: String? = null,
-        waitScript: String? = null,
         headers: Map<String, String>? = null
     ): Map<String, String> {
         val map = mutableMapOf<String, String>()
@@ -53,9 +52,6 @@ abstract class MainAPI {
         }
         if (waitSelector != null) {
             map[CommonHeaders.cloudflareKillerWaitSelectorHeader] = waitSelector
-        }
-        if (waitScript != null) {
-            map[CommonHeaders.cloudflareKillerWaitScriptHeader] = waitScript.replace(Regex("\\s+"), " ")
         }
         return map
     }

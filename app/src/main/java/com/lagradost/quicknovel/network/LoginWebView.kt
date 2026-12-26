@@ -20,7 +20,7 @@ import kotlin.time.Duration.Companion.seconds
 /**
  * Inicio de sesión en una web mediante un WebView en un diálogo. La app NO ve ni guarda usuario ni
  * contraseña: la persona los escribe directamente en la página (que además resuelve captchas o
- * verificaciones), y la sesión queda en las cookies del sistema, compartidas con [BackgroundWebView].
+ * verificaciones), y la sesión queda en las cookies del sistema, compartidas con [CloudflareBrowser].
  *
  * Se cierra solo en cuanto [isDone] pasa a ser true (p. ej. aparece la cookie de sesión).
  */
@@ -55,7 +55,7 @@ object LoginWebView {
                         // Misma identidad que el WebView de fondo: con el UA de WebView el
                         // desafío de Cloudflare del login no se completa, y la clearance ganada
                         // aquí no valdría para las peticiones posteriores
-                        BackgroundWebView.applyBrowserIdentity(settings, loginUrl)
+                        BrowserIdentity.apply(settings)
                         // Terceros: el captcha (reCAPTCHA / Turnstile) los necesita
                         CookieManager.getInstance().setAcceptCookie(true)
                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)

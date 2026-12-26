@@ -1,37 +1,48 @@
 package com.lagradost.quicknovel.network
 
-import android.net.Uri
 import android.util.Log
 import android.webkit.WebSettings
+import androidx.webkit.UserAgentMetadata
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewFeature
+import com.lagradost.quicknovel.USER_AGENT
 
 /**
- * Identidad de navegador para un WebView que va a pasar por Cloudflare: el UA chromeizado
- * ([BackgroundWebView.userAgent]), anotado como el del host de [url] (la clearance va ligada a
- * él, y es el que adjunta CloudflareKiller a las réplicas OkHttp), y sin la cabecera
- * `X-Requested-With: <paquete de la app>` que Android WebView añade a todas sus peticiones y
- * Chrome no envía.
- *
- * Es una extensión en archivo propio (y no un miembro de BackgroundWebView) para que compile
- * aunque BackgroundWebView.kt no coincida con el esperado; si algún día es miembro, el miembro
- * tiene prioridad. La cabecera se quita por reflexión sobre androidx.webkit: si la librería no
- * está o el WebView del sistema no lo soporta, simplemente no se aplica.
+ * La identidad ÚNICA de todos los WebView que pasan por Cloudflare y de las réplicas OkHttp:
+ * cf_clearance va ligada al User-Agent, así que no puede haber dos.
  */
-fun BackgroundWebView.applyBrowserIdentity(settings: WebSettings, url: String) {
-    val ua = userAgent()
-    settings.userAgentString = ua
-    Uri.parse(url).host?.lowercase()?.let { host ->
-        val bare = host.removePrefix("www.")
-        CloudflareKiller.hostUserAgent[bare] = ua
-        CloudflareKiller.hostUserAgent["www.$bare"] = ua
-        CloudflareKiller.hostUserAgent[host] = ua
-    }
-    runCatching {
-        Class.forName("androidx.webkit.WebSettingsCompat")
-            .getMethod(
-                "setRequestedWithHeaderOriginAllowList",
-                WebSettings::class.java,
-                Set::class.java
+object BrowserIdentity {
+    /** UA del sistema sin las dos marcas que delatan un WebView ("; wv" y "Version/4.0"). */
+    fun userAgent(): String =
+        (WebViewResolver.getSystemUserAgent() ?: USER_AGENT)
+            .replace("; wv)", ")")
+            .replace(" Version/4.0", "")
+            .trim()
+
+    fun apply(settings: WebSettings) {
+        // Los Client Hints (sec-ch-ua) tienen que contar lo mismo que el User-Agent: se leen
+        // antes de cambiarlo y se cambia la marca "Android WebView" por la de Chrome
+        val metadata = runCatching {
+            if (!WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) null
+            else WebSettingsCompat.getUserAgentMetadata(settings)
+        }.getOrNull()
+
+        settings.userAgentString = userAgent()
+
+        if (metadata == null) return
+        runCatching {
+            val brands = metadata.brandVersionList.map { brand ->
+                if (brand.brand != "Android WebView") brand
+                else UserAgentMetadata.BrandVersion.Builder()
+                    .setBrand("Google Chrome")
+                    .setMajorVersion(brand.majorVersion)
+                    .setFullVersion(brand.fullVersion)
+                    .build()
+            }
+            WebSettingsCompat.setUserAgentMetadata(
+                settings,
+                UserAgentMetadata.Builder(metadata).setBrandVersionList(brands).build()
             )
-            .invoke(null, settings, emptySet<String>())
-    }.onFailure { Log.d("BrowserIdentity", "no se pudo quitar X-Requested-With: ${it.message}") }
+        }.onFailure { Log.d("BrowserIdentity", "sin Client Hints propios: ${it.message}") }
+    }
 }
