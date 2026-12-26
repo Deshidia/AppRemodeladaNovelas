@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Zona de contenido del capítulo del lector (migración a Compose de ReadActivity2).
+
+    Este layout contiene SOLO la parte de texto de read_main.xml que se conserva tal cual
+    dentro de un AndroidView de Compose:
+      - real_text: el RecyclerView con el TextAdapter (spans, renderer TTS de ui/roundedbg,
+        marcadores ReaderMark, overscroll...).
+      - read_top_item / read_bottom_item: marcadores de altura cero que usa el scroll exacto
+        del TTS y de la rotación (getTopY/getBottomY de ReadActivity2).
+      - read_overlay: franja inferior con el reloj (TextClock) y la batería.
+
+    El fondo lo pinta Compose (Box con viewModel.backgroundColorLive); por eso esta raíz es
+    transparente. Todo el resto de read_main.xml (toolbar, botones, overlays de estado,
+    panel de ajustes y el menú de términos) vive ahora en Compose (ui/compose/lector) o,
+    el menú de términos, en el host legacy adjuntado a android.R.id.content.
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/reader_content_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <LinearLayout
+        android:id="@+id/reader_lin_container"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:clickable="false"
+        android:focusable="false"
+        android:orientation="vertical">
+
+        <View
+            android:id="@+id/read_top_item"
+            android:layout_width="match_parent"
+            android:layout_height="0dp" />
+
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/real_text"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:paddingLeft="20dp"
+            android:paddingRight="20dp"
+            tools:listitem="@layout/single_text" />
+
+        <View
+            android:id="@+id/read_bottom_item"
+            android:layout_width="match_parent"
+            android:layout_height="0dp" />
+    </LinearLayout>
+
+    <!-- Franja inferior con reloj y batería (visibles según showTime/showBattery del VM) -->
+    <FrameLayout
+        android:id="@+id/read_overlay"
+        android:layout_width="match_parent"
+        android:layout_height="25dp"
+        android:layout_gravity="bottom"
+        android:orientation="horizontal"
+        android:paddingLeft="10dp"
+        android:paddingRight="10dp">
+
+        <TextClock
+            android:id="@+id/read_time_clock"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout_marginStart="20dp"
+            android:format12Hour="hh:mm a"
+            android:format24Hour="HH:mm"
+            android:gravity="center_vertical"
+            android:textColor="@color/readerTextColor"
+            android:textSize="11sp"
+            android:textStyle="bold"
+            tools:ignore="SmallSp"
+            tools:text="20:35" />
+
+        <TextView
+            android:id="@+id/read_battery"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout_marginEnd="20dp"
+            android:gravity="center_vertical|end"
+            android:textColor="@color/readerTextColor"
+            android:textSize="11sp"
+            android:textStyle="bold"
+            tools:ignore="SmallSp"
+            tools:text="80%" />
+    </FrameLayout>
+</FrameLayout>
