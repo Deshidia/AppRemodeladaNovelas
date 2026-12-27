@@ -18,6 +18,8 @@ import com.lagradost.quicknovel.util.DefaultImagesHeaders
 import kotlin.math.absoluteValue
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import org.jsoup.Jsoup
 
@@ -59,6 +61,27 @@ abstract class MainAPI {
     open val rateLimitTime: Long = 0
     val hasRateLimit: Boolean get() = rateLimitTime > 0L
     val rateLimitMutex: Mutex = Mutex()
+
+    /** Instante de la última petición de este proveedor que respetó [rateLimitMutex] ([rateLimitTurn]). */
+    private val rateLimitLastAt = java.util.concurrent.atomic.AtomicLong(0L)
+
+    /**
+     * (Con [rateLimitMutex] tomado) Espera a que hayan pasado [rateLimitTime] desde la última
+     * petición y reserva el turno. La espera va ANTES de la petición: puesta después, el capítulo
+     * que alguien está esperando tardaba rateLimitTime de más en aparecer.
+     */
+    suspend fun rateLimitTurn(now: Long = System.currentTimeMillis()) {
+        val wait = rateLimitLastAt.get() + rateLimitTime - now
+        if (wait > 0) delay(wait)
+        rateLimitLastAt.set(now + wait.coerceAtLeast(0L))
+    }
+
+    /**
+     * El sitio banea la IP si le llegan varios capítulos seguidos en pocos segundos (FuckNovelpia:
+     * «IP Address Restricted · anti-scraping»). El lector entonces solo descarga el capítulo actual
+     * y el siguiente, en vez del actual y tres vecinos.
+     */
+    open val restrictsBulkChapterRequests: Boolean = false
 
     // DECLARE HAS ACCESS TO MAIN PAGE INFORMATION
     open val hasMainPage = false

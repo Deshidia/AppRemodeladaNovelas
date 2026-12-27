@@ -25,6 +25,7 @@ import android.util.Log
 import android.webkit.CookieManager
 import com.lagradost.quicknovel.network.BrowserIdentity
 import com.lagradost.quicknovel.network.CloudflareBrowser
+import com.lagradost.quicknovel.network.CloudflareDetector
 import com.lagradost.quicknovel.network.CloudflareKiller
 import com.lagradost.quicknovel.network.LoginWebView
 import com.lagradost.quicknovel.network.utils.CookiesUtils
@@ -108,6 +109,9 @@ class NovelUpdatesProvider : MainAPI() {
     override val usesCloudFlareKiller = true
     override val rateLimitTime: Long = 1000L
     override val hasMainPage = true
+    // Cloudflare limita las peticiones en cuanto llegan en ráfaga (error 1015, que insistir alarga):
+    // el lector solo precarga el capítulo siguiente
+    override val restrictsBulkChapterRequests = true
 
     /** Última ficha abierta: es el `Referer` natural al abrir un capítulo. */
     @Volatile
@@ -962,23 +966,46 @@ class NovelUpdatesProvider : MainAPI() {
     private fun browserHeaders(): Map<String, String> =
         mapOf("user-agent" to BrowserIdentity.userAgent())
 
-    /** La página pedida, o null si no se consiguió o no es de NovelUpdates. */
-    private suspend fun requestDocument(url: String): Document? = try {
+    /**
+     * La página pedida, o null si no se consiguió o no es de NovelUpdates. Un bloqueo con nombre
+     * (error de Cloudflare, límite de peticiones) lanza [ErrorLoadingException] con lo que hay
+     * que hacer: reintentarlo cada pocos segundos no lo cambia y, en un límite de peticiones, lo alarga.
+     */
+    private suspend fun requestDocument(url: String): Document? {
         pace()
-        val response = app.get(
-            url,
-            // Una descarga o una precarga va marcada: el navegador no le enseña una ventana
-            headers = CloudflareKiller.backgroundHeaders(browserHeaders()),
-            cookies = CookiesUtils.getAllCookiesForUrl(url),
-            referer = "$mainUrl/"
-        )
+        val response = try {
+            app.get(
+                url,
+                // Una descarga o una precarga va marcada: el navegador no le enseña una ventana
+                headers = CloudflareKiller.backgroundHeaders(browserHeaders()),
+                cookies = CookiesUtils.getAllCookiesForUrl(url),
+                referer = "$mainUrl/"
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            dbg("GET falló: ${e.message}")
+            return null
+        }
         dbg("GET ${url.substringAfter(mainUrl)} -> ${response.code}")
-        if (response.code == 200) response.document.takeIf { isRealPage(it) } else null
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        dbg("GET falló: ${e.message}")
-        null
+        if (response.code == 200) return response.document.takeIf { isRealPage(it) }
+        val text = response.text
+        val cfError = CloudflareDetector.errorCode(text)
+        when {
+            cfError != null -> throw ErrorLoadingException(
+                CloudflareDetector.explainError(cfError, "NovelUpdates")
+            )
+            // La página de bloqueo de Cloudflare con su código en el HTML, o sin él
+            CloudflareDetector.isRejection(text) -> throw ErrorLoadingException(
+                "NovelUpdates rechazó esta conexión. Si usas VPN, cambia de servidor o desconéctalo; " +
+                    "en una red distinta suele volver a responder"
+            )
+            response.code == 429 -> throw ErrorLoadingException(
+                "NovelUpdates limitó las peticiones (HTTP 429): demasiadas en poco tiempo. Espera un " +
+                    "minuto antes de seguir; insistir alarga el bloqueo"
+            )
+        }
+        return null
     }
 
     private suspend fun getDocument(url: String): Document =
@@ -993,13 +1020,21 @@ class NovelUpdatesProvider : MainAPI() {
      * para que se sepa qué hacer, en vez de un "no respondió" con la causa en clave interna.
      */
     private fun blockedError(reason: String? = null) = ErrorLoadingException(
-        when (reason) {
-            CloudflareBrowser.NEEDS_PERSON ->
+        when {
+            // Página de error de Cloudflare mientras navegaba: el código dice qué pasa y qué hacer
+            reason != null && reason.startsWith(CloudflareBrowser.CLOUDFLARE_ERROR) ->
+                reason.substringAfter(CloudflareBrowser.CLOUDFLARE_ERROR).toIntOrNull()
+                    ?.let { CloudflareDetector.explainError(it, "NovelUpdates") }
+                    ?: "NovelUpdates no respondió. Vuelve a intentarlo en unos segundos"
+            reason == CloudflareBrowser.BLOCKED ->
+                "NovelUpdates (por Cloudflare) rechazó esta conexión. Si usas VPN, cambia de " +
+                    "servidor o desconéctalo; en una red distinta suele volver a responder"
+            reason == CloudflareBrowser.NEEDS_PERSON ->
                 "NovelUpdates pide la verificación de Cloudflare, que no se puede completar con la " +
                     "app en segundo plano. Ábrela y vuelve a cargarlo: la ventana sale sola."
-            CloudflareBrowser.CANCELLED, CloudflareBrowser.UNFINISHED ->
+            reason == CloudflareBrowser.CANCELLED || reason == CloudflareBrowser.UNFINISHED ->
                 "Verificación de NovelUpdates cancelada o sin completar. Vuelve a cargarlo cuando quieras."
-            null, "" -> "NovelUpdates no respondió. Vuelve a intentarlo en unos segundos"
+            reason.isNullOrEmpty() -> "NovelUpdates no respondió. Vuelve a intentarlo en unos segundos"
             else -> "NovelUpdates no respondió — $reason. Vuelve a intentarlo en unos segundos"
         }
     )
@@ -1043,7 +1078,9 @@ class NovelUpdatesProvider : MainAPI() {
         val host = hostOf(target) ?: "web externa"
 
         return try {
-            WebLinkProvider.fetchPage(target).html
+            // Solo el capítulo: sin adivinar su siguiente (era una petición más a la web del
+            // traductor en cada capítulo); la lista de capítulos ya la trae NovelUpdates
+            WebLinkProvider.fetchPage(target, detectNeighbours = false).html
         } catch (e: ErrorLoadingException) {
             // La redirección recordada puede haber caducado (la web del traductor cambió el
             // capítulo de sitio): se borra para que el próximo intento la resuelva de nuevo
@@ -1066,21 +1103,34 @@ class NovelUpdatesProvider : MainAPI() {
     private suspend fun resolveExternalUrlOnline(extnuUrl: String): String {
         val referer = lastSeriesUrl ?: "$mainUrl/"
         // Vía rápida: solo la cabecera Location, sin descargar la web externa. Va SIN
-        // CloudflareKiller: una redirección no se puede entregar como página
-        if (!CloudflareKiller.isBrowserOnly("www.novelupdates.com")) {
+        // CloudflareKiller: una redirección no se puede entregar como página. Y solo mientras
+        // OkHttp vaya pasando por NovelUpdates: si acaba de pasar el navegador y OkHttp no
+        // ([CloudflareKiller.browserOutperforms]), la petición directa es un 403 perdido
+        if (!CloudflareKiller.isBrowserOnly(NU_HOST) && !CloudflareKiller.browserOutperforms(NU_HOST)) {
+            pace()
             try {
-                val location = MainActivity.app.get(
+                val response = MainActivity.app.get(
                     extnuUrl,
                     headers = browserHeaders(),
                     cookies = CookiesUtils.getAllCookiesForUrl(extnuUrl),
                     referer = referer,
                     allowRedirects = false
-                ).okhttpResponse.header("Location")
+                )
+                val location = response.okhttpResponse.header("Location")
                 if (!location.isNullOrBlank()) {
                     val target = absolutize(location, extnuUrl)
                     if (!target.contains("novelupdates.com", ignoreCase = true)) return target
                 }
+                // Sin redirección: una página de error de Cloudflare ("error code: 1005") llega
+                // igual al navegador, así que se dice en el acto en vez de esperar a que cargue
+                if (response.code >= 400) {
+                    CloudflareDetector.errorCode(response.text)?.let {
+                        throw ErrorLoadingException(CloudflareDetector.explainError(it, "NovelUpdates"))
+                    }
+                }
             } catch (e: CancellationException) {
+                throw e
+            } catch (e: ErrorLoadingException) {
                 throw e
             } catch (e: Exception) {
                 dbg("extnu directo falló: ${e.message}")
@@ -1128,6 +1178,9 @@ class NovelUpdatesProvider : MainAPI() {
     }
 
     private companion object {
+        /** Host con el que CloudflareKiller recuerda qué camino pasa por NovelUpdates. */
+        const val NU_HOST = "www.novelupdates.com"
+
         /** Valor de `rank` de "Activity (Week)"; si cambia, se descubre en la propia página. */
         const val WEEKLY_RANK = "week"
 

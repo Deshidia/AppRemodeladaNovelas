@@ -119,7 +119,13 @@ class WebLinkProvider : MainAPI() {
             }
         }
 
-        suspend fun fetchPage(url: String): WebPage {
+        /**
+         * @param detectNeighbours false cuando solo hace falta el capítulo (NovelUpdates: su lista
+         *   de capítulos ya dice cuál es el siguiente): no se buscan ni se guardan sus enlaces
+         *   contiguos y, sobre todo, no se adivina el "siguiente" probando otra URL —era una
+         *   petición más a la web del traductor en cada capítulo—.
+         */
+        suspend fun fetchPage(url: String, detectNeighbours: Boolean = true): WebPage {
             // Un solo uso: evita descargar dos veces al abrir, pero nunca sirve datos viejos al recargar
             prefetched?.let { (cachedUrl, page) ->
                 prefetched = null
@@ -138,24 +144,26 @@ class WebLinkProvider : MainAPI() {
                 ?: document.title()).trim().ifBlank { host }
 
             // IMPORTANTE: buscar el enlace antes de limpiar el documento (nav/footer se eliminan)
-            val indexUrl = findIndexUrl(document, url)
-            var nextUrl = findAdjacentUrl(document, url, forward = true)
-            var prevUrl = findAdjacentUrl(document, url, forward = false)
+            val indexUrl = if (detectNeighbours) findIndexUrl(document, url) else null
+            var nextUrl = if (detectNeighbours) findAdjacentUrl(document, url, forward = true) else null
+            var prevUrl = if (detectNeighbours) findAdjacentUrl(document, url, forward = false) else null
 
             val html = extractContent(document)
             if (Jsoup.parse(html).text().length < 80) {
                 throw ErrorLoadingException("No content found")
             }
 
-            // Si la web no ofrece un enlace fiable al siguiente, probamos el capítulo +1 de la propia URL.
-            // (El anterior solo se adivina cuando se va hacia atrás, ver guessPrevUrl, para no duplicar peticiones.)
-            if (nextUrl == null) nextUrl = guessAdjacentUrl(url, forward = true)
+            if (detectNeighbours) {
+                // Si la web no ofrece un enlace fiable al siguiente, probamos el capítulo +1 de la propia URL.
+                // (El anterior solo se adivina cuando se va hacia atrás, ver guessPrevUrl, para no duplicar peticiones.)
+                if (nextUrl == null) nextUrl = guessAdjacentUrl(url, forward = true)
 
-            if (nextUrl != null) {
-                setKey(NEXT_FOLDER, url.hashCode().toString(), nextUrl)
-            }
-            if (prevUrl != null) {
-                setKey(PREV_FOLDER, url.hashCode().toString(), prevUrl)
+                if (nextUrl != null) {
+                    setKey(NEXT_FOLDER, url.hashCode().toString(), nextUrl)
+                }
+                if (prevUrl != null) {
+                    setKey(PREV_FOLDER, url.hashCode().toString(), prevUrl)
+                }
             }
 
             setKey(TITLE_FOLDER, url.hashCode().toString(), title)

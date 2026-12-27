@@ -24,7 +24,6 @@ import com.lagradost.quicknovel.network.CloudflareBrowser
 import com.lagradost.quicknovel.network.CloudflareDetector
 import com.lagradost.quicknovel.network.CloudflareKiller
 import com.lagradost.quicknovel.network.LoginWebView
-import com.lagradost.quicknovel.util.Coroutines.ioSafe
 import com.lagradost.quicknovel.util.PosterUrlRepair
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -107,6 +106,8 @@ class FuckNovelpiaProvider : MainAPI() {
     override val lang = "en"
     override val hasMainPage = true
     override val usesCloudFlareKiller = true
+    // Bloquea la IP ante una ráfaga de capítulos («IP Address Restricted · anti-scraping»)
+    override val restrictsBulkChapterRequests = true
 
     override val iconId = R.drawable.icon_fucknovelpia
     override val iconBackgroundId = R.color.subColorBg
@@ -148,6 +149,23 @@ class FuckNovelpiaProvider : MainAPI() {
     /** La persona ha abierto este proveedor: sus búsquedas pueden pedirle la verificación. */
     @Volatile
     private var userBrowsing = false
+
+    /**
+     * Una petición a la web cada [READ_GAP_MS] ([DOWNLOAD_GAP_MS] en descargas y comprobaciones de
+     * fondo). Sin separación, abrir una novela y pasar de capítulo mandaba ocho páginas en dos
+     * segundos, y el sitio responde con su bloqueo de IP por «automated chapter scraping».
+     */
+    private val paceMutex = Mutex()
+    private var lastRequestAt = 0L
+
+    private suspend fun pace() {
+        paceMutex.withLock {
+            val gap = if (CloudflareKiller.inBackground()) DOWNLOAD_GAP_MS else READ_GAP_MS
+            val wait = lastRequestAt + gap - System.currentTimeMillis()
+            if (wait > 0) delay(wait)
+            lastRequestAt = System.currentTimeMillis()
+        }
+    }
 
     private fun logD(message: String) = Log.d("FuckNovelpia", message)
     private fun logE(message: String, error: Throwable? = null) =
@@ -239,6 +257,13 @@ class FuckNovelpiaProvider : MainAPI() {
         /** Una sola verificación a la vez */
         val browserMutex = Mutex()
 
+        /** Separación entre peticiones leyendo o navegando (el lector solo pide el capítulo y el siguiente) */
+        const val READ_GAP_MS = 2_000L
+
+        /** La misma en descargas y comprobaciones de fondo: un centenar de capítulos en un minuto es
+         * justo el «bulk extraction» por el que el sitio bloquea la IP */
+        const val DOWNLOAD_GAP_MS = 5_000L
+
 
         /** Reintentos ante fallos de red puros (timeout, conexión reiniciada, DNS). */
         const val NETWORK_ATTEMPTS = 3
@@ -307,12 +332,6 @@ class FuckNovelpiaProvider : MainAPI() {
          */
         val listingSeenUrls = ConcurrentHashMap<String, MutableSet<String>>()
 
-        /**
-         * Capítulo → capítulo siguiente, rellenado al parsear fichas. Sirve para
-         * precargar el siguiente capítulo mientras se lee (ver [loadHtml]).
-         */
-        val nextChapterUrl = ConcurrentHashMap<String, String>()
-
     }
 
     /**
@@ -373,6 +392,7 @@ class FuckNovelpiaProvider : MainAPI() {
         extract: (Document) -> T,
     ): T {
         if (useCache) cache.get(url)?.let { return it }
+        pace()
         val direct = requestDirect(url)
         if (direct != null) return extract(direct).also { cache.put(url, it) }
 
@@ -411,6 +431,14 @@ class FuckNovelpiaProvider : MainAPI() {
                 raw.close()
                 CloudflareKiller.reject(RESTRICTED_HOST)
                 throw ipRestrictedError()
+            }
+            // Página de error de Cloudflare en texto plano ("error code: 1005"): ni el navegador
+            // pasa por ella, así que no hay verificación que esperar ni ventana que enseñar
+            val cfError = if (code in 200..299) null else CloudflareDetector.errorCode(text)
+            if (cfError != null) {
+                logE("Cloudflare rechazó la petición (error $cfError, HTTP $code): $url")
+                raw.close()
+                throw ErrorLoadingException(CloudflareDetector.explainError(cfError, "FuckNovelpia"))
             }
         }
         if (challenged) {
@@ -934,10 +962,6 @@ class FuckNovelpiaProvider : MainAPI() {
             val imageMarker = if (entry.selectFirst(".chapter-item-flag") != null) " [IMG]" else ""
             ChapterData(name = chapterTitle + imageMarker, url = chapterUrl)
         }
-        // Cada capítulo recuerda cuál es el siguiente, para precargarlo al leer.
-        parsed.zipWithNext().forEach { (actual, siguiente) ->
-            nextChapterUrl[actual.url] = siguiente.url
-        }
         return parsed
     }
 
@@ -1282,17 +1306,12 @@ class FuckNovelpiaProvider : MainAPI() {
         }
     }
 
-    override suspend fun loadHtml(url: String): String? {
-        val html = fetchChapter(url)
-        // Precarga silenciosa del siguiente: nunca muestra la verificación
-        nextChapterUrl[url]?.let { siguiente ->
-            ioSafe {
-                runCatching { fetchChapter(siguiente, interactive = false) }
-                    .onFailure { logD("Precarga del siguiente capítulo falló: $siguiente") }
-            }
-        }
-        return html
-    }
+    /**
+     * Sin precarga del capítulo siguiente: el lector ya carga el actual y el siguiente ([MainAPI]
+     * .restrictsBulkChapterRequests), y antes, con las precargas del lector y una por cada
+     * capítulo cargado, una novela abierta disparaba hasta ocho capítulos en dos segundos.
+     */
+    override suspend fun loadHtml(url: String): String? = fetchChapter(url)
 
     /** Como [loadHtml] pero descargando de nuevo: "Recargar capítulo" no debe servir la caché. */
     override suspend fun reloadHtml(url: String): String? = fetchChapter(url, useCache = false)

@@ -236,6 +236,12 @@ abstract class AbstractBook {
 
     abstract fun expand(last: String): Boolean
 
+    /**
+     * El sitio banea las peticiones automáticas de capítulos ([MainAPI.restrictsBulkChapterRequests]):
+     * el lector solo descarga el actual y el siguiente ([preloadOffsets]).
+     */
+    open val restrictsBulkChapterRequests: Boolean get() = false
+
     @WorkerThread
     @Throws
     protected abstract suspend fun posterBytes(): ByteArray?
@@ -257,7 +263,19 @@ abstract class AbstractBook {
     abstract fun author(): String?
 }
 
+/**
+ * Capítulos que el lector descarga además del actual: cuántos hacia atrás y cuántos hacia
+ * adelante. En los sitios que banean las peticiones automáticas de capítulos solo se precarga el
+ * siguiente: descargar de golpe el anterior y dos por delante, más lo que cada uno disparaba,
+ * era lo que hacía que el sitio viera «descarga automática» y bloqueara la IP.
+ */
+internal fun preloadOffsets(restrictsBulk: Boolean, back: Int, forward: Int): Pair<Int, Int> =
+    if (restrictsBulk) 0 to 1 else back to forward
+
 class QuickBook(val data: QuickStreamData) : AbstractBook() {
+    override val restrictsBulkChapterRequests: Boolean
+        get() = Apis.getApiFromNameNull(data.meta.apiName)?.restrictsBulkChapterRequests == true
+
     override fun resolveUrl(url: String): String {
         return Apis.getApiFromNameNull(data.meta.apiName)?.fixUrl(url) ?: url
     }
@@ -881,9 +899,12 @@ class ReadActivityViewModel : ViewModel() {
         notify: Boolean = true,
         postLoading: Boolean = false,
     ) {
-        val range =
-            if(!notify) (index - initPaddingBottom..index + initPaddingTop)
-            else (index - chapterPaddingBottom..index + chapterPaddingTop)
+        val (back, forward) = preloadOffsets(
+            ::book.isInitialized && book.restrictsBulkChapterRequests,
+            if (!notify) initPaddingBottom else chapterPaddingBottom,
+            if (!notify) initPaddingTop else chapterPaddingTop
+        )
+        val range = (index - back..index + forward)
 
         // El capítulo actual va PRIMERO: los proveedores con límite de peticiones (NovelUpdates)
         // serializan las cargas, y si una precarga de un capítulo vecino se atasca detrás de un
@@ -897,7 +918,11 @@ class ReadActivityViewModel : ViewModel() {
     }
 
     private fun updateIndex(index: Int) {
-        val range = (index - chapterPaddingBottom .. index + chapterPaddingTop)
+        val (back, forward) = preloadOffsets(
+            ::book.isInitialized && book.restrictsBulkChapterRequests,
+            chapterPaddingBottom, chapterPaddingTop
+        )
+        val range = (index - back .. index + forward)
         val needToLoad = range.any { !requested.contains(it) }
         if (needToLoad)
             ioSafe {

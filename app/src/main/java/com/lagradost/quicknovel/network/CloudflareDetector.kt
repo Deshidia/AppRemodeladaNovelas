@@ -36,6 +36,33 @@ object CloudflareDetector {
     )
     private val TITLE = Regex("<title[^>]*>([^<]*)</title>", RegexOption.IGNORE_CASE)
 
+    /** El código en una página de error de Cloudflare: "error code: 1005" en texto plano o "Error code 1020" en su HTML. */
+    private val ERROR_CODE = Regex("error code:?\\s*(\\d{4})", RegexOption.IGNORE_CASE)
+
+    /** Código del error de Cloudflare en [bodySample], si la página es una de las suyas. */
+    fun errorCode(bodySample: String): Int? =
+        ERROR_CODE.find(bodySample)?.groupValues?.get(1)?.toIntOrNull()
+
+    /**
+     * Qué significa una página de error de Cloudflare, dicho para quien lee
+     * (https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-1xxx-errors/).
+     */
+    fun explainError(code: Int, site: String): String = when (code) {
+        1005 -> "Cloudflare denegó el acceso a $site (error 1005): el sitio vetó la red por la que sale " +
+            "esta conexión (el proveedor del VPN o el operador), no a la app. Cambia de servidor VPN, " +
+            "desconéctalo o usa otra red."
+        1006, 1007, 1008 -> "Cloudflare denegó el acceso a $site (error $code): el sitio vetó esta " +
+            "dirección IP. Cambia de servidor VPN, desconéctalo o usa otra red."
+        1010 -> "Cloudflare denegó el acceso a $site (error 1010): el sitio rechaza la identificación " +
+            "de este navegador."
+        1015 -> "Cloudflare limitó las peticiones a $site (error 1015): demasiadas en poco tiempo. " +
+            "Espera un rato antes de volver; insistir alarga el bloqueo."
+        1020 -> "Cloudflare denegó el acceso a $site (error 1020): una regla del sitio prohíbe esta " +
+            "petición. Prueba desde otra red u otro servidor VPN."
+        else -> "Cloudflare denegó el acceso a $site (error $code). Vuelve a intentarlo más tarde " +
+            "o cambia de red."
+    }
+
     /** ¿La página con la que el sitio avisa de que ha bloqueado a quien pide? Nada que resolver. */
     fun isRejection(bodySample: String): Boolean {
         val body = bodySample.lowercase()
@@ -66,6 +93,16 @@ object CloudflareDetector {
             // El rechazo propio del sitio manda sobre "es Cloudflare": delante está, pero la
             // página la ha escrito el sitio y devuelve la misma a cualquier navegador
             if (isRejection(body)) return CloudflareVerdict.REJECTED
+            // Vetados de Cloudflare por red o por IP (1000–1008, 1012) y su límite de peticiones
+            // (1015): el navegador sale por la misma dirección y recibe lo mismo; abrirlo era
+            // solo una espera más y un "no respondió" sin causa. Los demás (1010, 1020) dependen
+            // del navegador, que sí puede pasar
+            errorCode(bodySample)?.let { cf ->
+                return when (cf) {
+                    in 1000..1008, 1012, 1015 -> CloudflareVerdict.REJECTED
+                    else -> if (cloudflare) CloudflareVerdict.BLOCKED else CloudflareVerdict.PASS
+                }
+            }
             return if (cloudflare) CloudflareVerdict.BLOCKED else CloudflareVerdict.PASS
         }
         // En un 2xx se exigen DOS señales: las páginas normales llevan scripts /cdn-cgi/

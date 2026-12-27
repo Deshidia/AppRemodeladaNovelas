@@ -60,13 +60,13 @@ object CloudflareBrowser : BrowserEngine {
     private const val PAGE_TIMEOUT_MS = 30_000L
 
     /** Oculto, con la app en primer plano y alguien delante: si no pasa, se le enseña la ventana. */
-    private const val HIDDEN_MS = 10_000L
+    private const val HIDDEN_MS = 6_000L
 
     /** Sin nadie a quien preguntar (app en segundo plano, descargas): solo margen antes de rendirse. */
-    private const val HIDDEN_SILENT_MS = 16_000L
+    private const val HIDDEN_SILENT_MS = 12_000L
 
     /** Este sitio ya pidió ayuda hace poco: casi seguro vuelve a pedirla, no hacer esperar. */
-    private const val HIDDEN_REPEAT_MS = 5_000L
+    private const val HIDDEN_REPEAT_MS = 4_000L
     private const val HUMAN_MEMORY_MS = 10 * 60_000L
     private const val SELECTOR_TIMEOUT_MS = 10_000L
     private const val NO_REDIRECT_MS = 8_000L
@@ -88,6 +88,10 @@ object CloudflareBrowser : BrowserEngine {
     const val NEEDS_PERSON = "requiere verificación manual"
     const val CANCELLED = "verificación cancelada"
     const val UNFINISHED = "verificación sin completar"
+    /** Cloudflare rechazó esta conexión con una de sus páginas de bloqueo ("Attention Required", "Access denied"). */
+    const val BLOCKED = "Cloudflare ha bloqueado esta petición"
+    /** Página de error de Cloudflare con código; va seguida del código (1005, 1015…), que dice qué hacer. */
+    const val CLOUDFLARE_ERROR = "error de Cloudflare "
 
     private val STATIC_EXTENSIONS = listOf(
         ".css", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico",
@@ -186,10 +190,16 @@ object CloudflareBrowser : BrowserEngine {
             }
         }
 
-    /** ¿Este sitio está en pausa para una petición que puede (o no) pedir ventana? */
+    /**
+     * ¿Este sitio está en pausa para una petición que puede (o no) pedir ventana? La pausa de las
+     * peticiones de fondo existe para que una descarga o una precarga no vuelva a esperar ni a
+     * pedir lo mismo en vano; una petición de la interfaz la ignora, porque detrás hay alguien
+     * que acaba de cambiar de red o de servidor VPN y recarga a propósito (la ventana que
+     * canceló no vuelve a salir igual: ver [navigate]).
+     */
     private fun paused(origin: String, wantsWindow: Boolean): Boolean =
-        (cooldownUntil[origin] ?: 0L) > now() ||
-                (!wantsWindow && (silentUntil[origin] ?: 0L) > now())
+        !wantsWindow &&
+            ((cooldownUntil[origin] ?: 0L) > now() || (silentUntil[origin] ?: 0L) > now())
 
     // ------------------------------------------------------------------------------- Pestañas
 
@@ -275,6 +285,13 @@ object CloudflareBrowser : BrowserEngine {
             return tab.mutex.withLock { open(request.url)?.snapshot() }
         }
 
+        // La pestaña fría solo necesita una página del sitio desde la que lanzar su fetch():
+        // /robots.txt pesa nada, mientras que la portada tardaba segundos en cargar, y con el
+        // selector de la petición encima, aguantaba otros diez esperando un elemento que no trae
+        suspend fun warm(): Boolean =
+            navigate(tab.page(request.url), tab.origin + "/robots.txt", null,
+                Spec(interactive = spec.interactive, block = spec.block)) is Outcome.Ready
+
         var direct: BrowserPage? = null
         val ready = tab.mutex.withLock {
             val page = tab.page(request.url)
@@ -282,7 +299,7 @@ object CloudflareBrowser : BrowserEngine {
             if (document) {
                 direct = open(request.url)?.snapshot()
                 direct != null
-            } else open(tab.origin + "/") != null
+            } else warm()
         }
         direct?.let { return it }
         if (!ready) return null
@@ -297,9 +314,8 @@ object CloudflareBrowser : BrowserEngine {
             val solved = tab.mutex.withLock {
                 if (page.generation != generation) return@withLock null
                 tab.warm = false
-                if (document) open(request.url)?.snapshot()
-                else {
-                    open(tab.origin + "/")
+                if (document) open(request.url)?.snapshot() else {
+                    warm()
                     null
                 }
             }
@@ -405,7 +421,7 @@ object CloudflareBrowser : BrowserEngine {
                         // Solo la petición que iba a pedir ayuda frena al sitio: la portada de
                         // un listado no frena la ficha que sí la pedía
                         val pause = if (spec.interactive) Pause.ALL else Pause.NONE
-                        return fail("Cloudflare ha bloqueado esta petición", pause)
+                        return fail(BLOCKED, pause)
                     }
 
                     "rejected" -> {
@@ -413,6 +429,16 @@ object CloudflareBrowser : BrowserEngine {
                         // deja de insistir con el navegador un rato
                         CloudflareKiller.reject(Uri.parse(url).host ?: site)
                         return fail("$site ha bloqueado las peticiones de esta red", Pause.ALL)
+                    }
+
+                    // Página de error de Cloudflare con código (1005: red vetada, 1015: límite de
+                    // peticiones): llega igual al navegador que a OkHttp; nada que esperar
+                    else -> if (state.startsWith("cferror")) {
+                        val code = state.substringAfter("cferror").toIntOrNull()
+                        if (code != null && (code in 1000..1008 || code == 1015)) {
+                            CloudflareKiller.reject(Uri.parse(url).host ?: site)
+                        }
+                        return fail("$CLOUDFLARE_ERROR$code", Pause.ALL)
                     }
                 }
 
@@ -690,7 +716,7 @@ object CloudflareBrowser : BrowserEngine {
             }
         }
 
-        /** loading | challenge | blocked (Cloudflare) | rejected (el sitio) | human | ready | waiting */
+        /** loading | challenge | blocked (Cloudflare) | rejected (el sitio) | cferrorNNNN (página de error de Cloudflare) | human | ready | waiting */
         suspend fun probe(spec: Spec): String = eval(
             """
             (function(){try{
@@ -698,6 +724,9 @@ object CloudflareBrowser : BrowserEngine {
               var t=(document.title||'').toLowerCase();
               if(window._cf_chl_opt||t==='just a moment...'||document.querySelector(
                 '#challenge-form,#challenge-running,#challenge-stage,#cf-challenge-running'))return 'challenge';
+              // "error code: 1005" en texto plano, o el código dentro de #cf-error-details
+              var d=document.body?document.body.innerText:'',m=/error code:?\s*(\d{4})/i.exec(d);
+              if(m&&(document.querySelector('#cf-error-details')||/text\/plain/i.test(document.contentType)))return 'cferror'+m[1];
               if(t.indexOf('attention required')===0&&document.querySelector('#cf-error-details'))return 'blocked';
               if(t.indexOf('access denied')===0&&document.querySelector('#cf-error-details'))return 'blocked';
               if(${spec.blocked})return 'rejected';

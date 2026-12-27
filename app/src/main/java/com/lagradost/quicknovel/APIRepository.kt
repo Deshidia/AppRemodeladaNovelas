@@ -324,8 +324,7 @@ class APIRepository(val api: MainAPI) {
      * */
     suspend fun loadHtml(url: String, forceReload: Boolean = false): String? {
         return try {
-            val fixed = api.fixUrl(url)
-            (if (forceReload) api.reloadHtml(fixed) else api.loadHtml(fixed))?.removeAds()
+            loadHtmlDetailed(url, forceReload)
         } catch (e: CloudflareBlockedException) {
             // Bloqueo de Cloudflare: no es un fallo transitorio (reintentar en segundos no cambia
             // nada) y el mensaje específico es el que tiene que ver la persona en el lector.
@@ -337,6 +336,16 @@ class APIRepository(val api: MainAPI) {
             logError(e)
             null
         }
+    }
+
+    /**
+     * Igual que [loadHtml] pero sin tragarse los errores del proveedor. La usa el lector online, que
+     * los convierte en un mensaje claro en el acto; [loadHtml] los convierte en `null` para las
+     * descargas, que los reintentan.
+     */
+    suspend fun loadHtmlDetailed(url: String, forceReload: Boolean = false): String? {
+        val fixed = api.fixUrl(url)
+        return (if (forceReload) api.reloadHtml(fixed) else api.loadHtml(fixed))?.removeAds()
     }
 
     suspend fun loadReviews(

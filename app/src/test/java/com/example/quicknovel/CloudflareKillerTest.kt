@@ -176,6 +176,34 @@ class CloudflareKillerTest {
         assertEquals(1, browser.requests.size)
     }
 
+    /**
+     * Medido en vivo el 2026-12-27 con una red vetada: NovelUpdates responde 403 en texto plano.
+     * Antes se tomaba por desafío: WebView, una espera de 10–16 s y un "no respondió" sin causa.
+     */
+    @Test
+    fun cloudflareAsnBanNeverOpensTheBrowser() {
+        val browser = FakeBrowser()
+        val server = Server(403, "error code: 1005", CLOUDFLARE)
+        repeat(3) { assertEquals(403 to "error code: 1005", call(browser, server)) }
+        assertTrue(browser.requests.isEmpty())
+        // Tres peticiones y tres respuestas: ni ventana ni espera, y el host queda marcado
+        assertEquals(3, server.seen.size)
+        assertTrue(CloudflareKiller.isRejected("www.novelupdates.com"))
+    }
+
+    @Test
+    fun browserVictoryIsRememberedForThePathsWithoutInterceptor() {
+        val browser = FakeBrowser()
+        val host = "www.novelupdates.com"
+        assertFalse(CloudflareKiller.browserOutperforms(host))
+        // OkHttp no pasa y el navegador sí
+        assertEquals(200, call(browser, Server(403, "denied", CLOUDFLARE)).first)
+        assertTrue(CloudflareKiller.browserOutperforms(host))
+        // OkHttp vuelve a pasar: ya no hay motivo de evitar las peticiones directas
+        assertEquals(200, call(browser, Server(200, "ok", CLOUDFLARE)).first)
+        assertFalse(CloudflareKiller.browserOutperforms(host))
+    }
+
     @Test
     fun backgroundRequestsNeverOpenAWindow() {
         val browser = FakeBrowser()

@@ -35,6 +35,11 @@ import kotlin.coroutines.coroutineContext
  * 4. Si el SITIO (no Cloudflare) responde con su propia página de bloqueo —FuckNovelpia y su
  *    "403 — IP Address Restricted"—, durante [REJECTED_MS] no se vuelve a intentar con el
  *    navegador: es el sitio el que no quiere estas peticiones y ninguna verificación lo cambia.
+ *    Lo mismo una página de error de Cloudflare que vetan la red o la IP ("error code: 1005") o su
+ *    límite de peticiones (1015): el navegador sale por la misma conexión y recibe lo mismo.
+ * 5. Cuando el navegador acaba de pasar y OkHttp no, [browserOutperforms] se lo dice a los
+ *    caminos sin interceptor (una redirección resuelta solo con su cabecera) para no gastar en
+ *    vano una petición directa.
  *
  * La ventana visible solo la abre el navegador, y solo si el desafío no se resuelve solo.
  * Nunca se borran cookies: borrarlas cerraba la sesión y obligaba a verificar de nuevo.
@@ -53,6 +58,7 @@ class CloudflareKiller(
 
         private val browserOnlyUntil = ConcurrentHashMap<String, Long>()
         private val browserSuccessAt = ConcurrentHashMap<String, Long>()
+        private val directSuccessAt = ConcurrentHashMap<String, Long>()
         private val resourceSolvedAt = ConcurrentHashMap<String, Long>()
 
         /** Host (sin "www.") → (caducidad, redes activas al ser rechazado). */
@@ -79,9 +85,20 @@ class CloudflareKiller(
         fun isBrowserOnly(host: String): Boolean =
             (browserOnlyUntil[host] ?: 0L) > System.currentTimeMillis()
 
+        /**
+         * Cierto cuando el navegador pasó hace menos de [LEARN_WINDOW_MS] y desde entonces OkHttp no
+         * ha conseguido nada de este host: para los caminos que van SIN interceptor (la vía rápida
+         * de una redirección) es la señal de no gastar una petición directa que casi seguro es un 403.
+         */
+        fun browserOutperforms(host: String, now: Long = System.currentTimeMillis()): Boolean {
+            val browserAt = browserSuccessAt[host] ?: return false
+            return now - browserAt < LEARN_WINDOW_MS && browserAt > (directSuccessAt[host] ?: 0L)
+        }
+
         fun resetState() {
             browserOnlyUntil.clear()
             browserSuccessAt.clear()
+            directSuccessAt.clear()
             resourceSolvedAt.clear()
             rejectedHosts.clear()
         }
@@ -196,6 +213,8 @@ class CloudflareKiller(
             // se olvida el rechazo y se sigue como siempre
             else -> rejectedHosts.remove(host)
         }
+        // OkHttp pasa sin navegador: mientras siga así, no hay motivo de darle la razón al navegador
+        if (verdict == CloudflareVerdict.PASS && response.isSuccessful) directSuccessAt[host] = clock()
 
         val missingContent = verdict == CloudflareVerdict.PASS && selector != null &&
                 response.isSuccessful && !hasSelector(response, selector)

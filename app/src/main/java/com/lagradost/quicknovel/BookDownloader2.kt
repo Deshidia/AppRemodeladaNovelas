@@ -551,8 +551,10 @@ object BookDownloader2Helper {
         // así que la caché se identifica por la URL del capítulo y no por su posición.
         val fileIndex = if (meta.apiName == WebLinkProvider.NAME) chapter.url.hashCode() else index
         val path = getFilePath(meta, fileIndex)
-        val downloaded =
-            downloadIndividualChapter(path, getApiFromName(meta.apiName), chapter, forceReload)
+        // Lo pide quien lee: si Cloudflare pide una verificación, la ventana puede salir sobre el lector
+        val downloaded = downloadIndividualChapter(
+            path, getApiFromName(meta.apiName), chapter, forceReload, reader = true
+        )
         // Al recargar, si la descarga falla el archivo viejo sigue ahí: leerlo sin avisar haría
         // creer que se ha recargado cuando en realidad se muestra lo mismo de antes.
         if (forceReload && !downloaded) {
@@ -692,12 +694,33 @@ object BookDownloader2Helper {
         return true
     }
 
+    /** Intentos del lector online y pausa entre ellos: nadie espera 30 s ante un error con causa. */
+    private const val READER_TRIES = 2
+    private const val READER_RETRY_MS = 1_000L
+
+    /**
+     * En el lector, el sitio pide a una persona y la app está en segundo plano (no hay ventana
+     * que enseñar): dicho así, en vez de un "Error loading chapter" sin más.
+     */
+    private fun readerNeedsVerification(url: String): ErrorLoadingException? =
+        ErrorLoadingException(
+            "El sitio (${Uri.parse(url).host ?: url}) pide la verificación de Cloudflare y no puede " +
+                "completarse con la app en segundo plano. Ábrela y recarga el capítulo: la ventana sale sola."
+        ).takeIf { CloudflareBrowser.lastFailure(url) == CloudflareBrowser.NEEDS_PERSON }
+
     suspend fun downloadIndividualChapter(
         filepath: String,
         api: APIRepository,
         data: ChapterData,
         forceReload: Boolean = false,
-        maxTries: Int = 5
+        maxTries: Int = 5,
+        /**
+         * Capítulo que una persona está esperando (lectura online). Va sin [CloudflareKiller.background]:
+         * si Cloudflare pide una verificación, el navegador puede enseñarle la ventana sobre el lector.
+         * Y un error con causa (bloqueo de IP, límite de peticiones, página cambiada) no se reintenta
+         * cada 5 s: sale en el acto con su mensaje, que es lo que ve quien lee.
+         */
+        reader: Boolean = false
     ): Boolean = withContext(Dispatchers.IO) {
         val rFile = File(filepath)
         if (rFile.exists() && rFile.length() > 0 && !forceReload) {
@@ -706,34 +729,54 @@ object BookDownloader2Helper {
         rFile.parentFile?.mkdirs()
         if (rFile.isDirectory) rFile.delete()
         val rateLimit = api.rateLimitTime > 0
-        for (i in 0..maxTries) {
-            if (rateLimit) {
-                api.api.rateLimitMutex.lock()
-            }
-            try {
+        val attempts = if (reader) READER_TRIES else maxTries + 1
+        var failure: Throwable? = null
+        for (attempt in 0 until attempts) {
+            if (rateLimit) api.api.rateLimitMutex.lock()
+            val page = try {
+                // (Con el mutex tomado) la pausa de ritmo va ANTES de la petición: después, el
+                // capítulo que alguien espera tardaba rateLimitTime de más en aparecer
+                if (rateLimit) api.api.rateLimitTurn()
+                if (reader) api.loadHtmlDetailed(data.url, forceReload)
                 // Descarga: si Cloudflare pide una persona, el navegador no abre ventana; la
                 // verificación se hace desde la interfaz ([CloudflareKiller.background])
-                val page = CloudflareKiller.background { api.loadHtml(data.url, forceReload) }
-
-                if (!page.isNullOrBlank()) {
-                    rFile.createNewFile() // only create the file when actually needed
-                    rFile.writeText("${data.name}\n${page}")
-                    if (api.rateLimitTime > 0) {
-                        delay(api.rateLimitTime)
-                    }
-                    return@withContext true
-                } else {
-                    if (verificationNeeded(data.url)) return@withContext false
-                    delay(5000) // ERROR
-                    if (api.rateLimitTime > 0) {
-                        delay(api.rateLimitTime)
-                    }
-                }
+                else CloudflareKiller.background { api.loadHtml(data.url, forceReload) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ErrorLoadingException) {
+                // El proveedor ya sabe por qué: reintentarlo cada 5 s no lo arregla y, con
+                // Cloudflare de por medio, insistir puede alargar el bloqueo
+                failure = e
+                null
+            } catch (e: Exception) {
+                failure = e
+                null
+            } finally {
+                if (rateLimit) api.api.rateLimitMutex.unlock()
             }
-            finally {
-                if (rateLimit) {
-                    api.api.rateLimitMutex.unlock()
+
+            if (!page.isNullOrBlank()) {
+                rFile.createNewFile() // only create the file when actually needed
+                rFile.writeText("${data.name}\n${page}")
+                return@withContext true
+            }
+            // Fallo con causa definitiva: reintentar no lo cambia. En el lector no hace falta
+            // registrarlo aquí: queda registrado donde se convierte en su mensaje (safeApiCall)
+            if (failure is ErrorLoadingException) {
+                if (reader) throw failure
+                logError(failure)
+                return@withContext false
+            }
+            if (reader) {
+                // Solo un reintento rápido ante un fallo de red; con la causa, nunca un mensaje genérico
+                if (attempt == attempts - 1) {
+                    throw (failure ?: readerNeedsVerification(data.url)
+                        ?: ErrorLoadingException("Error loading chapter"))
                 }
+                delay(READER_RETRY_MS)
+            } else {
+                if (verificationNeeded(data.url)) return@withContext false
+                delay(5000) // ERROR
             }
         }
         return@withContext false
@@ -1180,8 +1223,9 @@ object BookDownloader2 {
         if (streamResultMutex.isLocked) return@ioSafe
         streamResultMutex.withLock {
             val api = getApiFromName(card.apiName)
-            // Trabajo de fondo: si Cloudflare pide una persona, no se le enseña una ventana
-            val data = CloudflareKiller.background { api.load(card.source) }
+            // Lo abre una persona (biblioteca, historial, descargas): si Cloudflare pide una
+            // verificación, puede pedírsela con su ventana
+            val data = api.load(card.source)
 
             if (data is com.lagradost.quicknovel.mvvm.Resource.Success) {
                 stream(data.value, card.apiName)
