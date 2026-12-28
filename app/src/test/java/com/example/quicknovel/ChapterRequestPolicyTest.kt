@@ -13,20 +13,20 @@ import org.junit.Test
  */
 class ChapterRequestPolicyTest {
     @Test
-    fun readerOfASiteThatBansBurstsPreloadsOnlyTheNextChapter() {
+    fun readerOfASiteThatBansBurstsDoesNotPreload() {
         // Por defecto (otro proveedor): un capítulo atrás y dos adelante, como siempre
         assertEquals(1 to 2, preloadOffsets(restrictsBulk = false, back = 1, forward = 2))
         assertEquals(1 to 1, preloadOffsets(restrictsBulk = false, back = 1, forward = 1))
-        // Con ráfagas baneadas: ni el anterior ni dos por delante; solo el siguiente
-        assertEquals(0 to 1, preloadOffsets(restrictsBulk = true, back = 1, forward = 2))
-        assertEquals(0 to 1, preloadOffsets(restrictsBulk = true, back = 1, forward = 1))
+        // Con ráfagas baneadas: ni el anterior ni el siguiente; solo el actual
+        assertEquals(0 to 0, preloadOffsets(restrictsBulk = true, back = 1, forward = 2))
+        assertEquals(0 to 0, preloadOffsets(restrictsBulk = true, back = 1, forward = 1))
     }
 
     @Test
     fun preloadRangeAroundTheCurrentChapter() {
-        // índice 10, por defecto: 9..12; con la restricción: 10..11
+        // índice 10, por defecto: 9..12; con la restricción: solo 10
         val (back, forward) = preloadOffsets(restrictsBulk = true, back = 1, forward = 2)
-        assertEquals(10..11, (10 - back)..(10 + forward))
+        assertEquals(10..10, (10 - back)..(10 + forward))
         val (b, f) = preloadOffsets(restrictsBulk = false, back = 1, forward = 2)
         assertEquals(9..12, (10 - b)..(10 + f))
     }

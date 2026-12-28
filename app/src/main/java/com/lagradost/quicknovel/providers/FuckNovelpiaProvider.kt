@@ -20,10 +20,14 @@ import com.lagradost.quicknovel.StreamResponse
 import com.lagradost.quicknovel.fixUrl
 import com.lagradost.quicknovel.newEpubResponse
 import com.lagradost.quicknovel.newStreamResponse
+import com.lagradost.quicknovel.network.BrowserIdentity
 import com.lagradost.quicknovel.network.CloudflareBrowser
 import com.lagradost.quicknovel.network.CloudflareDetector
 import com.lagradost.quicknovel.network.CloudflareKiller
+import com.lagradost.quicknovel.network.CloudflareVerdict
 import com.lagradost.quicknovel.network.LoginWebView
+import com.lagradost.quicknovel.network.utils.CookiesUtils
+import com.lagradost.quicknovel.util.CommonHeaders
 import com.lagradost.quicknovel.util.PosterUrlRepair
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -42,15 +46,18 @@ import kotlin.random.Random
  * 1:1 con el de la portada `?page=N`; medido el 2026-12-04 alineando las 24
  * primeras tarjetas), fichas con #chapter-list y texto en chapter.php.
  *
- * Cloudflare: cualquier página puede llegar con verificación. Todas pasan por [fetchPage]:
- * petición directa con la sesión del navegador, WebView oculto y, si la verificación pide
- * intervención, un diálogo visible donde la completa la persona. El interceptor general no
- * borra ni renueva cookies de estos hosts ([CloudflareKiller.browserSessionHosts]).
+ * Cloudflare: cualquier página puede llegar con verificación. Todas pasan por [fetchPage], que
+ * va por el interceptor general ([CloudflareKiller]) como el proveedor Nova: OkHttp primero;
+ * si Cloudflare desafía, lo resuelve el navegador real (oculto y, si la verificación pide
+ * intervención, un diálogo visible donde la completa la persona) y desde entonces las páginas
+ * de este host salen de su pestaña con fetch(), sin volver a pedir la verificación en cada
+ * capítulo. Así no hay ni el re-desafío de cada carga ni el bloqueo de IP por «automated
+ * chapter scraping».
  *
  * BLOQUEO DE IP (medido 2026-12-26): el sitio responde "403 — IP Address Restricted" —"Anti
  * scraping", "Automated Scraping / Bulk Content Extraction"— a una IP desde la que ha visto
  * descargas masivas o a una VPN compartida. Va detrás de Cloudflare pero NO es un desafío: lo
- * recibe igual cualquier navegador. Se reconoce en [requestDirect] y se dice claro en el acto,
+ * recibe igual cualquier navegador. Se reconoce en [requestPage] y se dice claro en el acto,
  * sin WebView, sin ventana y sin reintentos hasta que cambia la red.
  *
  * CAMBIO DE LA WEB (medido 2026-12-11): el listado canónico ahora es
@@ -142,13 +149,33 @@ class FuckNovelpiaProvider : MainAPI() {
         )
     )
 
-    init {
-        CloudflareKiller.browserSessionHosts.addAll(listOf("fucknovelpia.com", "raw-fucknovelpia.com"))
-    }
+    /**
+     * Este proveedor NO usa `CloudflareKiller.browserSessionHosts`: pasa por el interceptor
+     * general, igual que el proveedor Nova. Así CloudflareKiller resuelve el desafío UNA vez
+     * (oculto y, si la web pide una persona, con su ventana) y desde entonces sirve las páginas
+     * de este host desde la pestaña del navegador con fetch(), con su sesión y su huella, sin
+     * volver a pedir la verificación en cada capítulo. El flujo anterior (petición directa +
+     * WebView del proveedor) re-desafiaba con cada carga, tardaba segundos y acababa con el
+     * bloqueo de IP por «automated chapter scraping».
+     */
 
     /** La persona ha abierto este proveedor: sus búsquedas pueden pedirle la verificación. */
     @Volatile
     private var userBrowsing = false
+
+    /**
+     * Ficha de la novela abierta: es el `Referer` natural de sus capítulos, como cuando se
+     * navega con un navegador. Un capítulo pedido sin él es una señal más de "no es un navegador".
+     */
+    @Volatile
+    private var lastDetailUrl: String? = null
+
+    /**
+     * Hasta cuándo no se vuelve a pedir nada a la web. Después de un 429 o de un rechazo, la
+     * siguiente precarga del lector llegaba dos segundos después y alargaba el bloqueo.
+     */
+    @Volatile
+    private var cooldownUntil = 0L
 
     /**
      * Una petición a la web cada [READ_GAP_MS] ([DOWNLOAD_GAP_MS] en descargas y comprobaciones de
@@ -160,8 +187,13 @@ class FuckNovelpiaProvider : MainAPI() {
 
     private suspend fun pace() {
         paceMutex.withLock {
-            val gap = if (CloudflareKiller.inBackground()) DOWNLOAD_GAP_MS else READ_GAP_MS
-            val wait = lastRequestAt + gap - System.currentTimeMillis()
+            val background = CloudflareKiller.inBackground()
+            // El jitter rompe el ritmo exacto de "una petición cada N ms", que es una huella
+            // tan clara como la ráfaga: un navegador real nunca pide con reloj.
+            val gap = if (background) DOWNLOAD_GAP_MS else READ_GAP_MS
+            val jitter = if (background) Random.nextLong(DOWNLOAD_JITTER_MS)
+            else Random.nextLong(READ_JITTER_MS)
+            val wait = lastRequestAt + gap + jitter - System.currentTimeMillis()
             if (wait > 0) delay(wait)
             lastRequestAt = System.currentTimeMillis()
         }
@@ -244,18 +276,11 @@ class FuckNovelpiaProvider : MainAPI() {
         /** Texto de capítulos: es inmutable */
         const val CHAPTER_TTL_MS = 30 * 60_000L
 
-        /** Margen del WebView oculto antes de pedir ayuda a la persona. */
-
-        /** Tras cancelar la verificación no se vuelve a mostrar durante este tiempo. */
-
-        /** Elementos que demuestran que la página real del sitio ya cargó */
-        const val PAGE_SELECTOR = ".card-book, article.row, #chapter-list, a[href*=\"chapter.php\"], " +
-            "a[href*=\"download.php\"], input[name=\"q\"], input[name=\"quality\"], " +
-            "dl.info-dl, dl.dl-table"
+        /** Lector de un capítulo: el texto está dentro de uno de estos elementos. */
         const val READER_SELECTOR = ".reader, #chapter-content, .chapter-content"
 
-        /** Una sola verificación a la vez */
-        val browserMutex = Mutex()
+        /** Una sola petición de página a la vez (la caché se relee dentro del mutex). */
+        val pageMutex = Mutex()
 
         /** Separación entre peticiones leyendo o navegando (el lector solo pide el capítulo y el siguiente) */
         const val READ_GAP_MS = 2_000L
@@ -263,6 +288,14 @@ class FuckNovelpiaProvider : MainAPI() {
         /** La misma en descargas y comprobaciones de fondo: un centenar de capítulos en un minuto es
          * justo el «bulk extraction» por el que el sitio bloquea la IP */
         const val DOWNLOAD_GAP_MS = 5_000L
+
+        /** Jitter que se suma a cada espera: el ritmo exacto delata una máquina. */
+        const val READ_JITTER_MS = 800L
+        const val DOWNLOAD_JITTER_MS = 1_500L
+
+        /** Tras un 429 o un rechazo, no se vuelve a pedir nada durante este tiempo. */
+        const val RATE_LIMIT_COOLDOWN_MS = 60_000L
+        const val REJECT_COOLDOWN_MS = 2 * 60_000L
 
 
         /** Reintentos ante fallos de red puros (timeout, conexión reiniciada, DNS). */
@@ -379,26 +412,28 @@ class FuckNovelpiaProvider : MainAPI() {
     }
 
     /**
-     * Punto único de descarga de páginas. Primero OkHttp; si hay verificación, el navegador.
-     * La caché se vuelve a mirar dentro del mutex para que la precarga y el lector no
-     * descarguen dos veces la misma página.
+     * Punto único de descarga de páginas. Todo pasa por [CloudflareKiller], igual que el
+     * proveedor Nova: OkHttp primero; si Cloudflare desafía, lo resuelve el navegador real
+     * (oculto y, si la web pide una persona, con su ventana) y desde entonces las páginas de
+     * este host salen de SU pestaña con fetch(), con la misma sesión y huella que un navegador,
+     * sin volver a pedir la verificación en cada capítulo. La caché se vuelve a mirar dentro
+     * del mutex para que la precarga y el lector no descarguen dos veces la misma página.
+     *
+     * No hay un segundo WebView del proveedor para "terminar de cargar" una página: esa segunda
+     * navegación era la que re-desafiaba y enseñaba el captcha en cada carga. Si una página llega
+     * sin su contenido, es un error claro, no una ventana.
      */
     private suspend fun <T : Any> fetchPage(
         url: String,
         cache: TtlCache<T>,
-        selector: String,
         useCache: Boolean = true,
         interactive: Boolean = true,
         extract: (Document) -> T,
     ): T {
         if (useCache) cache.get(url)?.let { return it }
-        pace()
-        val direct = requestDirect(url)
-        if (direct != null) return extract(direct).also { cache.put(url, it) }
-
-        return browserMutex.withLock {
+        return pageMutex.withLock {
             (if (useCache) cache.get(url) else null)
-                ?: extract(requestInBrowser(url, selector, interactive)).also { cache.put(url, it) }
+                ?: extract(requestPage(url, interactive)).also { cache.put(url, it) }
         }
     }
 
@@ -406,55 +441,116 @@ class FuckNovelpiaProvider : MainAPI() {
         url: String,
         cache: TtlCache<Document>,
         interactive: Boolean = true,
-    ): Document = fetchPage(url, cache, PAGE_SELECTOR, interactive = interactive) { it }
+    ): Document = fetchPage(url, cache, interactive = interactive) { it }
 
     /**
-     * Null si la respuesta es una verificación de Cloudflare; lanza ante otros errores HTTP.
-     *
-     * El "403 — IP Address Restricted" llega con cabeceras de Cloudflare, pero no es un
-     * desafío: es el sitio rechazando ESTA dirección IP y responde lo mismo a cualquier
-     * navegador. Antes se tomaba por verificación, se abría el WebView, se esperaba medio
-     * minuto y se perdía la causa; ahora se dice en el acto.
+     * Una petición a la web. CloudflareKiller resuelve el desafío una vez y luego sirve las
+     * páginas de este host por la pestaña del navegador; si el sitio rechaza esta red con su
+     * página propia ("IP Address Restricted"), se dice en el acto y no se vuelve a insistir.
      */
-    private suspend fun requestDirect(url: String): Document? {
+    private suspend fun requestPage(url: String, interactive: Boolean): Document {
         if (CloudflareKiller.isRejected(RESTRICTED_HOST)) throw ipRestrictedError()
-        val response = withNetworkRetries("GET $url") { app.get(url) }
+        val now = System.currentTimeMillis()
+        if (cooldownUntil > now) {
+            throw ErrorLoadingException(
+                "FuckNovelpia acaba de limitar las peticiones; espera " +
+                    "${((cooldownUntil - now) / 1000) + 1} s antes de volver."
+            )
+        }
+        val referer = refererFor(url)
+        // Un capítulo se carga como NAVEGACIÓN real, no con fetch(): el anti-scraping del sitio
+        // bloquea las peticiones programáticas ("automated chapter scraping") y las navegaciones
+        // de un navegador no. La cabecera del selector hace que CloudflareKiller navegue en vez de
+        // hacer fetch desde la página; "body" existe en cualquier página.
+        val navigate = url.contains("chapter.php")
+        val headers = pageHeaders(referer).let {
+            if (interactive) CloudflareKiller.backgroundHeaders(it)
+            else it + (CommonHeaders.cloudflareKillerBackgroundHeader to "1")
+        } + if (navigate) {
+            mapOf(CommonHeaders.cloudflareKillerWaitSelectorHeader to "body")
+        } else emptyMap()
+        // El ritmo se respeta en cada intento, no solo en el primero: un reintento inmediato
+        // tras un timeout es otra petición más para el sitio.
+        val response = withNetworkRetries("GET $url") {
+            pace()
+            app.get(
+                url,
+                headers = headers,
+                cookies = CookiesUtils.getAllCookiesForUrl(url),
+                referer = referer,
+            )
+        }
         val code = response.code
         val raw = response.okhttpResponse
-        val challenged = raw.header("cf-mitigated")?.contains("challenge", true) == true ||
-            (code == 403 && raw.header("server")?.contains("cloudflare", true) == true)
-        // El cuerpo solo hace falta si puede ser el del bloqueo: en un desafío no se lee
-        if (!challenged || code == 403) {
-            val text = response.text
-            if (code !in 200..299 && CloudflareDetector.isRejection(text)) {
-                logE("El sitio rechaza esta dirección IP (HTTP $code): $url")
-                raw.close()
-                CloudflareKiller.reject(RESTRICTED_HOST)
-                throw ipRestrictedError()
-            }
-            // Página de error de Cloudflare en texto plano ("error code: 1005"): ni el navegador
-            // pasa por ella, así que no hay verificación que esperar ni ventana que enseñar
-            val cfError = if (code in 200..299) null else CloudflareDetector.errorCode(text)
-            if (cfError != null) {
+        // El cuerpo se lee entero y la respuesta se cierra: lo que se necesita ya está en `text`
+        val text = try {
+            response.text
+        } finally {
+            raw.close()
+        }
+        val verdict = CloudflareDetector.classify(
+            code,
+            raw.header("server"),
+            raw.header("cf-ray"),
+            raw.header("cf-mitigated"),
+            raw.header("location"),
+            text.take(64 * 1024)
+        )
+        if (verdict == CloudflareVerdict.REJECTED) {
+            logE("El sitio rechaza esta dirección IP (HTTP $code): $url")
+            cooldownUntil = now + REJECT_COOLDOWN_MS
+            CloudflareKiller.reject(RESTRICTED_HOST)
+            throw ipRestrictedError()
+        }
+        if (code !in 200..299) {
+            CloudflareDetector.errorCode(text)?.let { cfError ->
                 logE("Cloudflare rechazó la petición (error $cfError, HTTP $code): $url")
-                raw.close()
                 throw ErrorLoadingException(CloudflareDetector.explainError(cfError, "FuckNovelpia"))
             }
         }
-        if (challenged) {
-            logD("HTTP $code con verificación → navegador: $url")
-            raw.close()
-            return null
+        if (verdict == CloudflareVerdict.CHALLENGE) {
+            // El interceptor ya intentó el navegador y no pudo (o no había ventana): su causa
+            throw browserFailure(url)
+        }
+        if (code == 429) {
+            cooldownUntil = now + RATE_LIMIT_COOLDOWN_MS
+            throw ErrorLoadingException("FuckNovelpia recibió demasiadas peticiones. Espera unos minutos.")
         }
         if (code !in 200..299) {
-            raw.close()
             throw ErrorLoadingException(
-                if (code == 429) "FuckNovelpia recibió demasiadas peticiones. Espera unos minutos."
+                if (code == 403) "FuckNovelpia rechazó esta petición (HTTP 403). Si usas VPN, cambia " +
+                    "de servidor o desconéctalo; en una red distinta suele volver a responder"
                 else "FuckNovelpia devolvió HTTP $code. Prueba de nuevo en unos minutos."
             )
         }
-        val document = response.document
-        return document.takeUnless { isBlockedPage(it, response.text) }
+        val document = Jsoup.parse(text, url)
+        if (isBlockedPage(document, text)) {
+            if (CloudflareKiller.isRejected(RESTRICTED_HOST)) throw ipRestrictedError()
+            throw ErrorLoadingException("FuckNovelpia ha bloqueado esta petición. Prueba más tarde.")
+        }
+        return document
+    }
+
+    /** Cabeceras de una navegación real; el interceptor no las copia al navegador. */
+    private fun pageHeaders(referer: String): Map<String, String> = mapOf(
+        // El MISMO UA con el que navega el WebView: si la petición directa de OkHttp se presenta
+        // con otro UA, el sitio ve dos clientes distintos desde la misma IP.
+        "user-agent" to BrowserIdentity.userAgent(),
+        "accept" to "text/html,application/xhtml+xml,application/xml;q=0.9," +
+            "image/avif,image/webp,*/*;q=0.8",
+        "accept-language" to "en-US,en;q=0.9",
+        "sec-fetch-dest" to "document",
+        "sec-fetch-mode" to "navigate",
+        "sec-fetch-site" to if (referer.startsWith(mainUrl) || referer.startsWith(RAWS_URL)) "same-origin" else "none",
+        "sec-fetch-user" to "?1",
+        "upgrade-insecure-requests" to "1",
+    )
+
+    /** El `Referer` natural: la ficha abierta para un capítulo, la web para el resto. */
+    private fun refererFor(url: String): String = when {
+        isRawsUrl(url) -> "$RAWS_URL/"
+        url.contains("chapter.php") -> lastDetailUrl ?: "$mainUrl/"
+        else -> "$mainUrl/"
     }
 
     /** El sitio no quiere peticiones de esta red; nada de la app puede cambiarlo. */
@@ -464,46 +560,9 @@ class FuckNovelpiaProvider : MainAPI() {
             "desconecta el VPN o el proxy, cambia de red (Wi-Fi ↔ datos) y vuelve a intentarlo."
     )
 
-    /**
-     * Expresión JavaScript que devuelve el HTML completo solo cuando el DOM ya está entero
-     * (antes se podía capturar un capítulo a medio cargar) y no es la página de verificación.
-     */
-    private fun pageExpression(selector: String): String = """
-        (function () {
-            if (document.readyState === 'loading') return null;
-            if (!/(^|\.)(raw-)?fucknovelpia\.com$/.test(location.hostname)) return null;
-            if (window._cf_chl_opt) return null;
-            var el = document.querySelector('$selector');
-            if (!el) return null;
-            return document.documentElement.outerHTML;
-        })()
-    """.trimIndent()
-
-    private suspend fun requestInBrowser(url: String, selector: String, interactive: Boolean): Document {
-        if (!CloudflareBrowser.hasScreen()) {
-            throw ErrorLoadingException("Abre la app para completar la verificación de FuckNovelpia.")
-        }
-        // La ventana solo sale ante un desafío de Cloudflare que no se resuelva solo: un
-        // timeout por red lenta o un selector ausente ya no interrumpen a nadie
-        val html = CloudflareKiller.loadUntil(
-            url,
-            pageExpression(selector),
-            interactive = interactive,
-            // Si hasta al navegador le llega la página de bloqueo de IP, no hay nada que esperar
-            blocked = "/ip address restricted/i.test(document.title || '')"
-        ) ?: throw browserFailure(url)
-
-        val document = Jsoup.parse(html, url)
-        if (isBlockedPage(document, html)) {
-            if (CloudflareKiller.isRejected(RESTRICTED_HOST)) throw ipRestrictedError()
-            throw ErrorLoadingException("FuckNovelpia ha bloqueado esta petición. Prueba más tarde.")
-        }
-        return document
-    }
-
     /** Por qué el navegador no consiguió la página, dicho para quien lo lee. */
     private fun browserFailure(url: String): ErrorLoadingException {
-        // El sitio rechazó también al navegador: mismo bloqueo que en [requestDirect]
+        // El sitio rechazó también al navegador: mismo bloqueo que en [requestPage]
         if (CloudflareKiller.isRejected(RESTRICTED_HOST)) return ipRestrictedError()
         return when (CloudflareBrowser.lastFailure(url)) {
             CloudflareBrowser.NEEDS_PERSON -> ErrorLoadingException(
@@ -970,6 +1029,8 @@ class FuckNovelpiaProvider : MainAPI() {
 
         logD("load → $url")
         val document = getDocument(url, detailCache)
+        // El Referer de sus capítulos: como un navegador que abre un capítulo desde la ficha
+        lastDetailUrl = url
 
         val title = document.selectFirst("h1")?.text()?.trim()?.takeIf { it.isNotBlank() }
             ?: document.selectFirst("meta[property='og:title']")?.attr("content")
@@ -1270,6 +1331,7 @@ class FuckNovelpiaProvider : MainAPI() {
             // Sin runCatching: si esto falla (red/Cloudflare) el error sube y la
             // ficha se puede reabrir para reintentar.
             val mainDocument = getDocument(mainNovelUrl, detailCache)
+            lastDetailUrl = mainNovelUrl
             val chapters = parseChapters(mainDocument)
             if (chapters.isEmpty()) {
                 logD("loadRaws → sin capítulos en la web principal; solo descarga")
@@ -1326,7 +1388,7 @@ class FuckNovelpiaProvider : MainAPI() {
                 "Los raws se leen desde la web principal (fucknovelpia.com); esta URL no es un capítulo de lectura."
             )
         }
-        return fetchPage(url, chapterCache, READER_SELECTOR, useCache, interactive) { document ->
+        return fetchPage(url, chapterCache, useCache, interactive) { document ->
             readerHtmlFrom(document) ?: throw ErrorLoadingException(
                 "No se encontró el texto del capítulo en FuckNovelpia. El lector puede haber cambiado."
             )

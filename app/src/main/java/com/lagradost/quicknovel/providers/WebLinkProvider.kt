@@ -91,7 +91,8 @@ class WebLinkProvider : MainAPI() {
         }
 
         /** Enlace al siguiente capítulo de [url], guardado al descargarla (sobrevive a reiniciar la app). */
-        fun getNextUrl(url: String): String? = getKey<String>(NEXT_FOLDER, url.hashCode().toString())
+        fun getNextUrl(url: String): String? = getKey<String>(NEXT_FOLDER, stableKey(url))
+            ?: getKey<String>(NEXT_FOLDER, url.hashCode().toString())
 
         /** Capítulo en el que debe arrancar el lector tras añadir uno al principio (se consume una vez). */
         @Volatile
@@ -100,10 +101,12 @@ class WebLinkProvider : MainAPI() {
         fun takePendingStart(): String? = pendingStartUrl.also { pendingStartUrl = null }
 
         /** Título de la página [url], guardado al descargarla. */
-        fun getTitle(url: String): String? = getKey<String>(TITLE_FOLDER, url.hashCode().toString())
+        fun getTitle(url: String): String? = getKey<String>(TITLE_FOLDER, stableKey(url))
+            ?: getKey<String>(TITLE_FOLDER, url.hashCode().toString())
 
         /** Enlace al capítulo anterior de [url], guardado al descargarla. */
-        fun getPrevUrl(url: String): String? = getKey<String>(PREV_FOLDER, url.hashCode().toString())
+        fun getPrevUrl(url: String): String? = getKey<String>(PREV_FOLDER, stableKey(url))
+            ?: getKey<String>(PREV_FOLDER, url.hashCode().toString())
 
         /** Nombre legible para un capítulo a partir del final de su URL ("capitulo-12" -> "Capitulo 12"). */
         fun chapterNameFromUrl(url: String): String? {
@@ -159,14 +162,14 @@ class WebLinkProvider : MainAPI() {
                 if (nextUrl == null) nextUrl = guessAdjacentUrl(url, forward = true)
 
                 if (nextUrl != null) {
-                    setKey(NEXT_FOLDER, url.hashCode().toString(), nextUrl)
+                    setKey(NEXT_FOLDER, stableKey(url), nextUrl)
                 }
                 if (prevUrl != null) {
-                    setKey(PREV_FOLDER, url.hashCode().toString(), prevUrl)
+                    setKey(PREV_FOLDER, stableKey(url), prevUrl)
                 }
             }
 
-            setKey(TITLE_FOLDER, url.hashCode().toString(), title)
+            setKey(TITLE_FOLDER, stableKey(url), title)
 
             val poster = document.selectFirst("meta[property=og:image]")?.attr("content")
                 ?.takeIf { it.startsWith("http", true) }
@@ -307,7 +310,7 @@ class WebLinkProvider : MainAPI() {
             }
             // enlaces y títulos conocidos: el lector y "Abrir enlace" podrán mostrar la lista completa sin red
             for (i in result.indices) {
-                val h = result[i].url.hashCode().toString()
+                val h = stableKey(result[i].url)
                 setKey(TITLE_FOLDER, h, result[i].name)
                 if (i + 1 < result.size) setKey(NEXT_FOLDER, h, result[i + 1].url)
             }
@@ -568,7 +571,7 @@ class WebLinkProvider : MainAPI() {
         suspend fun guessPrevUrl(url: String): String? {
             getPrevUrl(url)?.let { return it }
             val prev = guessAdjacentUrl(url, forward = false) ?: return null
-            setKey(PREV_FOLDER, url.hashCode().toString(), prev)
+            setKey(PREV_FOLDER, stableKey(url), prev)
             return prev
         }
 
@@ -759,3 +762,13 @@ class WebLinkProvider : MainAPI() {
         return fetchPage(url).html
     }
 }
+
+/**
+ * Clave estable para las entradas de un capítulo. Antes se usaba `url.hashCode()`: dos URLs
+ * distintas podían compartir el mismo entero y el "siguiente" guardado de una llevaba a otra
+ * (el lector saltaba a un capítulo que no era). Se conserva la lectura de las entradas antiguas
+ * para no romper las cadenas guardadas por versiones previas.
+ */
+private fun stableKey(url: String): String =
+    MessageDigest.getInstance("SHA-256").digest(url.toByteArray())
+        .take(12).joinToString("") { "%02x".format(it) }

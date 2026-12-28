@@ -115,6 +115,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.BitSet
 import java.io.IOException
 import kotlin.coroutines.cancellation.CancellationException
@@ -541,26 +542,116 @@ object BookDownloader2Helper {
         )
     }
 
+    /** Misma carpeta que [getFilePath], con una clave alfanumérica estable en vez de un índice. */
+    private fun Context.getFilePath(meta: QuickStreamMetaData, key: String): String {
+        return filesDir.toString() + getDirectory(
+            sanitizeFilename(meta.apiName),
+            if (meta.author == null) "" else sanitizeFilename(meta.author),
+            sanitizeFilename(meta.name)
+        ) + fs + key + ".txt"
+    }
+
+    /**
+     * Clave estable de la caché del lector para un capítulo: un resumen de su URL.
+     *
+     * La caché del lector se guardaba por ÍNDICE, y la lista de capítulos puede reordenarse
+     * (NovelUpdates ordena por número, no por estreno, y publica capítulos fuera de orden):
+     * el índice N pasaba a contener otro capítulo y el archivo viejo servía su texto —el
+     * capítulo 170 aparecía donde iba el 193. Con la URL como clave, cada capítulo tiene siempre
+     * su propio archivo, se reordene como se reordene la lista. Los archivos antiguos por índice
+     * se siguen usando si su primera línea (el nombre del capítulo) coincide con el pedido.
+     */
+    private fun stableChapterKey(url: String): String =
+        MessageDigest.getInstance("SHA-256").digest(url.toByteArray())
+            .take(12).joinToString("") { "%02x".format(it) }
+
+    /** Primera línea de un capítulo guardado: el nombre con el que se escribió ([downloadIndividualChapter]). */
+    private fun chapterTitleAt(path: String): String? = try {
+        File(path).bufferedReader().use { it.readLine() }
+    } catch (e: Exception) {
+        null
+    }
+
+    /**
+     * Un capítulo guardado sirve para el que se pide si su nombre es el mismo. Las listas
+     * antiguas de NovelUpdates añadían " [grupo]" al final; se ignora ese sufijo para no
+     * obligar a descargar de nuevo una descarga que ya está en el dispositivo.
+     */
+    private fun chapterNameKey(name: String): String =
+        name.replace(Regex("""\s*\[[^\[\]]*\]$"""), "").trim()
+
+    private fun sameChapterName(saved: String?, current: String): Boolean =
+        saved != null && chapterNameKey(saved) == chapterNameKey(current)
+
+    /**
+     * Nombre -> ruta de los capítulos ya guardados en la carpeta de una novela. Se usa cuando la
+     * lista se reordenó y la descarga sigue en la carpeta, pero con otro índice; el índice se
+     * construye una vez por carpeta y se invalida cuando se escribe un capítulo.
+     */
+    private val chapterNameIndex = ConcurrentHashMap<String, ConcurrentHashMap<String, String>>()
+
+    private fun downloadedChapterByName(dir: File?, name: String): String? {
+        dir ?: return null
+        val key = dir.absolutePath
+        val index = chapterNameIndex.getOrPut(key) {
+            ConcurrentHashMap<String, String>().also { map ->
+                runCatching {
+                    dir.listFiles()
+                        ?.filter { it.isFile && it.name.endsWith(".txt") }
+                        ?.forEach { file ->
+                            chapterTitleAt(file.absolutePath)?.let { title ->
+                                map.putIfAbsent(chapterNameKey(title), file.absolutePath)
+                            }
+                        }
+                }
+            }
+        }
+        return index[chapterNameKey(name)]?.takeIf { File(it).exists() }
+    }
+
     suspend fun Context.getQuickChapter(
         meta: QuickStreamMetaData,
         chapter: ChapterData,
         index: Int,
         forceReload: Boolean
     ): LoadedChapter? {
-        // En páginas abiertas desde un enlace se pueden añadir capítulos al principio (los índices se desplazan),
-        // así que la caché se identifica por la URL del capítulo y no por su posición.
-        val fileIndex = if (meta.apiName == WebLinkProvider.NAME) chapter.url.hashCode() else index
-        val path = getFilePath(meta, fileIndex)
+        // La caché del lector se identifica por la URL del capítulo, no por su posición: la
+        // lista se puede reordenar y el índice N pasa a ser otro capítulo.
+        val stable = File(getFilePath(meta, stableChapterKey(chapter.url)))
+        val legacyIndex = File(getFilePath(meta, index))
+        val legacyWeb = if (meta.apiName == WebLinkProvider.NAME) {
+            File(getFilePath(meta, chapter.url.hashCode()))
+        } else null
+
+        val cached = if (forceReload) null else when {
+            // La caché nueva, por URL: el nombre confirma que es este capítulo
+            stable.exists() && sameChapterName(chapterTitleAt(stable.path), chapter.name) -> stable.path
+            // Una descarga antigua por índice (o por hashCode en las páginas de WebLink)
+            legacyIndex.exists() && sameChapterName(chapterTitleAt(legacyIndex.path), chapter.name) ->
+                legacyIndex.path
+            legacyWeb != null && legacyWeb.exists() &&
+                sameChapterName(chapterTitleAt(legacyWeb.path), chapter.name) -> legacyWeb.path
+            // La lista se reordenó: la descarga sigue en la carpeta, con otro índice
+            else -> downloadedChapterByName(stable.parentFile, chapter.name)
+        }
+        if (cached != null) getChapter(cached, index, getStripHtml(), false)?.let { return it }
+
+        // No hay una copia válida: se descarga a la ruta estable. Una copia vieja en esa
+        // ruta (de otro capítulo con la misma URL reutilizada) no se puede servir.
+        if (!forceReload && stable.exists()) {
+            stable.delete()
+            stable.parentFile?.absolutePath?.let { chapterNameIndex.remove(it) }
+        }
         // Lo pide quien lee: si Cloudflare pide una verificación, la ventana puede salir sobre el lector
         val downloaded = downloadIndividualChapter(
-            path, getApiFromName(meta.apiName), chapter, forceReload, reader = true
+            stable.path, getApiFromName(meta.apiName), chapter, forceReload, reader = true
         )
         // Al recargar, si la descarga falla el archivo viejo sigue ahí: leerlo sin avisar haría
         // creer que se ha recargado cuando en realidad se muestra lo mismo de antes.
         if (forceReload && !downloaded) {
             throw ErrorLoadingException("Could not reload the chapter")
         }
-        return getChapter(path, index, getStripHtml(), false)
+        return getChapter(stable.path, index, getStripHtml(), false)
     }
 
     @WorkerThread
@@ -758,6 +849,8 @@ object BookDownloader2Helper {
             if (!page.isNullOrBlank()) {
                 rFile.createNewFile() // only create the file when actually needed
                 rFile.writeText("${data.name}\n${page}")
+                // El índice nombre -> ruta de la carpeta ya no vale: hay un capítulo nuevo
+                rFile.parentFile?.absolutePath?.let { chapterNameIndex.remove(it) }
                 return@withContext true
             }
             // Fallo con causa definitiva: reintentar no lo cambia. En el lector no hace falta

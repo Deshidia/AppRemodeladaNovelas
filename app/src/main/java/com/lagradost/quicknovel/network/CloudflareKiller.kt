@@ -51,7 +51,12 @@ class CloudflareKiller(
     private val clock: () -> Long = System::currentTimeMillis
 ) : Interceptor {
     companion object {
-        const val BROWSER_ONLY_MS = 30 * 60_000L
+        /**
+         * Tras resolver un desafío, todas las páginas del sitio se sirven por la pestaña del
+         * navegador durante este tiempo. Con la sesión ya resuelta, no hay motivo de volver a
+         * intentar OkHttp (que puede volver a desafiar y a pedir la verificación).
+         */
+        const val BROWSER_ONLY_MS = 2 * 60 * 60_000L
         private const val LEARN_WINDOW_MS = 10 * 60_000L
         private const val RESOURCE_SOLVE_COOLDOWN_MS = 5 * 60_000L
         const val REJECTED_MS = 2 * 60_000L
@@ -95,6 +100,20 @@ class CloudflareKiller(
             return now - browserAt < LEARN_WINDOW_MS && browserAt > (directSuccessAt[host] ?: 0L)
         }
 
+        /**
+         * Lo marca un camino que acaba de resolver una redirección con el navegador (el `/extnu/`
+         * de NovelUpdates): desde entonces, y hasta que OkHttp vuelva a pasar, los caminos sin
+         * interceptor se ahorran la petición directa que casi seguro es un 403.
+         */
+        fun noteBrowserSuccess(host: String, now: Long = System.currentTimeMillis()) {
+            browserSuccessAt[host] = now
+        }
+
+        /** Lo marca un camino directo que acaba de pasar (p. ej. un `/extnu/` con su Location). */
+        fun noteDirectSuccess(host: String, now: Long = System.currentTimeMillis()) {
+            directSuccessAt[host] = now
+        }
+
         fun resetState() {
             browserOnlyUntil.clear()
             browserSuccessAt.clear()
@@ -108,17 +127,20 @@ class CloudflareKiller(
          * red (Wifi ↔ datos): volver a pedir es inútil.
          */
         fun isRejected(host: String, now: Long = System.currentTimeMillis()): Boolean {
-            val (until, networks) = rejectedHosts[host] ?: return false
+            val (until, networks) = rejectedHosts[bareHost(host)] ?: return false
             if (now > until || networks != activeNetworks()) {
-                rejectedHosts.remove(host)
+                rejectedHosts.remove(bareHost(host))
                 return false
             }
             return true
         }
 
         fun reject(host: String, now: Long = System.currentTimeMillis()) {
-            rejectedHosts[host] = now + REJECTED_MS to activeNetworks()
+            rejectedHosts[bareHost(host)] = now + REJECTED_MS to activeNetworks()
         }
+
+        /** Un mismo sitio con y sin "www.": el bloqueo es del sitio, no del subdominio. */
+        private fun bareHost(host: String): String = host.lowercase().removePrefix("www.")
 
         /** Redes con dirección IPv4 por su nombre: cambia al pasar de Wifi a datos móviles. */
         private fun activeNetworks(): String = runCatching {
@@ -211,7 +233,7 @@ class CloudflareKiller(
             }
             // Ya no rechaza a esta red (página normal, o un desafío que el navegador sí resuelve):
             // se olvida el rechazo y se sigue como siempre
-            else -> rejectedHosts.remove(host)
+            else -> rejectedHosts.remove(bareHost(host))
         }
         // OkHttp pasa sin navegador: mientras siga así, no hay motivo de darle la razón al navegador
         if (verdict == CloudflareVerdict.PASS && response.isSuccessful) directSuccessAt[host] = clock()
@@ -228,6 +250,11 @@ class CloudflareKiller(
             browserOnlyUntil[host] = clock() + BROWSER_ONLY_MS
         }
         val fromBrowser = loadInBrowser(chain, request, selector, interactive = !background) ?: return saved
+        // La primera vez que el navegador pasa, las demás van por él: esperar al segundo desafío
+        // para aprenderlo era volver a pedir la verificación en la carga siguiente.
+        if (fromBrowser.code < 400 && verdict != CloudflareVerdict.PASS) {
+            browserOnlyUntil[host] = clock() + BROWSER_ONLY_MS
+        }
         return fromBrowser
     }
 

@@ -59,14 +59,22 @@ object CloudflareBrowser : BrowserEngine {
     private const val POLL_MS = 250L
     private const val PAGE_TIMEOUT_MS = 30_000L
 
-    /** Oculto, con la app en primer plano y alguien delante: si no pasa, se le enseña la ventana. */
-    private const val HIDDEN_MS = 6_000L
+    /**
+     * Oculto, con la app en primer plano y alguien delante: si no pasa, se le enseña la ventana.
+     * El desafío de Cloudflare tarda a veces varios segundos en resolverse solo; con un margen
+     * corto la ventana salía antes de tiempo y había que pulsarla a mano en cada carga.
+     */
+    private const val HIDDEN_MS = 12_000L
 
     /** Sin nadie a quien preguntar (app en segundo plano, descargas): solo margen antes de rendirse. */
     private const val HIDDEN_SILENT_MS = 12_000L
 
-    /** Este sitio ya pidió ayuda hace poco: casi seguro vuelve a pedirla, no hacer esperar. */
-    private const val HIDDEN_REPEAT_MS = 4_000L
+    /**
+     * Este sitio ya pidió ayuda hace poco. Antes se le daban solo 4 s: si el desafío tardaba un
+     * poco más en resolverse solo, la ventana volvía a salir en la siguiente carga. Ahora se le
+     * deja el mismo margen que a cualquier desafío.
+     */
+    private const val HIDDEN_REPEAT_MS = 10_000L
     private const val HUMAN_MEMORY_MS = 10 * 60_000L
     private const val SELECTOR_TIMEOUT_MS = 10_000L
     private const val NO_REDIRECT_MS = 8_000L
@@ -75,9 +83,10 @@ object CloudflareBrowser : BrowserEngine {
 
     /**
      * La pestaña con la sesión resuelta se conserva entre pantallas y pausas de lectura: crear
-     * otra re-desafía (y re-abre la ventana donde hace falta ayuda).
+     * otra re-desafía (y re-abre la ventana donde hace falta ayuda). Dos horas cubren una
+     * lectura larga con pausas sin volver a pedir la verificación.
      */
-    private const val IDLE_MS = 15 * 60_000L
+    private const val IDLE_MS = 2 * 60 * 60_000L
     private const val COOLDOWN_MS = 30_000L
 
     /** Tras quedarse sin ventana una petición de fondo, las demás del sitio fallan rápido un rato. */

@@ -265,12 +265,12 @@ abstract class AbstractBook {
 
 /**
  * Capítulos que el lector descarga además del actual: cuántos hacia atrás y cuántos hacia
- * adelante. En los sitios que banean las peticiones automáticas de capítulos solo se precarga el
- * siguiente: descargar de golpe el anterior y dos por delante, más lo que cada uno disparaba,
- * era lo que hacía que el sitio viera «descarga automática» y bloqueara la IP.
+ * adelante. En los sitios que banean las peticiones automáticas de capítulos NO se precarga nada:
+ * con el actual y el siguiente, más lo que cada uno disparaba, el sitio veía «descarga automática»
+ * y bloqueaba la IP. El siguiente se carga cuando la persona llega a él.
  */
 internal fun preloadOffsets(restrictsBulk: Boolean, back: Int, forward: Int): Pair<Int, Int> =
-    if (restrictsBulk) 0 to 1 else back to forward
+    if (restrictsBulk) 0 to 0 else back to forward
 
 class QuickBook(val data: QuickStreamData) : AbstractBook() {
     override val restrictsBulkChapterRequests: Boolean

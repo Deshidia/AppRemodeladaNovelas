@@ -29,6 +29,16 @@ object BrowserIdentity {
 
         settings.userAgentString = userAgent()
 
+        // Android WebView añade a TODAS sus peticiones (también a las fetch() de la página) la
+        // cabecera `X-Requested-With: <paquete de la app>`, que Chrome nunca envía. Es la huella
+        // más clara de que la petición no viene de un navegador: el anti-scraping de FuckNovelpia
+        // la detecta y bloquea la IP. Se elimina con el allow-list vacío de androidx.webkit.
+        runCatching {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, emptySet())
+            }
+        }.onFailure { Log.d("BrowserIdentity", "no se pudo quitar X-Requested-With: ${it.message}") }
+
         if (metadata == null) return
         runCatching {
             val brands = metadata.brandVersionList.map { brand ->

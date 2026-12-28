@@ -117,6 +117,17 @@ class NovelUpdatesProvider : MainAPI() {
     @Volatile
     private var lastSeriesUrl: String? = null
 
+    /**
+     * La vía rápida de `/extnu/` (solo la cabecera Location, sin CloudflareKiller) a veces la
+     * rechaza Cloudflare aunque las páginas del sitio pasen por el navegador. Se recuerda el
+     * último fallo para no gastar una petición directa en cada capítulo; la siguiente petición
+     * que sí la trae reinicia el recuento.
+     */
+    @Volatile
+    private var lastExtnuDirectFailureAt = 0L
+    @Volatile
+    private var lastExtnuDirectSuccessAt = 0L
+
     /** Cancelar el login no debe hacer que vuelva a salir enseguida. */
     @Volatile
     private var loginDeclinedAt = 0L
@@ -147,6 +158,28 @@ class NovelUpdatesProvider : MainAPI() {
      */
     private val paceMutex = Mutex()
     private var lastRequestAt = 0L
+
+    /**
+     * Hasta cuándo no se vuelve a pedir nada a NovelUpdates. Después de un 429, de un 1015 o de
+     * un rechazo, la siguiente petición (la precarga del lector) llegaba en menos de un segundo
+     * y alargaba el bloqueo.
+     */
+    @Volatile
+    private var cooldownUntil = 0L
+
+    private fun coolDown(ms: Long) {
+        cooldownUntil = System.currentTimeMillis() + ms
+    }
+
+    private fun checkCooldown() {
+        val now = System.currentTimeMillis()
+        if (cooldownUntil > now) {
+            throw ErrorLoadingException(
+                "NovelUpdates acaba de limitar las peticiones; espera " +
+                    "${((cooldownUntil - now) / 1000) + 1} s antes de volver."
+            )
+        }
+    }
 
     private suspend fun pace() {
         paceMutex.withLock {
@@ -972,6 +1005,7 @@ class NovelUpdatesProvider : MainAPI() {
      * que hacer: reintentarlo cada pocos segundos no lo cambia y, en un límite de peticiones, lo alarga.
      */
     private suspend fun requestDocument(url: String): Document? {
+        checkCooldown()
         pace()
         val response = try {
             app.get(
@@ -992,18 +1026,29 @@ class NovelUpdatesProvider : MainAPI() {
         val text = response.text
         val cfError = CloudflareDetector.errorCode(text)
         when {
-            cfError != null -> throw ErrorLoadingException(
-                CloudflareDetector.explainError(cfError, "NovelUpdates")
-            )
+            cfError != null -> {
+                // 1015 es el límite de peticiones; los demás también son vetados que no
+                // cambian en segundos. Enfriar evita que la precarga insista y lo alargue.
+                coolDown(RATE_LIMIT_COOLDOWN_MS)
+                throw ErrorLoadingException(
+                    CloudflareDetector.explainError(cfError, "NovelUpdates")
+                )
+            }
             // La página de bloqueo de Cloudflare con su código en el HTML, o sin él
-            CloudflareDetector.isRejection(text) -> throw ErrorLoadingException(
-                "NovelUpdates rechazó esta conexión. Si usas VPN, cambia de servidor o desconéctalo; " +
-                    "en una red distinta suele volver a responder"
-            )
-            response.code == 429 -> throw ErrorLoadingException(
-                "NovelUpdates limitó las peticiones (HTTP 429): demasiadas en poco tiempo. Espera un " +
-                    "minuto antes de seguir; insistir alarga el bloqueo"
-            )
+            CloudflareDetector.isRejection(text) -> {
+                coolDown(REJECT_COOLDOWN_MS)
+                throw ErrorLoadingException(
+                    "NovelUpdates rechazó esta conexión. Si usas VPN, cambia de servidor o desconéctalo; " +
+                        "en una red distinta suele volver a responder"
+                )
+            }
+            response.code == 429 -> {
+                coolDown(RATE_LIMIT_COOLDOWN_MS)
+                throw ErrorLoadingException(
+                    "NovelUpdates limitó las peticiones (HTTP 429): demasiadas en poco tiempo. Espera un " +
+                        "minuto antes de seguir; insistir alarga el bloqueo"
+                )
+            }
         }
         return null
     }
@@ -1090,7 +1135,17 @@ class NovelUpdatesProvider : MainAPI() {
     }
 
     /**
-     * `/extnu/<id>/` redirige a la web del traductor. El resultado se recuerda una semana en
+     * "Recargar capítulo" no puede servirse de la redirección recordada: si el sitio cambió el
+     * enlace del release, la entrada vieja era justamente el capítulo anterior. Se borra y se
+     * resuelve de nuevo antes de leer.
+     */
+    override suspend fun reloadHtml(url: String): String? {
+        if (url.contains("/extnu/")) forgetExternalTarget(url)
+        return loadHtml(url)
+    }
+
+    /**
+     * `/extnu/<id>/` redirige a la web del traductor. El resultado se recuerda un día en
      * disco; si la página destino falla, [loadHtml] borra la entrada para resolverla de nuevo.
      */
     private suspend fun resolveExternalUrl(extnuUrl: String): String {
@@ -1103,10 +1158,14 @@ class NovelUpdatesProvider : MainAPI() {
     private suspend fun resolveExternalUrlOnline(extnuUrl: String): String {
         val referer = lastSeriesUrl ?: "$mainUrl/"
         // Vía rápida: solo la cabecera Location, sin descargar la web externa. Va SIN
-        // CloudflareKiller: una redirección no se puede entregar como página. Y solo mientras
-        // OkHttp vaya pasando por NovelUpdates: si acaba de pasar el navegador y OkHttp no
-        // ([CloudflareKiller.browserOutperforms]), la petición directa es un 403 perdido
-        if (!CloudflareKiller.isBrowserOnly(NU_HOST) && !CloudflareKiller.browserOutperforms(NU_HOST)) {
+        // CloudflareKiller: una redirección no se puede entregar como página. Se salta solo si
+        // esta vía acaba de fallar: las páginas del sitio pueden pasar por el navegador aunque
+        // el /extnu/ directo no pase, y forzar el navegador en cada capítulo re-desafiaba.
+        val now = System.currentTimeMillis()
+        val directFailedRecently = now - lastExtnuDirectFailureAt < EXTNU_DIRECT_RETRY_MS &&
+            lastExtnuDirectFailureAt > lastExtnuDirectSuccessAt
+        if (!directFailedRecently) {
+            checkCooldown()
             pace()
             try {
                 val response = MainActivity.app.get(
@@ -1119,24 +1178,47 @@ class NovelUpdatesProvider : MainAPI() {
                 val location = response.okhttpResponse.header("Location")
                 if (!location.isNullOrBlank()) {
                     val target = absolutize(location, extnuUrl)
-                    if (!target.contains("novelupdates.com", ignoreCase = true)) return target
+                    if (!target.contains("novelupdates.com", ignoreCase = true)) {
+                        lastExtnuDirectSuccessAt = System.currentTimeMillis()
+                        CloudflareKiller.noteDirectSuccess(NU_HOST)
+                        return target
+                    }
                 }
-                // Sin redirección: una página de error de Cloudflare ("error code: 1005") llega
-                // igual al navegador, así que se dice en el acto en vez de esperar a que cargue
+                // Sin una redirección utilizable: esta vía no sirve para este release
+                lastExtnuDirectFailureAt = System.currentTimeMillis()
+                // Una página de error de Cloudflare ("error code: 1005") llega igual al
+                // navegador, así que se dice en el acto en vez de esperar a que cargue
                 if (response.code >= 400) {
                     CloudflareDetector.errorCode(response.text)?.let {
+                        coolDown(RATE_LIMIT_COOLDOWN_MS)
                         throw ErrorLoadingException(CloudflareDetector.explainError(it, "NovelUpdates"))
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: ErrorLoadingException) {
+                lastExtnuDirectFailureAt = System.currentTimeMillis()
                 throw e
             } catch (e: Exception) {
+                lastExtnuDirectFailureAt = System.currentTimeMillis()
                 dbg("extnu directo falló: ${e.message}")
             }
         }
+        // Si NovelUpdates acaba de limitar o vetar esta red, resolver la redirección por el
+        // navegador es otra petición perdida: se dice en el acto.
+        checkCooldown()
         return CloudflareKiller.resolveRedirect(extnuUrl, referer)
+            ?.also { target ->
+                // Si la redirección cae en la propia NovelUpdates (login, aviso...), no es un
+                // capítulo: servir esa página como texto sería mostrar otra cosa.
+                if (target.contains("novelupdates.com", ignoreCase = true)) {
+                    throw ErrorLoadingException(
+                        "NovelUpdates no redirigió este capítulo a la web del traductor " +
+                            "(puede que la sesión caducara). Abre la novela y vuelve a intentarlo."
+                    )
+                }
+                CloudflareKiller.noteBrowserSuccess(NU_HOST)
+            }
             ?: throw blockedError(CloudflareBrowser.lastFailure(extnuUrl))
     }
 
@@ -1144,7 +1226,7 @@ class NovelUpdatesProvider : MainAPI() {
     // La clave es la URL completa del /extnu/. Antes se guardaba bajo su hashCode() y DOS
     // /extnu/ distintos podían colisionar (un mismo int para dos cadenas): las entradas se
     // cruzaban y al abrir un capítulo aparecía el contenido de OTRO capítulo —un capítulo
-    // avanzado mostraba uno anterior— durante toda la semana de TTL de la entrada.
+    // avanzado mostraba uno anterior— durante todo el TTL de la entrada.
 
     private fun cachedExternalTarget(extnuUrl: String): String? {
         val raw = getKey<String>(EXTNU_CACHE_FOLDER, extnuUrl) ?: return null
@@ -1152,7 +1234,10 @@ class NovelUpdatesProvider : MainAPI() {
         if (sep <= 0) return null
         val at = raw.substring(0, sep).toLongOrNull() ?: return null
         if (System.currentTimeMillis() - at > EXTNU_CACHE_TTL_MS) return null
-        return raw.substring(sep + 1).takeIf { it.startsWith("http") }
+        // Una entrada vieja que apunte a la propia NovelUpdates (login, aviso) no es un capítulo
+        return raw.substring(sep + 1).takeIf {
+            it.startsWith("http") && !it.contains("novelupdates.com", ignoreCase = true)
+        }
     }
 
     private fun rememberExternalTarget(extnuUrl: String, target: String) {
@@ -1202,11 +1287,20 @@ class NovelUpdatesProvider : MainAPI() {
         /** Separación mínima entre dos peticiones a NovelUpdates. */
         const val REQUEST_GAP_MS = 250L
 
-        /** TTL y carpeta de la redirección /extnu/ recordada en disco. */
-        const val EXTNU_CACHE_TTL_MS = 7 * 24 * 60 * 60_000L
+        /** Tras un fallo de la vía rápida /extnu/, no se vuelve a intentar durante este tiempo. */
+        const val EXTNU_DIRECT_RETRY_MS = 10 * 60_000L
+
+        /** TTL y carpeta de la redirección /extnu/ recordada en disco. Un día: los releases
+         *  pueden cambiar de enlace (un capítulo re-publicado) y una semana servía el destino
+         *  viejo —el capítulo actual abría el contenido de un capítulo anterior—. */
+        const val EXTNU_CACHE_TTL_MS = 24 * 60 * 60_000L
         const val EXTNU_CACHE_FOLDER = "nu_extnu_redirects"
 
         const val LOGIN_COOLDOWN_MS = 10 * 60_000L
+
+        /** Tras un 429/1015 o un rechazo, no se vuelve a pedir nada durante este tiempo. */
+        const val RATE_LIMIT_COOLDOWN_MS = 60_000L
+        const val REJECT_COOLDOWN_MS = 2 * 60_000L
 
         const val TAG = "NovelUpdates"
 

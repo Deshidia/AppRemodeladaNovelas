@@ -83,8 +83,8 @@ class CloudflareKillerTest {
         val browser = FakeBrowser()
         val server = Server(403, "denied", CLOUDFLARE)
         repeat(4) { assertEquals(200, call(browser, server).first) }
-        // 1ª: aprende que el navegador pasa; 2ª: confirma el rechazo; 3ª y 4ª: sin OkHttp
-        assertEquals(2, server.seen.size)
+        // 1ª: OkHttp no pasa y el navegador sí; desde entonces (2ª-4ª) ni se intenta OkHttp
+        assertEquals(1, server.seen.size)
         assertEquals(4, browser.requests.size)
     }
 
@@ -199,9 +199,28 @@ class CloudflareKillerTest {
         // OkHttp no pasa y el navegador sí
         assertEquals(200, call(browser, Server(403, "denied", CLOUDFLARE)).first)
         assertTrue(CloudflareKiller.browserOutperforms(host))
-        // OkHttp vuelve a pasar: ya no hay motivo de evitar las peticiones directas
-        assertEquals(200, call(browser, Server(200, "ok", CLOUDFLARE)).first)
+        // Un camino directo que pasa (p. ej. el /extnu/ con su Location) ya no tiene
+        // motivo de evitar las peticiones directas
+        CloudflareKiller.noteDirectSuccess(host)
         assertFalse(CloudflareKiller.browserOutperforms(host))
+    }
+
+    /** La redirección de un /extnu/ se resuelve fuera del interceptor: también deja su marca. */
+    @Test
+    fun redirectPathsRememberWhoPassed() {
+        val host = "www.novelupdates.com"
+        assertFalse(CloudflareKiller.browserOutperforms(host))
+        CloudflareKiller.noteBrowserSuccess(host)
+        assertTrue(CloudflareKiller.browserOutperforms(host))
+        CloudflareKiller.noteDirectSuccess(host)
+        assertFalse(CloudflareKiller.browserOutperforms(host))
+    }
+
+    /** Un mismo sitio con y sin "www.": el bloqueo es del sitio. */
+    @Test
+    fun rejectionIgnoresTheWww() {
+        CloudflareKiller.reject("www.fucknovelpia.com")
+        assertTrue(CloudflareKiller.isRejected("fucknovelpia.com"))
     }
 
     @Test
