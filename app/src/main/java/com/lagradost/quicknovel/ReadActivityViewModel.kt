@@ -123,6 +123,9 @@ const val DEF_FONT_SIZE: Int = 14
 const val DEF_HORIZONTAL_PAD: Int = 20
 const val DEF_VERTICAL_PAD: Int = 0
 
+/** Tras abrir o saltar a un capítulo, el anterior no se pide por «estar en el borde» hasta entonces. */
+internal const val HEAD_PREFETCH_DELAY_MS = 2_500L
+
 class PreferenceDelegate<T : Any>(
     val key: String, val default: T, private val klass: KClass<T>
 ) {
@@ -237,8 +240,9 @@ abstract class AbstractBook {
     abstract fun expand(last: String): Boolean
 
     /**
-     * El sitio banea las peticiones automáticas de capítulos ([MainAPI.restrictsBulkChapterRequests]):
-     * el lector solo descarga el actual y el siguiente ([preloadOffsets]).
+     * El sitio banea la IP si le llegan varios capítulos seguidos en pocos segundos
+     * ([MainAPI.restrictsBulkChapterRequests]): el lector sólo descarga el capítulo actual
+     * ([preloadOffsets]) y pide el vecino cuando la persona llega al borde del que lee.
      */
     open val restrictsBulkChapterRequests: Boolean get() = false
 
@@ -264,13 +268,61 @@ abstract class AbstractBook {
 }
 
 /**
- * Capítulos que el lector descarga además del actual: cuántos hacia atrás y cuántos hacia
- * adelante. En los sitios que banean las peticiones automáticas de capítulos NO se precarga nada:
- * con el actual y el siguiente, más lo que cada uno disparaba, el sitio veía «descarga automática»
- * y bloqueaba la IP. El siguiente se carga cuando la persona llega a él.
+ * Capítulos que el lector descarga además del actual al abrirlo o saltar a él: cuántos hacia
+ * atrás y cuántos hacia adelante. En los sitios que banean las peticiones automáticas de
+ * capítulos NO se precarga ninguno: descargar de golpe el anterior y dos por delante, más lo
+ * que cada uno disparaba, era lo que hacía que el sitio viera «descarga automática» y bloqueara
+ * la IP. En ellos el vecino se pide cuando la persona llega al borde del capítulo que lee
+ * ([adjacentPrefetchIndex]): una petición por capítulo, separada de la anterior por el tiempo
+ * de lectura, que es el ritmo de quien lee en su navegador.
+ *
+ * OJO: el lector sólo pide capítulos a partir de las líneas de texto visibles, y el título de un
+ * capítulo aún sin cargar no es una de ellas. Con `0 to 0` y nada más, al terminar el capítulo N
+ * nadie pedía nunca el N+1 (y hacia atrás pasaba lo mismo con el N-1): sólo cargaba un capítulo.
+ * Por eso [onScroll] llama a [adjacentPrefetchIndex] en estos sitios.
  */
 internal fun preloadOffsets(restrictsBulk: Boolean, back: Int, forward: Int): Pair<Int, Int> =
     if (restrictsBulk) 0 to 0 else back to forward
+
+/**
+ * Cuántos párrafos del borde de un capítulo cuentan como «estoy llegando al final (o al
+ * principio)»: un quinto del capítulo, con un mínimo de 4 (para que los cortos se pidan al verse
+ * enteros) y un máximo de 40 (los muy largos no se piden con varias pantallas de antelación).
+ */
+internal fun edgeSpans(spanCount: Int): Int = (spanCount / 5).coerceIn(4, 40)
+
+/**
+ * Capítulo vecino que conviene pedir ya porque la persona está llegando a un borde del que lee:
+ * el SIGUIENTE si la última línea visible está entre los últimos párrafos de su capítulo, o el
+ * ANTERIOR si la primera visible está entre los primeros. null si no hay que pedir nada.
+ *
+ * Sólo se mira el capítulo actual ([currentIndex], el que encabeza la pantalla): como mucho se
+ * pide un capítulo por delante y uno por detrás, nunca en cadena, aunque varios capítulos cortos
+ * quepan en pantalla. Y si el vecino ya está cargado (o pedido) no pasa nada: quien lo recibe no
+ * repite las peticiones.
+ *
+ * @param firstIndex primer capítulo con una línea visible, y [firstInner] el párrafo de esa línea
+ * @param lastIndex último capítulo con una línea visible, y [lastInner] el párrafo de esa línea
+ * @param spanCountOf párrafos de un capítulo, o null si aún no está cargado
+ */
+internal fun adjacentPrefetchIndex(
+    currentIndex: Int,
+    firstIndex: Int,
+    firstInner: Int,
+    lastIndex: Int,
+    lastInner: Int,
+    spanCountOf: (Int) -> Int?
+): Int? {
+    if (lastIndex == currentIndex) {
+        val count = spanCountOf(currentIndex) ?: return null
+        if (count - 1 - lastInner <= edgeSpans(count)) return currentIndex + 1
+    }
+    if (firstIndex == currentIndex && currentIndex > 0) {
+        val count = spanCountOf(currentIndex) ?: return null
+        if (firstInner <= edgeSpans(count)) return currentIndex - 1
+    }
+    return null
+}
 
 class QuickBook(val data: QuickStreamData) : AbstractBook() {
     override val restrictsBulkChapterRequests: Boolean
@@ -909,6 +961,7 @@ class ReadActivityViewModel : ViewModel() {
         // El capítulo actual va PRIMERO: los proveedores con límite de peticiones (NovelUpdates)
         // serializan las cargas, y si una precarga de un capítulo vecino se atasca detrás de un
         // desafío de Cloudflare, el que el usuario quiere leer ahora no debe esperar su cola.
+        if (postLoading) headPrefetchAfter = System.currentTimeMillis() + HEAD_PREFETCH_DELAY_MS
         val ordered = listOf(index) + range.filter { it != index }
         for (idx in ordered) {
             requested += idx
@@ -950,7 +1003,32 @@ class ReadActivityViewModel : ViewModel() {
         // load forwards and backwards
         updateIndex(visibility.firstInMemory.index)
         updateIndex(visibility.lastInMemory.index)
+        // En los sitios que banean las ráfagas, el vecino se pide al llegar al borde del capítulo
+        // (ver [adjacentPrefetchIndex]); hacia atrás no al abrir: quien reanuda en el capítulo N
+        // no necesita el N-1 hasta que sube de propósito hasta su principio
+        if (::book.isInitialized && book.restrictsBulkChapterRequests) {
+            adjacentPrefetchIndex(
+                currentIndex,
+                visibility.firstInMemory.index,
+                if (System.currentTimeMillis() >= headPrefetchAfter) visibility.firstInMemory.innerIndex else Int.MAX_VALUE,
+                visibility.lastInMemory.index,
+                visibility.lastInMemory.innerIndex,
+                ::spanCountOf
+            )?.let { updateIndex(it) }
+        }
     }
+
+    /** Párrafos con los que se pinta un capítulo ya cargado; null si aún no está en memoria. */
+    private fun spanCountOf(index: Int): Int? =
+        (chapterData[index] as? Resource.Success)?.value?.spans?.size
+
+    /**
+     * Hasta cuándo no se pide el capítulo ANTERIOR por llegar al principio del actual: se fija al
+     * abrir o saltar a un capítulo, porque el lector avisa del scroll nada más abrir y el primer
+     * párrafo del capítulo estaría siempre «en el borde».
+     */
+    @Volatile
+    private var headPrefetchAfter = 0L
 
     private fun chapterIdxToSpanDisplay(index: Int): List<SpanDisplay> {
         return when (val data = chapterData[index]) {
@@ -1862,11 +1940,21 @@ class ReadActivityViewModel : ViewModel() {
                     return@ioSafe
                 }
 
-                // if we are reading a book that sub/resize for some reason, this will clamp it into the correct range
+                // La posición guardada queda fuera de la lista: casi siempre la ficha llegó
+                // incompleta (una página de su tabla sin cargar, una lista recortada por la web).
+                // Se abre el último capítulo de la lista que hay, pero la posición guardada NO se
+                // toca: antes se sobrescribía con este salto y se perdía el sitio de lectura.
+                // Mientras esta lista sea la que hay, el scroll no guarda nada; sólo un salto
+                // explícito (elegir un capítulo, anterior/siguiente) vuelve a guardar.
                 if (loadedChapterIndex >= book.size()) {
                     currentIndex = book.size() - 1
                     updateIndexAsync(currentIndex, notify = false)
-                    showToast("Resize $loadedChapterIndex -> $currentIndex", Toast.LENGTH_LONG)
+                    storedPositionFrozen = true
+                    showToast(
+                        context?.getString(R.string.reader_short_chapter_list, book.size(), loadedChapterIndex)
+                            ?: "La lista de capítulos llegó incompleta (${book.size()} capítulos) y no se pudo abrir el capítulo ${loadedChapterIndex + 1}. Vuelve a abrir la novela para actualizar la lista; tu posición de lectura se conserva.",
+                        Toast.LENGTH_LONG
+                    )
                 }
 
                 val char = getKey(
@@ -2568,6 +2656,10 @@ class ReadActivityViewModel : ViewModel() {
     /** sets the metadata and global vars used as well as keys */
     private var lastChangeIndex: ScrollIndex? = null
     private var lastScrollMs: Long = 0
+    /** La lista de capítulos llegó más corta que la posición guardada: no se sobrescribe ésta. */
+    @Volatile
+    private var storedPositionFrozen = false
+
     private fun changeIndex(scrollIndex: ScrollIndex, alsoTitle: Boolean = true) {
         if (alsoTitle) {
             _chapterTile.postValue(chaptersTitlesInternal[scrollIndex.index])
@@ -2586,6 +2678,9 @@ class ReadActivityViewModel : ViewModel() {
     }
 
     private fun setScrollKeys(scrollIndex: ScrollIndex) {
+        // Con la lista más corta que la posición guardada, los índices de esta lista no son los
+        // de la novela: guardar aquí sería perder el sitio de lectura (ver el aviso de `init`)
+        if (storedPositionFrozen) return
         setKey(
             EPUB_CURRENT_POSITION_READ_AT,
             "${book.title()}/${scrollIndex.index}",
@@ -2639,6 +2734,8 @@ class ReadActivityViewModel : ViewModel() {
 
         // load the chapters
         updateIndexAsync(index, notify = false, postLoading = true)
+        // Elegir un capítulo a propósito sí fija la posición, aunque la lista hubiera llegado corta
+        storedPositionFrozen = false
         // set the keys
         setKey(EPUB_CURRENT_POSITION, book.title(), index)
         setKey(EPUB_CURRENT_POSITION_SCROLL_CHAR, book.title(), 0)

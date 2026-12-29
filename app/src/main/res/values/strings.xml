@@ -258,6 +258,7 @@
     <string name="remove_history">Remove History</string>
     <string name="search_providers">Search Providers</string>
     <string name="no_more_chapters">No more chapters</string>
+    <string name="reader_short_chapter_list">The chapter list came in incomplete (%1$d chapters), so chapter %2$d could not be opened. Open the novel again to refresh the list; your reading position is kept.</string>
     <string name="paused">Paused</string>
     <string name="stopped">Stopped</string>
     <string name="stop">Stop</string>

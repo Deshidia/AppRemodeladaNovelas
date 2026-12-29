@@ -200,9 +200,13 @@ class CloudflareKiller(
             ?.takeIf { it.isNotBlank() }
         // Una descarga o una precarga: el navegador no le enseña una ventana a nadie
         val background = original.header(CommonHeaders.cloudflareKillerBackgroundHeader) == "1"
+        val preferFetch = original.header(CommonHeaders.cloudflareKillerFetchHeader) == "1"
+        val liteResources = original.header(CommonHeaders.cloudflareKillerLiteHeader) == "1"
         val request = original.newBuilder()
             .removeHeader(CommonHeaders.cloudflareKillerWaitSelectorHeader)
             .removeHeader(CommonHeaders.cloudflareKillerBackgroundHeader)
+            .removeHeader(CommonHeaders.cloudflareKillerFetchHeader)
+            .removeHeader(CommonHeaders.cloudflareKillerLiteHeader)
             .removeHeader(CommonHeaders.useCloudflareKillerHeader)
             .removeHeader(CommonHeaders.useIgnore500Header.first)
             .build()
@@ -216,7 +220,10 @@ class CloudflareKiller(
         val canUseBrowser = request.method == "GET" || request.method == "POST"
 
         if (canUseBrowser && (browserOnlyUntil[host] ?: 0L) > clock() && !isRejected(host, clock())) {
-            loadInBrowser(chain, request, selector, interactive = !background)?.let { return it }
+            loadInBrowser(
+                chain, request, selector, interactive = !background, preferFetch = preferFetch,
+                liteResources = liteResources
+            )?.let { return it }
             // El navegador falló: se devuelve lo que diga OkHttp, sin un segundo intento
             // (serían dos esperas y dos ventanas seguidas)
             browserOnlyUntil.remove(host)
@@ -249,7 +256,10 @@ class CloudflareKiller(
         ) {
             browserOnlyUntil[host] = clock() + BROWSER_ONLY_MS
         }
-        val fromBrowser = loadInBrowser(chain, request, selector, interactive = !background) ?: return saved
+        val fromBrowser = loadInBrowser(
+            chain, request, selector, interactive = !background, preferFetch = preferFetch,
+            liteResources = liteResources
+        ) ?: return saved
         // La primera vez que el navegador pasa, las demás van por él: esperar al segundo desafío
         // para aprenderlo era volver a pedir la verificación en la carga siguiente.
         if (fromBrowser.code < 400 && verdict != CloudflareVerdict.PASS) {
@@ -277,7 +287,9 @@ class CloudflareKiller(
         chain: Interceptor.Chain,
         request: Request,
         selector: String?,
-        interactive: Boolean
+        interactive: Boolean,
+        preferFetch: Boolean = false,
+        liteResources: Boolean = false
     ): Response? {
         val body = request.body?.let { Buffer().also(it::writeTo).readUtf8() }
         val headers = request.headers.names()
@@ -289,7 +301,10 @@ class CloudflareKiller(
 
         val page = askBrowser(
             chain,
-            BrowserRequest(request.url.toString(), request.method, headers, body, selector, interactive)
+            BrowserRequest(
+                request.url.toString(), request.method, headers, body, selector, interactive,
+                preferFetch, liteResources
+            )
         ) ?: return null
 
         if (page.code < 400) browserSuccessAt[request.url.host] = clock()

@@ -6,6 +6,7 @@ import androidx.webkit.UserAgentMetadata
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
 import com.lagradost.quicknovel.USER_AGENT
+import java.util.Locale
 
 /**
  * La identidad ÚNICA de todos los WebView que pasan por Cloudflare y de las réplicas OkHttp:
@@ -18,6 +19,17 @@ object BrowserIdentity {
             .replace("; wv)", ")")
             .replace(" Version/4.0", "")
             .trim()
+
+    /**
+     * La lengua con la que se presenta el cliente en todas sus peticiones: la del sistema, como
+     * el navegador, y el inglés detrás (las webs de estos proveedores están en inglés). El
+     * WebView envía la suya sola; las réplicas de OkHttp tienen que llevar la MISMA, o el sitio ve
+     * dos clientes con el mismo UA y distinta lengua tras la misma IP.
+     */
+    fun acceptLanguage(): String {
+        val tag = Locale.getDefault().toLanguageTag()
+        return if (tag.startsWith("en")) "en-US,en;q=0.9" else "$tag,en-US;q=0.9,en;q=0.8"
+    }
 
     fun apply(settings: WebSettings) {
         // Los Client Hints (sec-ch-ua) tienen que contar lo mismo que el User-Agent: se leen

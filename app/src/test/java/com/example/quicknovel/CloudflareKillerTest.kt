@@ -247,6 +247,36 @@ class CloudflareKillerTest {
         assertFalse(browser.requests.last().interactive)
     }
 
+    /** La marca de "fetch preferido" es para el navegador: nunca viaja hasta el sitio. */
+    @Test
+    fun fetchPreferredFlagReachesTheBrowserAndNeverTheSite() {
+        val browser = FakeBrowser()
+        val server = Server(403, "", MITIGATED)
+        val request = Request.Builder().url(URL)
+            .header(CommonHeaders.cloudflareKillerFetchHeader, "1")
+            .header("accept-language", "es-ES,es;q=0.9").build()
+        assertEquals(200, call(browser, server, request).first)
+        assertTrue(browser.requests.single().preferFetch)
+        assertEquals("es-ES,es;q=0.9", browser.requests.single().headers["accept-language"])
+        assertEquals(null, server.seen.single().header(CommonHeaders.cloudflareKillerFetchHeader))
+        // Sin la marca, la página se pide como siempre (navegación completa)
+        val plain = FakeBrowser()
+        call(plain, Server(403, "", MITIGATED), Request.Builder().url("https://other.example/x/").build())
+        assertFalse(plain.requests.single().preferFetch)
+    }
+
+    /** La marca de "bloqueo ligero" es para el navegador: nunca viaja hasta el sitio. */
+    @Test
+    fun liteResourceFlagReachesTheBrowserAndNeverTheSite() {
+        val browser = FakeBrowser()
+        val server = Server(403, "", MITIGATED)
+        val request = Request.Builder().url("https://fucknovelpia.com/chapter.php?id=1")
+            .header(CommonHeaders.cloudflareKillerLiteHeader, "1").build()
+        assertEquals(200, call(browser, server, request).first)
+        assertTrue(browser.requests.single().liteResources)
+        assertEquals(null, server.seen.single().header(CommonHeaders.cloudflareKillerLiteHeader))
+    }
+
     @Test
     fun requestsFromTheInterfaceCanAskForAWindow() {
         val browser = FakeBrowser()

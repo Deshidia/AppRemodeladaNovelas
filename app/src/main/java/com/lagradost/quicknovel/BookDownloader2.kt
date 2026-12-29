@@ -624,9 +624,13 @@ object BookDownloader2Helper {
         } else null
 
         val cached = if (forceReload) null else when {
-            // La caché nueva, por URL: el nombre confirma que es este capítulo
-            stable.exists() && sameChapterName(chapterTitleAt(stable.path), chapter.name) -> stable.path
-            // Una descarga antigua por índice (o por hashCode en las páginas de WebLink)
+            // La caché nueva, por URL: esa ruta es de ESTE capítulo por construcción. No se
+            // compara el nombre: los nombres de capítulo se traducen en segundo plano
+            // (APIRepository.load) y, al cambiar, la copia ya leída "no era la misma", se
+            // borraba y el capítulo se volvía a descargar de la web con cada reapertura.
+            stable.exists() && stable.length() > 0 -> stable.path
+            // Una descarga antigua por índice (o por hashCode en las páginas de WebLink): aquí
+            // sí hace falta el nombre, porque la ruta no identifica al capítulo
             legacyIndex.exists() && sameChapterName(chapterTitleAt(legacyIndex.path), chapter.name) ->
                 legacyIndex.path
             legacyWeb != null && legacyWeb.exists() &&
@@ -636,8 +640,8 @@ object BookDownloader2Helper {
         }
         if (cached != null) getChapter(cached, index, getStripHtml(), false)?.let { return it }
 
-        // No hay una copia válida: se descarga a la ruta estable. Una copia vieja en esa
-        // ruta (de otro capítulo con la misma URL reutilizada) no se puede servir.
+        // No hay una copia válida: se descarga a la ruta estable. Una copia inválida en esa
+        // ruta (vacía o a medias por una escritura interrumpida) no se puede servir.
         if (!forceReload && stable.exists()) {
             stable.delete()
             stable.parentFile?.absolutePath?.let { chapterNameIndex.remove(it) }
@@ -1263,6 +1267,13 @@ object BookDownloader2 {
 
     private val streamMutex = Mutex()
 
+    /** Refresco silencioso de la biblioteca: cuánto tarda en repetirse la ficha de una novela de un
+     *  sitio que banea las ráfagas de peticiones ([MainAPI.restrictsBulkChapterRequests]). */
+    private const val SILENT_RECHECK_MS = 6 * 60 * 60_000L
+
+    /** Cuándo se comprobó por última vez cada novela en el refresco silencioso (id -> instante). */
+    private const val LIBRARY_CHECKED_FOLDER = "library_checked_at"
+
     @WorkerThread
     suspend fun stream(res: LoadResponse, apiName: String) {
         when (res) {
@@ -1458,8 +1469,14 @@ object BookDownloader2 {
         coroutineScope {
             for (novelId in novelIds) {
                 val cached = getKey<ResultCached>(RESULT_BOOKMARK, novelId.toString()) ?: continue
+                // En los sitios que banean las ráfagas (NovelUpdates, FuckNovelpia) el refresco
+                // silencioso espacia cada novela: sus fichas se vuelven a pedir, como mucho, cada
+                // SILENT_RECHECK_MS. El refresco manual (deslizar para actualizar) no cambia.
+                val stagger = if (getApiFromNameOrNull(cached.apiName)?.api?.restrictsBulkChapterRequests == true) {
+                    SILENT_RECHECK_MS
+                } else 0L
                 launch {
-                    if (getNewTotalChapters(cached)) {
+                    if (getNewTotalChapters(cached, stagger)) {
                         changed.incrementAndGet()
                     }
                 }
@@ -1467,6 +1484,9 @@ object BookDownloader2 {
         }
         return changed.get()
     }
+
+    private fun lastLibraryCheck(novelId: Int): Long =
+        getKey<Long>(LIBRARY_CHECKED_FOLDER, novelId.toString()) ?: 0L
 
 
     private val getNewTotalChaptersSemaphore = Semaphore(5)
@@ -1479,13 +1499,21 @@ object BookDownloader2 {
      *
      * @return true si la tarjeta cambió (total nuevo o id migrado por renombrado).
      */
-    suspend fun getNewTotalChapters(cached: ResultCached): Boolean {
+    suspend fun getNewTotalChapters(cached: ResultCached, minIntervalMs: Long = 0L): Boolean {
         return getNewTotalChaptersSemaphore.withPermit {
             try {
                 val api = getApiFromNameOrNull(cached.apiName) ?: return@withPermit false
+                // Refresco silencioso escalonado ([minIntervalMs] > 0): una ficha comprobada hace
+                // poco no se vuelve a pedir. Sin esto, cada visita a la biblioteca descargaba la
+                // ficha de TODAS las novelas: para un sitio que bloquea la IP por «catalog
+                // harvesting» o por ráfagas de peticiones, eso es justo lo que no hay que hacer.
+                if (minIntervalMs > 0 && System.currentTimeMillis() - lastLibraryCheck(cached.id) < minIntervalMs) {
+                    return@withPermit false
+                }
                 val response = CloudflareKiller.background { api.load(cached.source, true) }
 
                 if (response !is com.lagradost.quicknovel.mvvm.Resource.Success) return@withPermit false
+                if (minIntervalMs > 0) setKey(LIBRARY_CHECKED_FOLDER, cached.id.toString(), System.currentTimeMillis())
                 val loaded = response.value as? StreamResponse ?: return@withPermit false
 
                 val totalChapters = loaded.data.size

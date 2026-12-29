@@ -307,6 +307,7 @@
     <string name="error_loading_chapter">Error al cargar el capítulo</string>
     <string name="no_chapters">Sin capítulos</string>
     <string name="no_more_chapters">No hay más capítulos</string>
+    <string name="reader_short_chapter_list">La lista de capítulos llegó incompleta (%1$d capítulos) y no se pudo abrir el capítulo %2$d. Vuelve a abrir la novela para actualizar la lista; tu posición de lectura se conserva.</string>
     <string name="error_outside_chapter">Posición inválida (fuera del capítulo)</string>
     <string name="nothing_read_recently">No has leído nada recientemente</string>
     <string name="ongoing">En curso</string>

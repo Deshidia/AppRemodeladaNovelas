@@ -9,7 +9,15 @@ data class BrowserRequest(
     /** Selector CSS que debe existir para dar la página por cargada. */
     val selector: String? = null,
     /** ¿Se puede enseñar una ventana si Cloudflare pide una persona? */
-    val interactive: Boolean = true
+    val interactive: Boolean = true,
+    /**
+     * Servir la página con `fetch()` desde la pestaña del sitio en cuanto esté caliente, en vez de
+     * navegar a ella. Con la pestaña fría se navega igual (ahí se resuelve el desafío). Si el
+     * fetch recibe un desafío, se vuelve a la navegación.
+     */
+    val preferFetch: Boolean = false,
+    /** La página carga en el navegador con bloqueo ligero de recursos (ver [CommonHeaders.cloudflareKillerLiteHeader]). */
+    val liteResources: Boolean = false
 )
 
 data class BrowserPage(

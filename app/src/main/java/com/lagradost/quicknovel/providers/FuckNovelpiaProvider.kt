@@ -26,6 +26,8 @@ import com.lagradost.quicknovel.network.CloudflareDetector
 import com.lagradost.quicknovel.network.CloudflareKiller
 import com.lagradost.quicknovel.network.CloudflareVerdict
 import com.lagradost.quicknovel.network.LoginWebView
+import com.lagradost.quicknovel.BaseApplication.Companion.getKey
+import com.lagradost.quicknovel.BaseApplication.Companion.setKey
 import com.lagradost.quicknovel.network.utils.CookiesUtils
 import com.lagradost.quicknovel.util.CommonHeaders
 import com.lagradost.quicknovel.util.PosterUrlRepair
@@ -293,6 +295,8 @@ class FuckNovelpiaProvider : MainAPI() {
         const val READ_JITTER_MS = 800L
         const val DOWNLOAD_JITTER_MS = 1_500L
 
+        const val CHAPTER_LIST_FOLDER = "fnp_chapter_lists"
+
         /** Tras un 429 o un rechazo, no se vuelve a pedir nada durante este tiempo. */
         const val RATE_LIMIT_COOLDOWN_MS = 60_000L
         const val REJECT_COOLDOWN_MS = 2 * 60_000L
@@ -467,8 +471,18 @@ class FuckNovelpiaProvider : MainAPI() {
             if (interactive) CloudflareKiller.backgroundHeaders(it)
             else it + (CommonHeaders.cloudflareKillerBackgroundHeader to "1")
         } + if (navigate) {
-            mapOf(CommonHeaders.cloudflareKillerWaitSelectorHeader to "body")
-        } else emptyMap()
+            // En una página de capítulo el bloqueo es ligero: corre el JavaScript del sitio (como
+            // al navegar a mano) y no se descarga publicidad ni imágenes
+            mapOf(
+                CommonHeaders.cloudflareKillerLiteHeader to "1",
+                CommonHeaders.cloudflareKillerWaitSelectorHeader to "body",
+            )
+        } else {
+            // En listados y fichas, NO: el JavaScript de la ficha recorta su lista de capítulos
+            // (muestra los primeros 100 y "cargar más"), y con él corriendo la foto de la página
+            // traía 100 capítulos en vez de toda la lista. Sin JavaScript llega entera del servidor.
+            emptyMap()
+        }
         // El ritmo se respeta en cada intento, no solo en el primero: un reintento inmediato
         // tras un timeout es otra petición más para el sitio.
         val response = withNetworkRetries("GET $url") {
@@ -538,7 +552,9 @@ class FuckNovelpiaProvider : MainAPI() {
         "user-agent" to BrowserIdentity.userAgent(),
         "accept" to "text/html,application/xhtml+xml,application/xml;q=0.9," +
             "image/avif,image/webp,*/*;q=0.8",
-        "accept-language" to "en-US,en;q=0.9",
+        // La misma lengua que envía el navegador (y que sus propios scripts enviarán): una
+        // petición con el UA del navegador y otra lengua es un segundo cliente tras la misma IP
+        "accept-language" to BrowserIdentity.acceptLanguage(),
         "sec-fetch-dest" to "document",
         "sec-fetch-mode" to "navigate",
         "sec-fetch-site" to if (referer.startsWith(mainUrl) || referer.startsWith(RAWS_URL)) "same-origin" else "none",
@@ -1096,7 +1112,7 @@ class FuckNovelpiaProvider : MainAPI() {
             .filter { it.isNotBlank() }
             .distinct()
 
-        val chapters = parseChapters(document)
+        var chapters = parseChapters(document)
 
         if (chapters.isEmpty()) {
             logE("No se encontraron capítulos en $url")
@@ -1105,6 +1121,9 @@ class FuckNovelpiaProvider : MainAPI() {
                     "o la estructura del sitio puede haber cambiado."
             )
         }
+
+        // La lista no puede salir más corta que la última completa que se vio de esta novela
+        chapters = completeChapters(url, chapters)
 
         logD("load → ${chapters.size} capítulos")
         return StreamResponse(
@@ -1121,6 +1140,40 @@ class FuckNovelpiaProvider : MainAPI() {
             tags = genres.ifEmpty { null },
             status = status,
         )
+    }
+
+    // Última lista completa de cada novela, en disco: "<instante>\n<url>\t<nombre>..." por capítulo.
+    private fun rememberedChapters(url: String): Pair<Long, List<ChapterData>>? {
+        val raw = getKey<String>(CHAPTER_LIST_FOLDER, url) ?: return null
+        val newline = raw.indexOf('\n')
+        val at = (if (newline < 0) raw else raw.substring(0, newline)).trim().toLongOrNull() ?: return null
+        if (System.currentTimeMillis() - at > CHAPTER_LIST_MAX_AGE_MS) return null
+        val chapters = (if (newline < 0) "" else raw.substring(newline + 1)).lineSequence()
+            .filter { it.contains("chapter.php") }
+            .map { ChapterData(name = it.substringAfter('\t'), url = it.substringBefore('\t')) }
+            .toList()
+        return if (chapters.isEmpty()) null else at to chapters
+    }
+
+    private fun rememberChapters(url: String, chapters: List<ChapterData>) {
+        setKey(
+            CHAPTER_LIST_FOLDER, url,
+            "${System.currentTimeMillis()}\n" + chapters.joinToString("\n") { "${it.url}\t${it.name}" }
+        )
+    }
+
+    /**
+     * La lista de la ficha, sin que un recorte la acorte ([chaptersToUse]): si la leída cabe
+     * entera en la última lista completa de esta novela y tiene menos capítulos, se entrega la
+     * recordada. Lo que se entrega se vuelve a recordar.
+     */
+    private fun completeChapters(url: String, fresh: List<ChapterData>): List<ChapterData> {
+        val memory = rememberedChapters(url)
+        val final = chaptersToUse(
+            fresh, memory?.second.orEmpty(), System.currentTimeMillis() - (memory?.first ?: 0L)
+        )
+        runCatching { rememberChapters(url, final) }
+        return final
     }
 
     /**
@@ -1332,7 +1385,7 @@ class FuckNovelpiaProvider : MainAPI() {
             // ficha se puede reabrir para reintentar.
             val mainDocument = getDocument(mainNovelUrl, detailCache)
             lastDetailUrl = mainNovelUrl
-            val chapters = parseChapters(mainDocument)
+            val chapters = completeChapters(mainNovelUrl, parseChapters(mainDocument))
             if (chapters.isEmpty()) {
                 logD("loadRaws → sin capítulos en la web principal; solo descarga")
             } else {
@@ -1369,9 +1422,10 @@ class FuckNovelpiaProvider : MainAPI() {
     }
 
     /**
-     * Sin precarga del capítulo siguiente: el lector ya carga el actual y el siguiente ([MainAPI]
-     * .restrictsBulkChapterRequests), y antes, con las precargas del lector y una por cada
-     * capítulo cargado, una novela abierta disparaba hasta ocho capítulos en dos segundos.
+     * Una petición por capítulo, cuando la persona lo lee ([MainAPI.restrictsBulkChapterRequests]):
+     * el lector carga el actual y pide el siguiente al llegar a su final. Antes, con las precargas
+     * del lector y una por cada capítulo cargado, una novela abierta disparaba hasta ocho
+     * capítulos en dos segundos y el sitio respondía con su bloqueo de IP.
      */
     override suspend fun loadHtml(url: String): String? = fetchChapter(url)
 
@@ -1402,4 +1456,36 @@ class FuckNovelpiaProvider : MainAPI() {
         val html = reader.html().trim()
         return html.takeIf { it.isNotBlank() }
     }
+}
+
+/**
+ * Cuánto sirve la última lista completa recordada de una novela ([chaptersToUse]). Un mes: una
+ * entrada vieja sólo echa de menos los capítulos publicados después, y la lista leída la
+ * sustituye en cuanto es más larga.
+ */
+internal const val CHAPTER_LIST_MAX_AGE_MS = 30 * 24 * 60 * 60_000L
+
+/**
+ * La lista de capítulos de una ficha de FuckNovelpia que se entrega a la app.
+ *
+ * La ficha recorta su lista por JavaScript (los primeros 100 capítulos y "cargar más"): si una
+ * foto de la página se toma con ese JavaScript corriente, trae 100 capítulos de una novela de
+ * 207, y el lector —con la posición de lectura fuera de rango— saltaba al "último" capítulo.
+ *
+ * [fresh] es la lista recién leída y [remembered] la última lista completa de la misma novela,
+ * leída hace [rememberedAgeMs]. Si la leída cabe entera en la recordada (todo lo leído ya estaba)
+ * y es más corta, se entrega la recordada. En cualquier otro caso, la leída: una lista con
+ * capítulos que no estaban es la lista buena con novedades, y una más larga también. Lo
+ * recordado sólo sirve durante [FuckNovelpiaProvider.CHAPTER_LIST_MAX_AGE_MS].
+ */
+internal fun chaptersToUse(
+    fresh: List<ChapterData>,
+    remembered: List<ChapterData>,
+    rememberedAgeMs: Long
+): List<ChapterData> {
+    if (remembered.isEmpty() || rememberedAgeMs > CHAPTER_LIST_MAX_AGE_MS) return fresh
+    val rememberedUrls = remembered.map { it.url }.toHashSet()
+    val freshUrls = fresh.map { it.url }
+    if (freshUrls.size >= rememberedUrls.size) return fresh
+    return if (rememberedUrls.containsAll(freshUrls)) remembered else fresh
 }

@@ -9,7 +9,7 @@ import com.lagradost.quicknovel.LoadResponse
 import com.lagradost.quicknovel.StreamResponse
 import com.lagradost.quicknovel.MainAPI
 import com.lagradost.quicknovel.MainActivity.Companion.appWithInterceptor
-import com.lagradost.quicknovel.USER_AGENT
+import com.lagradost.quicknovel.network.BrowserIdentity
 import com.lagradost.quicknovel.network.CloudflareKiller
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
@@ -128,7 +128,11 @@ class WebLinkProvider : MainAPI() {
          *   contiguos y, sobre todo, no se adivina el "siguiente" probando otra URL —era una
          *   petición más a la web del traductor en cada capítulo—.
          */
-        suspend fun fetchPage(url: String, detectNeighbours: Boolean = true): WebPage {
+        suspend fun fetchPage(
+            url: String,
+            detectNeighbours: Boolean = true,
+            referer: String? = null
+        ): WebPage {
             // Un solo uso: evita descargar dos veces al abrir, pero nunca sirve datos viejos al recargar
             prefetched?.let { (cachedUrl, page) ->
                 prefetched = null
@@ -139,7 +143,7 @@ class WebLinkProvider : MainAPI() {
             val body = guessedBody?.takeIf { it.first == url }?.second?.also { guessedBody = null }
                 // ni si un proveedor ya la trajo con su WebView (redirección de /extnu/)
                 ?: seededBody?.takeIf { it.first == url }?.second?.also { seededBody = null }
-                ?: getHtml(url)
+                ?: getHtml(url, referer)
             val document = Jsoup.parse(body, url)
 
             val host = hostOf(url) ?: "Web"
@@ -183,17 +187,27 @@ class WebLinkProvider : MainAPI() {
 
         // ---------- Recorrer la cadena de capítulos ----------
 
-        private suspend fun getHtml(url: String): String {
+        /**
+         * La página con la identidad del navegador ([BrowserIdentity]): el mismo UA y la misma
+         * lengua que la pestaña que la resuelve si Cloudflare desafía. Antes iba con un UA de
+         * escritorio distinto: el sitio veía dos clientes tras la misma IP, y la cookie que ganaba
+         * el WebView (ligada a SU UA) no le servía a OkHttp.
+         *
+         * @param referer la página desde la que se llega (NovelUpdates al abrir un capítulo suyo);
+         *   es lo que envía un navegador al seguir ese enlace.
+         */
+        private suspend fun getHtml(url: String, referer: String? = null): String {
             val response = appWithInterceptor.get(
                 url,
                 // Una descarga o una precarga va marcada: el navegador no le enseña una ventana
                 headers = CloudflareKiller.backgroundHeaders(
                     mapOf(
-                        "user-agent" to USER_AGENT,
-                        "accept" to "text/html,application/xhtml+xml,*/*;q=0.8",
-                        "accept-language" to "es,en;q=0.8"
+                        "user-agent" to BrowserIdentity.userAgent(),
+                        "accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                        "accept-language" to BrowserIdentity.acceptLanguage()
                     )
-                )
+                ),
+                referer = referer
             )
             return response.text
         }
@@ -547,7 +561,11 @@ class WebLinkProvider : MainAPI() {
                     appWithInterceptor.get(
                         url,
                         headers = CloudflareKiller.backgroundHeaders(
-                            mapOf("user-agent" to USER_AGENT, "accept" to "text/html,*/*;q=0.8")
+                            mapOf(
+                                "user-agent" to BrowserIdentity.userAgent(),
+                                "accept" to "text/html,application/xhtml+xml,*/*;q=0.8",
+                                "accept-language" to BrowserIdentity.acceptLanguage()
+                            )
                         )
                     )
                 }

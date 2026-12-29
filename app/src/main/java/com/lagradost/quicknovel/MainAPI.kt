@@ -78,8 +78,9 @@ abstract class MainAPI {
 
     /**
      * El sitio banea la IP si le llegan varios capítulos seguidos en pocos segundos (FuckNovelpia:
-     * «IP Address Restricted · anti-scraping»). El lector entonces no precarga ningún vecino: solo
-     * descarga el capítulo actual, y el siguiente se carga cuando la persona llega a él.
+     * «IP Address Restricted · anti-scraping») o limita las peticiones (NovelUpdates, error 1015).
+     * El lector entonces sólo descarga el capítulo actual, y el vecino se pide cuando la persona
+     * llega al borde del que lee: una petición por capítulo, al ritmo de la lectura.
      */
     open val restrictsBulkChapterRequests: Boolean = false
 

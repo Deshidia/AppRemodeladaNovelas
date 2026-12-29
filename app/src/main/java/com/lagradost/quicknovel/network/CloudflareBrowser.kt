@@ -61,10 +61,11 @@ object CloudflareBrowser : BrowserEngine {
 
     /**
      * Oculto, con la app en primer plano y alguien delante: si no pasa, se le enseña la ventana.
-     * El desafío de Cloudflare tarda a veces varios segundos en resolverse solo; con un margen
-     * corto la ventana salía antes de tiempo y había que pulsarla a mano en cada carga.
+     * El desafío de Cloudflare tarda a veces varios segundos en resolverse solo (más en un móvil
+     * modesto o con mala red); con un margen corto la ventana salía antes de tiempo y había que
+     * pulsarla a mano en cada carga. Se prefiere esperar un poco más a interrumpir a quien lee.
      */
-    private const val HIDDEN_MS = 12_000L
+    private const val HIDDEN_MS = 18_000L
 
     /** Sin nadie a quien preguntar (app en segundo plano, descargas): solo margen antes de rendirse. */
     private const val HIDDEN_SILENT_MS = 12_000L
@@ -74,7 +75,7 @@ object CloudflareBrowser : BrowserEngine {
      * poco más en resolverse solo, la ventana volvía a salir en la siguiente carga. Ahora se le
      * deja el mismo margen que a cualquier desafío.
      */
-    private const val HIDDEN_REPEAT_MS = 10_000L
+    private const val HIDDEN_REPEAT_MS = 15_000L
     private const val HUMAN_MEMORY_MS = 10 * 60_000L
     private const val SELECTOR_TIMEOUT_MS = 10_000L
     private const val NO_REDIRECT_MS = 8_000L
@@ -104,6 +105,12 @@ object CloudflareBrowser : BrowserEngine {
 
     private val STATIC_EXTENSIONS = listOf(
         ".css", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico",
+        ".woff", ".woff2", ".ttf", ".otf", ".mp4", ".webm", ".mp3"
+    )
+
+    /** Imágenes, fuentes y vídeos: lo pesado que no hace falta para leer la página. */
+    private val MEDIA_EXTENSIONS = listOf(
+        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico",
         ".woff", ".woff2", ".ttf", ".otf", ".mp4", ".webm", ".mp3"
     )
 
@@ -164,7 +171,8 @@ object CloudflareBrowser : BrowserEngine {
                 val page = tab.page(url)
                 val spec = Spec(
                     ready = "!!($expression)", human = needsHuman ?: "false",
-                    blocked = blocked ?: "false", interactive = wantsWindow, block = true
+                    blocked = blocked ?: "false", interactive = wantsWindow,
+                    blockLevel = Page.BLOCK_FULL
                 )
                 if (navigate(page, url, null, spec) !is Outcome.Ready) return@withLock null
                 tab.warm = true
@@ -187,11 +195,16 @@ object CloudflareBrowser : BrowserEngine {
             useTab(origin) { tab ->
                 tab.mutex.withLock {
                     val page = tab.page(url)
-                    tab.warm = false // la pestaña sale del sitio: se vuelve a entrar cuando haga falta
+                    val wasWarm = tab.warm
+                    val before = page.web.url
+                    tab.warm = false // la pestaña puede salir del sitio: se vuelve a entrar cuando haga falta
                     page.watchLeaving = true
                     try {
-                        (navigate(page, url, referer, Spec(block = true, interactive = wantsWindow))
-                                as? Outcome.Left)?.url
+                        val outcome = navigate(page, url, referer, Spec(blockLevel = Page.BLOCK_FULL, interactive = wantsWindow))
+                        // La redirección se cortó antes de salir: la página del sitio que había sigue
+                        // cargada (el desafío no hizo falta) y la pestaña sigue caliente para los fetch()
+                        if (outcome is Outcome.Left && wasWarm && page.web.url == before) tab.warm = true
+                        (outcome as? Outcome.Left)?.url
                     } finally {
                         page.watchLeaving = false
                     }
@@ -273,13 +286,23 @@ object CloudflareBrowser : BrowserEngine {
         // Una navegación "de documento" se puede resolver cargando la URL tal cual
         val document = request.method == "GET" && request.selector == null &&
                 request.headers.keys.none { it.equals("x-requested-with", true) }
+        // Con fetch preferido ([BrowserRequest.preferFetch]) la página sale de la pestaña con
+        // fetch(), pero con la pestaña fría (o si el fetch recibe un desafío) se navega a la
+        // propia página: ahí se resuelve el desafío de Cloudflare y la pestaña queda caliente
+        val navigateWhenCold = document || (request.preferFetch && request.method == "GET")
+        // Con selector la web puede necesitar scripts de terceros para pintar el contenido (no se
+        // bloquea nada); sin selector se bloquea todo lo que no sea el documento. Con el bloqueo
+        // ligero ([BrowserRequest.liteResources]) se dejan los scripts y estilos del propio sitio.
         val spec = Spec(
             ready = request.selector?.let { "!!document.querySelector(${JSONObject.quote(it)})" }
                 ?: "true",
             selector = request.selector != null,
             interactive = request.interactive,
-            // Con selector la web puede necesitar scripts de terceros para pintar el contenido
-            block = request.selector == null
+            blockLevel = when {
+                request.liteResources -> Page.BLOCK_LITE
+                request.selector == null -> Page.BLOCK_FULL
+                else -> Page.BLOCK_NONE
+            }
         )
 
         suspend fun open(url: String): Page? {
@@ -299,13 +322,13 @@ object CloudflareBrowser : BrowserEngine {
         // selector de la petición encima, aguantaba otros diez esperando un elemento que no trae
         suspend fun warm(): Boolean =
             navigate(tab.page(request.url), tab.origin + "/robots.txt", null,
-                Spec(interactive = spec.interactive, block = spec.block)) is Outcome.Ready
+                Spec(interactive = spec.interactive, blockLevel = spec.blockLevel)) is Outcome.Ready
 
         var direct: BrowserPage? = null
         val ready = tab.mutex.withLock {
             val page = tab.page(request.url)
             if (tab.warm) return@withLock true
-            if (document) {
+            if (navigateWhenCold) {
                 direct = open(request.url)?.snapshot()
                 direct != null
             } else warm()
@@ -323,7 +346,7 @@ object CloudflareBrowser : BrowserEngine {
             val solved = tab.mutex.withLock {
                 if (page.generation != generation) return@withLock null
                 tab.warm = false
-                if (document) open(request.url)?.snapshot() else {
+                if (navigateWhenCold) open(request.url)?.snapshot() else {
                     warm()
                     null
                 }
@@ -343,7 +366,8 @@ object CloudflareBrowser : BrowserEngine {
         val blocked: String = "false",
         val selector: Boolean = false,
         val interactive: Boolean = true,
-        val block: Boolean = true
+        /** Cuánto se bloquea de lo que carga la página además del documento (ver [Page.BLOCK_*]). */
+        val blockLevel: Int = Page.BLOCK_FULL
     )
 
     private sealed class Outcome {
@@ -376,7 +400,7 @@ object CloudflareBrowser : BrowserEngine {
         page.status = 200
         page.error = null
         page.leftTo = null
-        page.blockExtras = spec.block
+        page.blockLevel = spec.blockLevel
         fun start() {
             if (referer != null) page.web.loadUrl(url, mapOf("Referer" to referer))
             else page.web.loadUrl(url)
@@ -550,7 +574,7 @@ object CloudflareBrowser : BrowserEngine {
         dialogOwner = page
         if (reload) {
             // Un captcha propio necesita los recursos que estaban bloqueados
-            page.blockExtras = false
+            page.blockLevel = Page.BLOCK_NONE
             web.reload()
         }
         return dialog
@@ -575,13 +599,22 @@ object CloudflareBrowser : BrowserEngine {
     private class FetchResult(val page: BrowserPage, val challenged: Boolean)
 
     private class Page(ctx: Context, activity: Activity?, val site: String) {
+        companion object {
+            /** La página carga entera, como en un navegador. */
+            const val BLOCK_NONE = 0
+            /** Sin terceros ni imágenes/fuentes/vídeos; los scripts y estilos del sitio pasan. */
+            const val BLOCK_LITE = 1
+            /** Sólo el documento. */
+            const val BLOCK_FULL = 2
+        }
+
         /** Ventana a la que está montado el WebView: cambia con la actividad en pantalla. */
         var activity: Activity? = activity
             private set
         val web = WebView(ctx)
 
         @Volatile
-        var blockExtras = true
+        var blockLevel: Int = BLOCK_FULL
         var watchLeaving = false
         var leftTo: String? = null
         var status = 200
@@ -652,21 +685,30 @@ object CloudflareBrowser : BrowserEngine {
                     host != "cloudflare.com" && !host.endsWith(".cloudflare.com")
         }
 
-        /** Publicidad, rastreadores y estáticos fuera; lo de Cloudflare NUNCA se bloquea. */
+        /**
+         * Publicidad, rastreadores y estáticos fuera; lo de Cloudflare NUNCA se bloquea. Con
+         * [BLOCK_LITE] los scripts, estilos y peticiones del propio sitio pasan (su JavaScript
+         * corre, como al navegar a mano) y sólo se cortan los de terceros y sus imágenes, fuentes
+         * y vídeos; con [BLOCK_FULL], todo lo que no sea el documento.
+         */
         private fun blocked(uri: Uri): Boolean {
             val host = uri.host?.lowercase() ?: return false
             val path = uri.path?.lowercase().orEmpty()
             if (host == "cloudflare.com" || host.endsWith(".cloudflare.com")) return false
             if ("/cdn-cgi/" in path) return false
             if (host != site && !host.endsWith(".$site")) return true
-            return STATIC_EXTENSIONS.any { path.endsWith(it) }
+            return if (blockLevel >= BLOCK_FULL) {
+                STATIC_EXTENSIONS.any { path.endsWith(it) }
+            } else {
+                MEDIA_EXTENSIONS.any { path.endsWith(it) }
+            }
         }
 
         private fun client() = object : WebViewClient() {
             override fun shouldInterceptRequest(
                 view: WebView?, request: WebResourceRequest?
             ): WebResourceResponse? {
-                if (request == null || request.isForMainFrame || !blockExtras) return null
+                if (request == null || request.isForMainFrame || blockLevel == BLOCK_NONE) return null
                 if (!blocked(request.url)) return null
                 return WebResourceResponse(
                     "text/plain", "UTF-8", 404, "Blocked", emptyMap(),

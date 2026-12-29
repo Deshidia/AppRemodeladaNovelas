@@ -29,6 +29,7 @@ import com.lagradost.quicknovel.network.CloudflareDetector
 import com.lagradost.quicknovel.network.CloudflareKiller
 import com.lagradost.quicknovel.network.LoginWebView
 import com.lagradost.quicknovel.network.utils.CookiesUtils
+import com.lagradost.quicknovel.util.CommonHeaders
 import com.lagradost.quicknovel.newChapterData
 import com.lagradost.quicknovel.newSearchResponse
 import com.lagradost.quicknovel.newStreamResponse
@@ -183,7 +184,11 @@ class NovelUpdatesProvider : MainAPI() {
 
     private suspend fun pace() {
         paceMutex.withLock {
-            val wait = lastRequestAt + REQUEST_GAP_MS - System.currentTimeMillis()
+            // Una comprobación en segundo plano (el refresco de la biblioteca) no tiene prisa:
+            // con el ritmo de la interfaz, veinte fichas seguidas eran una ráfaga que Cloudflare
+            // cortaba con su error 1015 justamente cuando la persona volvía a la app
+            val gap = if (CloudflareKiller.inBackground()) BACKGROUND_GAP_MS else REQUEST_GAP_MS
+            val wait = lastRequestAt + gap - System.currentTimeMillis()
             if (wait > 0) delay(wait)
             lastRequestAt = System.currentTimeMillis()
         }
@@ -665,21 +670,38 @@ class NovelUpdatesProvider : MainAPI() {
                 return (document to list).also { seriesCache[url] = it }
             }
         }
-        val (table, complete) = fetchTable(document, url)
-        val pair = document to table
-        if (complete && table != null) seriesCache[url] = pair
-        return pair
+        val (rows, complete) = fetchTable(document, url)
+        if (rows.isEmpty()) return document to null
+        // Una página de la tabla que no llega no puede dejar la lista más corta: el lector abría
+        // "el último capítulo" de esa lista corta y perdía el sitio de lectura
+        val memory = rememberedTable(url)
+        val finalRows = tableRowsToUse(
+            fresh = rows,
+            freshComplete = complete,
+            remembered = memory?.second.orEmpty(),
+            rememberedAgeMs = System.currentTimeMillis() - (memory?.first ?: 0L)
+        )
+        val table = "$ROWS_HEADER\n${finalRows.joinToString("\n")}"
+        val merged = finalRows !== rows
+        if (complete || merged) {
+            seriesCache[url] = document to table
+            rememberTable(url, finalRows)
+        }
+        return document to table
     }
 
-    /** Devuelve la tabla (formato [ROWS_HEADER]) y si se leyeron todas sus páginas. */
-    private suspend fun fetchTable(document: Document, url: String): Pair<String?, Boolean> {
+    /**
+     * Devuelve las filas de la tabla (formato [ROWS_HEADER] sin la primera línea, de la más
+     * nueva a la más antigua) y si se leyeron todas sus páginas.
+     */
+    private suspend fun fetchTable(document: Document, url: String): Pair<List<String>, Boolean> {
         val rows = tableRowsFrom(document)
-        if (rows.isEmpty()) return null to false
+        if (rows.isEmpty()) return emptyList<String>() to false
         val maxPage = tableMaxPage(document)
         val results = ConcurrentHashMap<Int, List<String>>()
         results[1] = rows
-        // Primer pase en paralelo; el segundo, de una en una, solo con las que fallaron
-        for (workers in listOf(TABLE_WORKERS, 1)) {
+        // Primer pase en paralelo; después, de una en una y con más pausa, solo con las que fallaron
+        for ((workers, pause) in listOf(TABLE_WORKERS to 0L, 1 to 1_000L, 1 to 3_000L)) {
             val permits = Semaphore(workers)
             coroutineScope {
                 (2..maxPage).filter { !results.containsKey(it) }.map { page ->
@@ -691,11 +713,27 @@ class NovelUpdatesProvider : MainAPI() {
                 }.awaitAll()
             }
             if (results.size >= maxPage) break
-            delay(1000)
+            delay(pause)
         }
         val lines = mutableListOf<String>()
         for (page in 1..maxPage) lines.addAll(results[page].orEmpty())
-        return "$ROWS_HEADER\n${lines.joinToString("\n")}" to (results.size >= maxPage)
+        return lines to (results.size >= maxPage)
+    }
+
+    // Última tabla completa de cada ficha, en disco: "<instante>\n<filas>". La clave es la URL de
+    // la serie (la misma carpeta para todas; una entrada por novela).
+    private fun rememberedTable(url: String): Pair<Long, List<String>>? {
+        val raw = getKey<String>(SERIES_TABLE_FOLDER, url) ?: return null
+        val newline = raw.indexOf('\n')
+        val at = (if (newline < 0) raw else raw.substring(0, newline)).trim().toLongOrNull() ?: return null
+        if (System.currentTimeMillis() - at > REMEMBERED_MAX_AGE_MS) return null
+        val rows = (if (newline < 0) "" else raw.substring(newline + 1)).lineSequence()
+            .filter { it.contains("/extnu/") }.toList()
+        return if (rows.isEmpty()) null else at to rows
+    }
+
+    private fun rememberTable(url: String, rows: List<String>) {
+        setKey(SERIES_TABLE_FOLDER, url, "${System.currentTimeMillis()}\n${rows.joinToString("\n")}")
     }
 
     /** Filas de una página de la tabla (`?pg=N`), o null si no cargó o no trae filas. */
@@ -995,9 +1033,26 @@ class NovelUpdatesProvider : MainAPI() {
     // cliente directo solo con cf_clearance vigente (vía rápida sin verificación)
     // ---------------------------------------------------------------------------------------------
 
-    /** El mismo UA que el navegador: la sesión y cf_clearance van ligadas a él. */
-    private fun browserHeaders(): Map<String, String> =
-        mapOf("user-agent" to BrowserIdentity.userAgent())
+    /**
+     * La identidad del navegador: el mismo UA, la misma lengua. La sesión y cf_clearance van
+     * ligadas al UA; la lengua distinta delataría a un segundo cliente tras la misma IP.
+     */
+    private fun browserHeaders(): Map<String, String> = mapOf(
+        "user-agent" to BrowserIdentity.userAgent(),
+        "accept-language" to BrowserIdentity.acceptLanguage(),
+    )
+
+    /**
+     * Cabeceras de una página del sitio. Van con la marca de "fetch preferido": en cuanto la
+     * pestaña de NovelUpdates está caliente (su primera carga resolvió el desafío), CloudflareKiller
+     * sirve la página con `fetch()` desde esa pestaña —misma sesión, misma huella, una fracción de
+     * segundo— en vez de navegar a ella con todos sus scripts. Con la pestaña fría, o si el fetch
+     * recibe un desafío, se navega como siempre.
+     */
+    private fun pageHeaders(): Map<String, String> = browserHeaders() + mapOf(
+        CommonHeaders.cloudflareKillerFetchHeader to "1",
+        "accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    )
 
     /**
      * La página pedida, o null si no se consiguió o no es de NovelUpdates. Un bloqueo con nombre
@@ -1011,7 +1066,7 @@ class NovelUpdatesProvider : MainAPI() {
             app.get(
                 url,
                 // Una descarga o una precarga va marcada: el navegador no le enseña una ventana
-                headers = CloudflareKiller.backgroundHeaders(browserHeaders()),
+                headers = CloudflareKiller.backgroundHeaders(pageHeaders()),
                 cookies = CookiesUtils.getAllCookiesForUrl(url),
                 referer = "$mainUrl/"
             )
@@ -1124,8 +1179,10 @@ class NovelUpdatesProvider : MainAPI() {
 
         return try {
             // Solo el capítulo: sin adivinar su siguiente (era una petición más a la web del
-            // traductor en cada capítulo); la lista de capítulos ya la trae NovelUpdates
-            WebLinkProvider.fetchPage(target, detectNeighbours = false).html
+            // traductor en cada capítulo); la lista de capítulos ya la trae NovelUpdates. Y con
+            // NovelUpdates como Referer, igual que cuando su enlace lleva hasta la web del
+            // traductor en un navegador: sin él, el capítulo parecía pedido por otra cosa.
+            WebLinkProvider.fetchPage(target, detectNeighbours = false, referer = "$mainUrl/").html
         } catch (e: ErrorLoadingException) {
             // La redirección recordada puede haber caducado (la web del traductor cambió el
             // capítulo de sitio): se borra para que el próximo intento la resuelva de nuevo
@@ -1164,7 +1221,11 @@ class NovelUpdatesProvider : MainAPI() {
         val now = System.currentTimeMillis()
         val directFailedRecently = now - lastExtnuDirectFailureAt < EXTNU_DIRECT_RETRY_MS &&
             lastExtnuDirectFailureAt > lastExtnuDirectSuccessAt
-        if (!directFailedRecently) {
+        // Si CloudflareKiller acaba de ver a OkHttp rechazado en las páginas del sitio, el /extnu/
+        // va por el mismo camino (misma huella TLS): no se gasta una petición que cuenta para el
+        // límite de NovelUpdates en comprobarlo otra vez
+        val directRejectedByInterceptor = CloudflareKiller.isBrowserOnly(NU_HOST)
+        if (!directFailedRecently && !directRejectedByInterceptor) {
             checkCooldown()
             pace()
             try {
@@ -1284,11 +1345,25 @@ class NovelUpdatesProvider : MainAPI() {
         /** Páginas de la tabla a la vez: más provoca límites de tasa (y van a [REQUEST_GAP_MS]). */
         const val TABLE_WORKERS = 3
 
-        /** Separación mínima entre dos peticiones a NovelUpdates. */
-        const val REQUEST_GAP_MS = 250L
+        /**
+         * Separación mínima entre dos peticiones a NovelUpdates. Con las páginas servidas por
+         * fetch() desde la pestaña (rápidas), este ritmo es el que manda: 400 ms es aún instantáneo
+         * para quien navega y deja de ser la ráfaga que Cloudflare castiga con su error 1015.
+         */
+        const val REQUEST_GAP_MS = 400L
 
-        /** Tras un fallo de la vía rápida /extnu/, no se vuelve a intentar durante este tiempo. */
-        const val EXTNU_DIRECT_RETRY_MS = 10 * 60_000L
+        /** La misma para las comprobaciones en segundo plano (refresco de la biblioteca). */
+        const val BACKGROUND_GAP_MS = 1_000L
+
+        /**
+         * Tras un fallo de la vía rápida /extnu/, no se vuelve a intentar durante este tiempo.
+         * NovelUpdates rechaza casi siempre al cliente directo por su huella TLS: cada intento
+         * era una petición perdida (y cuenta para su límite) antes de la que sí sirve, la del
+         * navegador. Con la sesión ya resuelta, media hora es prudencia suficiente.
+         */
+        const val EXTNU_DIRECT_RETRY_MS = 30 * 60_000L
+
+        const val SERIES_TABLE_FOLDER = "nu_series_tables"
 
         /** TTL y carpeta de la redirección /extnu/ recordada en disco. Un día: los releases
          *  pueden cambiar de enlace (un capítulo re-publicado) y una semana servía el destino
@@ -1430,6 +1505,56 @@ internal fun novelUpdatesAssociatedNames(document: Document): List<String> {
     flush()
     return names.distinct()
 }
+
+/**
+ * Cuánto sirve la última tabla completa recordada de una ficha ([tableRowsToUse]). Un mes: los
+ * enlaces de NovelUpdates no caducan, y una entrada vieja sólo echa de menos los capítulos
+ * publicados después de ella.
+ */
+internal const val REMEMBERED_MAX_AGE_MS = 30 * 24 * 60 * 60_000L
+
+/**
+ * Filas de la tabla de capítulos que se entregan a la app. Las filas son `enlace<TAB>capítulo<TAB>grupo`
+ * (de la más nueva a la más antigua) y se identifican por su enlace.
+ *
+ * - [fresh] es todo lo que se acaba de leer de la tabla y [freshComplete] dice si llegaron todas
+ *   sus páginas; [remembered] es la última tabla completa de la misma serie, leída hace
+ *   [rememberedAgeMs].
+ * - Si faltó alguna página, la lista se completa con lo recordado: primero los releases nuevos
+ *   (los de [fresh] que no estaban en la memoria) y después la tabla recordada entera. Sin
+ *   memoria, o si la página leída no es de la misma serie, se entrega lo leído tal cual.
+ * - Si lo leído está completo pero trae MENOS filas que lo recordado ayer, casi seguro la
+ *   paginación no se vio (sólo se leyó la primera página): también se completa mientras lo
+ *   recordado tenga menos de [REMEMBERED_SUSPICIOUS_AGE_MS].
+ * - Lo recordado sólo se usa si comparte enlaces con lo leído (misma serie) y no es más viejo que
+ *   [REMEMBERED_MAX_AGE_MS].
+ *
+ * Devuelve la misma lista [fresh] cuando no hay nada que completar.
+ */
+internal fun tableRowsToUse(
+    fresh: List<String>,
+    freshComplete: Boolean,
+    remembered: List<String>,
+    rememberedAgeMs: Long
+): List<String> {
+    if (remembered.isEmpty() || rememberedAgeMs > REMEMBERED_MAX_AGE_MS) return fresh
+    val rememberedHrefs = remembered.map { it.substringBefore('\t') }.toHashSet()
+    // Misma serie: buena parte de lo leído ya estaba en lo recordado
+    val sample = fresh.take(100)
+    val overlap = sample.count { it.substringBefore('\t') in rememberedHrefs }
+    if (overlap * 4 < sample.size) return fresh
+    if (freshComplete) {
+        // Completa y no más corta que lo recordado: es la lista buena. Más corta y con la memoria
+        // de ayer, casi seguro la paginación no se vio (sólo se leyó la primera página)
+        if (fresh.size >= remembered.size || rememberedAgeMs >= REMEMBERED_SUSPICIOUS_AGE_MS) return fresh
+    }
+    // Faltan páginas (o la lista completa vino corta): los releases nuevos y después lo recordado
+    val newer = fresh.filter { it.substringBefore('\t') !in rememberedHrefs }
+    return newer + remembered
+}
+
+/** Hace cuánto una tabla completa más corta que la recordada sigue siendo sospechosa. */
+internal const val REMEMBERED_SUSPICIOUS_AGE_MS = 24 * 60 * 60_000L
 
 /**
  * Caché en memoria con TTL y tamaño máximo (expulsa lo más antiguo), para lo que la app no guarda
