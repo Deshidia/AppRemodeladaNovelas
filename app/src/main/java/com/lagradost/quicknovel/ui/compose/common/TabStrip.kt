@@ -54,7 +54,12 @@ fun KeepSelectedTabVisible(
                 start
             }
             val target = (center - viewportWidth.toPx() / 2f).roundToInt()
-            scroll.scrollTo(target.coerceIn(0, scroll.maxValue))
+                .coerceIn(0, scroll.maxValue)
+            // dispatchRawDelta aplica el desplazamiento EN ESTE frame, sin pasar por el
+            // mutex de scroll de scrollTo(): relanzando el efecto en cada frame del swipe,
+            // las llamadas suspendidas se cancelaban unas a otras y la tira iba a saltos.
+            val delta = (target - scroll.value).toFloat()
+            if (delta != 0f) scroll.dispatchRawDelta(delta)
         }
     }
 }

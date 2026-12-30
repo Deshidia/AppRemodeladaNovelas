@@ -269,6 +269,12 @@
     <string name="backup_failed">Fallo al respaldar, verifique permisos de almacenamiento</string>
     <string name="restore_success">Copia de seguridad cargada con éxito</string>
     <string name="restore_failed_format" formatted="true">Error al restaurar desde %s</string>
+    <!-- Importar novelas de una copia de QuickNovel sin restaurar nada más -->
+    <string name="import_quicknovel_backup">Importar novelas de QuickNovel</string>
+    <string name="import_quicknovel_backup_desc">Añade a la biblioteca de esta app las novelas guardadas en una copia de seguridad de QuickNovel. Las que ya existan conservan sus listas y su progreso de lectura.</string>
+    <string name="import_quicknovel_backup_done">Importadas %1$d novelas (%2$d ya estaban en la biblioteca)</string>
+    <string name="import_quicknovel_backup_none">La copia de seguridad no contiene novelas que se puedan importar</string>
+    <string name="import_quicknovel_backup_failed" formatted="true">No se pudo leer la copia de seguridad de QuickNovel: %s</string>
     <string name="backup_failed_error_format">Error al realizar copia de seguridad %s</string>
 
     <!-- Filtros y Ordenamiento -->

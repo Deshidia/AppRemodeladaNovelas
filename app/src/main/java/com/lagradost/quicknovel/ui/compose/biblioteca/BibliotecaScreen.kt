@@ -7,7 +7,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -333,13 +333,14 @@ fun BibliotecaScreen(providerQuery: String? = null) {
                 modifier = Modifier.fillMaxSize(),
                 // SwipeRefreshLayout del original: flecha colorPrimary sobre
                 // primaryGrayBackground (setColorSchemeColors + progressBackgroundColor).
-                // El indicador se centra a mano: el `indicator` por defecto de
-                // PullToRefreshBox se alinea a Alignment.Center, pero al sustituirlo por
-                // uno propio la lambda se coloca como cualquier hijo del Box (TopStart),
-                // y la rueda aparecía pegada a la izquierda.
+                // El indicador por defecto de PullToRefreshBox se alinea a TopCenter y
+                // él solo se baja con el gesto (offset interno); al sustituirlo por uno
+                // propio hay que repetir esa alineación o queda en TopStart (a la
+                // izquierda). Alinear a Center lo centra también en VERTICAL y la rueda
+                // salía a media pantalla: TopStart no, Center no, TopCenter.
                 indicator = {
                     PullToRefreshDefaults.Indicator(
-                        modifier = Modifier.align(Alignment.Center),
+                        modifier = Modifier.align(Alignment.TopCenter),
                         state = pullState,
                         isRefreshing = showRefreshSpinner,
                         containerColor = colors.primaryGrayBackground,
@@ -799,13 +800,30 @@ private fun BibliotecaTabRow(
             val pillXRaw = xBefore + wA * frac
             // selectTab() del TabLayout: al tocar una pestaña el indicador se desliza
             // animado (~250ms, deceleración) aunque el pager salte instantáneo. Durante
-            // el swipe el pastilla sigue el gesto en tiempo real (valores crudos).
+            // el swipe la pastilla sigue el gesto en tiempo real (valor crudo).
+            //
+            // La animación NO puede estar corriendo por detrás durante el swipe: con
+            // animateDpAsState persiguiendo el objetivo en bruto, al soltar la pastilla
+            // volvía al valor atrasado de la animación y tardaba un rato en asentarse
+            // (y parecía no reaccionar). Con Animatable se "snappea" en cada frame del
+            // swipe y sólo se anima cuando no hay gesto.
             val swiping = pageOffset != 0f
             val animSpec = tween<Dp>(250, easing = FastOutSlowInEasing)
-            val pillXAnim by animateDpAsState(pillXRaw, animSpec, label = "pillX")
-            val pillWidthAnim by animateDpAsState(pillWidthRaw, animSpec, label = "pillW")
-            val pillX = if (swiping) pillXRaw else pillXAnim
-            val pillWidth = if (swiping) pillWidthRaw else pillWidthAnim
+            // Sin claves: el Animatable vive mientras exista la tira (con clave en el valor
+            // crudo se recrearía en cada frame y nunca animaría).
+            val pillXAnim = remember { Animatable(pillXRaw, Dp.VectorConverter) }
+            val pillWidthAnim = remember { Animatable(pillWidthRaw, Dp.VectorConverter) }
+            LaunchedEffect(pillXRaw, pillWidthRaw, swiping) {
+                if (swiping) {
+                    pillXAnim.snapTo(pillXRaw)
+                    pillWidthAnim.snapTo(pillWidthRaw)
+                } else {
+                    launch { pillXAnim.animateTo(pillXRaw, animSpec) }
+                    launch { pillWidthAnim.animateTo(pillWidthRaw, animSpec) }
+                }
+            }
+            val pillX = pillXAnim.value
+            val pillWidth = pillWidthAnim.value
             Box(
                 Modifier
                     .align(Alignment.CenterStart)

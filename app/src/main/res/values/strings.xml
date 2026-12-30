@@ -238,6 +238,12 @@
     <string name="backup_settings">Backup data</string>
     <string name="restore_success">Loaded backup file</string>
     <string name="restore_failed_format" formatted="true">Failed to restore data from file %s</string>
+    <!-- Import novels from an official QuickNovel backup without restoring anything else -->
+    <string name="import_quicknovel_backup">Import novels from QuickNovel</string>
+    <string name="import_quicknovel_backup_desc">Add the novels saved in a QuickNovel backup to this app\'s library. Novels that are already here keep their lists and reading progress.</string>
+    <string name="import_quicknovel_backup_done">Imported %1$d novels (%2$d were already in the library)</string>
+    <string name="import_quicknovel_backup_none">The backup contains no novels that can be imported</string>
+    <string name="import_quicknovel_backup_failed" formatted="true">Could not read the QuickNovel backup: %s</string>
     <string name="backup_success">Successfully stored data</string>
     <string name="backup_failed">Storage permissions missing, please try again</string>
     <string name="backup_failed_error_format">Error backing up %s</string>

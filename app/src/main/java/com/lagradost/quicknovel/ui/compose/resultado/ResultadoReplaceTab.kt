@@ -239,8 +239,10 @@ fun ResultadoReplaceTab(
                 .background(colors.textColor.copy(alpha = 0.5f))
         )
 
-        // "Copiar a…" / "Importar de…": deshabilitados sin reglas (alpha 0.4 en el original);
-        // el LinearLayout lleva marginBottom 10dp antes de replace_empty
+        // "Copiar a…" / "Importar de…": el LinearLayout lleva marginBottom 10dp antes de
+        // replace_empty. "Copiar a…" se desactiva sin reglas (no hay nada que copiar; alpha
+        // 0.4 en el original), pero "Importar de…" tiene que seguir disponible: las reglas
+        // se traen de OTRA novela, así que sirve precisamente cuando esta aún no tiene ninguna.
         Row(modifier = Modifier.padding(bottom = 10.dp)) {
             ResultadoSecondaryButton(
                 text = stringResource(R.string.replace_copy_to),
@@ -258,7 +260,7 @@ fun ResultadoReplaceTab(
                 iconRes = R.drawable.ic_baseline_get_app_24,
                 // app:iconSize="18dp" del XML (replace_import_btn)
                 iconSize = 18.dp,
-                enabled = rules.isNotEmpty(),
+                enabled = true,
                 disabledAlpha = 0.4f,
                 onClick = { resultadoShowImportReplacementsDialog(activity, viewModel) },
                 modifier = Modifier.weight(1f)

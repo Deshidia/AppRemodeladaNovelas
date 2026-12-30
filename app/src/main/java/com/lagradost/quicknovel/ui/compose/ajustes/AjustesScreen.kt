@@ -60,6 +60,7 @@ import com.lagradost.quicknovel.util.BackupUtils.restorePrompt
 import com.lagradost.quicknovel.util.BackupUtils.setupStream
 import com.lagradost.quicknovel.util.Coroutines.ioSafe
 import com.lagradost.quicknovel.util.InAppUpdater.Companion.runAutoUpdate
+import com.lagradost.quicknovel.util.QuickNovelImport
 import com.lagradost.quicknovel.util.SingleSelectionHelper.showBottomDialog
 import com.lagradost.quicknovel.util.SingleSelectionHelper.showDialog
 import com.lagradost.quicknovel.util.SingleSelectionHelper.showMultiDialog
@@ -136,6 +137,46 @@ fun AjustesScreen() {
             prefs.edit { putString(downloadPathKey, uri.toString()) }
             (filePath ?: uri.toString()).let {
                 prefs.edit { putString(downloadPathPrefKey, it) }
+            }
+        }
+
+    // Selector de una copia de seguridad de QuickNovel para traer sus novelas a la biblioteca
+    // (mismo contrato que el restoreFileSelector de BackupUtils: OpenDocument con la URI).
+    val quickNovelImportPicker =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            // Miente: puede ser null si el gestor de archivos se cierra.
+            if (uri == null) return@rememberLauncherForActivityResult
+            Unit.ioSafe {
+                val result = runCatching { QuickNovelImport.import(context, uri) }
+                CommonActivity.activity?.runOnUiThread {
+                    result.fold(
+                        onSuccess = { summary ->
+                            showToast(
+                                // Sin contar las saltadas: una copia con sólo epubs locales tampoco
+                                // ha traído nada, y "Importadas 0" confundiría.
+                                if (summary.imported == 0 && summary.alreadyPresent == 0) {
+                                    context.getString(R.string.import_quicknovel_backup_none)
+                                } else {
+                                    context.getString(
+                                        R.string.import_quicknovel_backup_done,
+                                        summary.imported,
+                                        summary.alreadyPresent,
+                                    )
+                                },
+                                Toast.LENGTH_LONG,
+                            )
+                        },
+                        onFailure = {
+                            showToast(
+                                context.getString(
+                                    R.string.import_quicknovel_backup_failed,
+                                    it.message ?: it.toString(),
+                                ),
+                                Toast.LENGTH_LONG,
+                            )
+                        },
+                    )
+                }
             }
         }
 
@@ -394,38 +435,24 @@ fun AjustesScreen() {
                 }
             }
             item {
+                // Trae las novelas de una copia de QuickNovel SIN restaurar nada más.
+                QnPreference(
+                    iconRes = R.drawable.ic_baseline_collections_bookmark_24,
+                    title = stringResource(R.string.import_quicknovel_backup),
+                    summary = stringResource(R.string.import_quicknovel_backup_desc),
+                ) {
+                    // Cualquier tipo: según el gestor de archivos el .json llega como
+                    // application/json, text/plain o sin tipo conocido.
+                    quickNovelImportPicker.launch(arrayOf("*/*"))
+                }
+            }
+            item {
                 QnPreference(
                     iconRes = R.drawable.baseline_description_24,
                     title = stringResource(R.string.show_log_cat),
                 ) {
                     showLogcatDialog(context)
                 }
-            }
-
-            // ============================ Info ============================
-            item { QnSettingsSection(stringResource(R.string.info)) }
-
-            item {
-                // Título y resumen literales: en settings.xml no eran string resources.
-                QnPreference(
-                    iconRes = R.drawable.ic_github_logo,
-                    title = "Github",
-                    summary = "https://github.com/LagradOst/QuickNovel",
-                ) { openUrl(context, "https://github.com/LagradOst/QuickNovel") }
-            }
-            item {
-                QnPreference(
-                    iconRes = R.drawable.ic_github_logo,
-                    title = "Anime and Movie app by the same devs",
-                    summary = "https://github.com/recloudstream/cloudstream",
-                ) { openUrl(context, "https://github.com/recloudstream/cloudstream") }
-            }
-            item {
-                QnPreference(
-                    iconRes = R.drawable.ic_baseline_discord_24,
-                    title = "Join Discord",
-                    summary = "https://discord.gg/5Hus6fM",
-                ) { openUrl(context, "https://discord.gg/5Hus6fM") }
             }
 
             // El original no añade nada tras la última fila: el gap final lo da el
@@ -463,15 +490,6 @@ private fun themeList(
     }
 
     return names.toList() to values.toList()
-}
-
-/** Abre una URL externa (sustituto del <intent android:action="VIEW"> del XML). */
-private fun openUrl(context: Context, url: String) {
-    try {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-    } catch (e: Exception) {
-        logError(e)
-    }
 }
 
 /**
