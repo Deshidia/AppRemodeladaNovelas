@@ -105,6 +105,7 @@ import com.lagradost.quicknovel.TTSHelper
 import com.lagradost.quicknovel.TTSGlobalState
 import com.lagradost.quicknovel.ui.LibraryLockManager
 import com.lagradost.quicknovel.ui.compose.QNTheme
+import com.lagradost.quicknovel.ui.compose.common.KeepSelectedTabVisible
 import com.lagradost.quicknovel.ui.compose.qnColorAttr
 import com.lagradost.quicknovel.ui.download.DEFAULT_SORT
 import com.lagradost.quicknovel.ui.download.DownloadViewModel
@@ -332,8 +333,13 @@ fun BibliotecaScreen(providerQuery: String? = null) {
                 modifier = Modifier.fillMaxSize(),
                 // SwipeRefreshLayout del original: flecha colorPrimary sobre
                 // primaryGrayBackground (setColorSchemeColors + progressBackgroundColor).
+                // El indicador se centra a mano: el `indicator` por defecto de
+                // PullToRefreshBox se alinea a Alignment.Center, pero al sustituirlo por
+                // uno propio la lambda se coloca como cualquier hijo del Box (TopStart),
+                // y la rueda aparecía pegada a la izquierda.
                 indicator = {
                     PullToRefreshDefaults.Indicator(
+                        modifier = Modifier.align(Alignment.Center),
                         state = pullState,
                         isRefreshing = showRefreshSpinner,
                         containerColor = colors.primaryGrayBackground,
@@ -742,19 +748,39 @@ private fun BibliotecaTabRow(
             repeat(titles.size) { add(72.dp) }
         }
     }
+    // Ancho visible de la tira: para centrar en él la pestaña elegida cuando no caben todas.
+    var viewportWidth by remember { mutableStateOf(0.dp) }
+    // Posición continua de la página (índice + fracción del swipe): la misma que anima la
+    // pastilla, para que la tira siga el gesto a la vez que ella.
+    val stripPosition = selected + pageOffset.coerceIn(-1f, 1f)
+    // TabLayout original: la tira se desplaza para que la categoría activa quede a la
+    // vista (y centrada si cabe) mientras se cambia de página.
+    KeepSelectedTabVisible(
+        scroll = scroll,
+        position = stripPosition,
+        tabWidths = tabWidths.toList(),
+        viewportWidth = viewportWidth,
+    )
 
     Box(
         Modifier
             .fillMaxWidth()
             .height(40.dp)
+            .onGloballyPositioned { coords ->
+                with(density) { viewportWidth = coords.size.width.toDp() }
+            }
             .background(colors.primaryGrayBackground),
     ) {
         if (titles.isEmpty()) return@Box
-        // Contenedor desplazable (paddingHorizontal 5dp del TabLayout). wrapContentSize
-        // centra la fila cuando las pestañas caben (tabGravity="center") y deja que el
-        // scroll la desplace cuando no.
+        // Contenedor desplazable (paddingHorizontal 5dp del TabLayout). Para que el
+        // centrado surta efecto el nodo tiene que ocupar TODO el ancho (fillMaxWidth):
+        // wrapContentSize solo centra el contenido DENTRO del tamaño mínimo que le pasan,
+        // y la fila exterior le pasa un mínimo de 0, así que sin fillMaxWidth el nodo
+        // medía lo mismo que las pestañas y quedaban pegadas a la izquierda aunque
+        // sobrara sitio (tabGravity="center" del original).
         Box(
             Modifier
+                .fillMaxWidth()
                 .wrapContentSize(Alignment.Center)
                 .horizontalScroll(scroll)
                 .padding(horizontal = 5.dp)

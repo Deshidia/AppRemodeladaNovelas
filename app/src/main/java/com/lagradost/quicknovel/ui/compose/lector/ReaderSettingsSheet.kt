@@ -1,6 +1,7 @@
 package com.lagradost.quicknovel.ui.compose.lector
 
 import android.view.View
+import android.view.ViewGroup
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -91,6 +92,19 @@ internal fun ReaderSettingsSheet(
     // cambios de Sustituir -> reaplicar al cerrar el panel (igual que el setOnDismissListener)
     var replacementsChanged by remember { mutableStateOf(false) }
 
+    // La vista de la pestaña Sustituir se crea la PRIMERA vez que se abre y se conserva
+    // mientras el panel siga abierto. El FrameLayout legacy mantenía todas las pestañas
+    // montadas y al volver a "Sustituir" seguía ahí lo que se estuviera escribiendo;
+    // recreando la vista en cada cambio de pestaña (rama del `when`) se perdía el texto
+    // a medias y el estado de edición de cada regla, además de re-inflar el layout.
+    var replaceView by remember(replaceNovel) { mutableStateOf<View?>(null) }
+    fun ensureReplaceView() {
+        val novel = replaceNovel ?: return
+        if (replaceView == null) {
+            replaceView = actions.createReplaceTabView(novel) { replacementsChanged = true }
+        }
+    }
+
     fun closeSheet() {
         if (replacementsChanged) {
             replacementsChanged = false
@@ -129,7 +143,11 @@ internal fun ReaderSettingsSheet(
             ReaderPillTabs(
                 titles = tabTitles,
                 selected = tab,
-                onSelect = { tab = it },
+                onSelect = { index ->
+                    // la última pestaña (Sustituir) sólo existe con novela con nombre
+                    if (index == tabTitles.lastIndex && replaceNovel != null) ensureReplaceView()
+                    tab = index
+                },
             )
 
             when (tab) {
@@ -137,9 +155,7 @@ internal fun ReaderSettingsSheet(
                 1 -> ReaderTranslationTab(actions, viewModel, ::closeSheet)
                 2 -> ReaderVoiceTab(actions, viewModel)
                 3 -> ReaderTextTab(actions, viewModel)
-                else -> if (replaceNovel != null) {
-                    ReaderReplaceTabView(actions, replaceNovel) { replacementsChanged = true }
-                }
+                else -> replaceView?.let { ReaderReplaceTabView(it) }
             }
         }
     }
@@ -420,7 +436,9 @@ private fun ReaderTranslationTab(
                 context.showDialog(
                     mlList.map { it.second },
                     mlList.map { it.first }.indexOf(fromLang),
-                    context.getString(R.string.sleep_timer),
+                    // el diálogo de elegir el idioma ORIGEN se titulaba "Sleep" (la
+                    // cadena del temporizador); el original usaba translate_from
+                    context.getString(R.string.translate_from),
                     false,
                     {},
                 ) { index ->
@@ -441,7 +459,8 @@ private fun ReaderTranslationTab(
                 context.showDialog(
                     mlList.map { it.second },
                     mlList.map { it.first }.indexOf(toLang),
-                    context.getString(R.string.sleep_timer),
+                    // igual que el de origen: título translate_to, no "Sleep"
+                    context.getString(R.string.translate_to),
                     false,
                     {},
                 ) { index ->
@@ -459,13 +478,20 @@ private fun ReaderTranslationTab(
             )
         }
 
-        // los tres motores son excluyentes entre sí, como en el layout antiguo
+        // los tres motores son excluyentes entre sí, como en el layout antiguo. La
+        // exclusividad se escribe TAMBIÉN en el ViewModel: con el layout antiguo
+        // desmarcar los otros switches disparaba su listener y borraba su flag; aquí
+        // sólo cambiaba el estado local, así que el ViewModel conservaba p. ej.
+        // mlUseOnlineTransaltion = true mientras la pantalla mostraba sólo DeepL y la
+        // traducción salía por el motor equivocado (Online > DeepL > AI).
         Box(modifier = Modifier.padding(top = 10.dp)) {
             ReaderCheckRow(stringResource(R.string.online_translate), useOnline) { checked ->
                 useOnline = checked
                 if (checked) {
                     useDeepL = false
                     useAi = false
+                    viewModel.mlUseDeepLTranslation = false
+                    viewModel.mlUseAiTranslation = false
                 }
                 viewModel.mlUseOnlineTransaltion = checked
             }
@@ -475,6 +501,8 @@ private fun ReaderTranslationTab(
             if (checked) {
                 useOnline = false
                 useAi = false
+                viewModel.mlUseOnlineTransaltion = false
+                viewModel.mlUseAiTranslation = false
             }
             viewModel.mlUseDeepLTranslation = checked
         }
@@ -503,6 +531,8 @@ private fun ReaderTranslationTab(
             if (checked) {
                 useOnline = false
                 useDeepL = false
+                viewModel.mlUseOnlineTransaltion = false
+                viewModel.mlUseDeepLTranslation = false
             }
             viewModel.mlUseAiTranslation = checked
         }
@@ -612,8 +642,11 @@ private fun ReaderTranslationTab(
         )
         Box(modifier = Modifier.padding(top = 10.dp)) {
             ReaderSettingsButton(
+                // fromName tolera un valor guardado que ya no exista (copia de seguridad,
+                // renombre del enum) devolviendo AUTO; first {} lanzaba
+                // NoSuchElementException al componer la pestaña y cerraba el lector
                 text = stringResource(
-                    thinkingList.first { it.first.name == aiThinking }.second
+                    thinkingList.first { it.first == GeminiThinkingLevel.fromName(aiThinking) }.second
                 ),
                 iconRes = R.drawable.ic_baseline_tune_24,
             ) {
@@ -971,16 +1004,20 @@ private fun ReaderTextTab(
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun ReaderReplaceTabView(
-    actions: LectorActions,
-    novelName: String,
-    onChanged: () -> Unit,
-) {
+private fun ReaderReplaceTabView(view: View) {
     AndroidView(
         modifier = Modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState()),
-        factory = { context -> actions.createReplaceTabView(novelName, onChanged) },
+        // Es la MISMA vista las veces que se vuelva a la pestaña (ver replaceView). El
+        // contenedor de Compose la suelta al salir de la composición, pero por si el
+        // ciclo de vida la dejara enganchada a un contenedor anterior se desengancha
+        // aquí: AndroidView añade la vista a un ViewGroup nuevo y chocaría si siguiera
+        // teniendo padre ("The specified child already has a parent").
+        factory = { _ ->
+            (view.parent as? ViewGroup)?.removeView(view)
+            view
+        },
     )
 }
 

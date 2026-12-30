@@ -41,8 +41,10 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.livedata.observeAsState
 import androidx.compose.ui.Alignment
@@ -78,6 +80,7 @@ import com.lagradost.quicknovel.ui.LibraryCategoriesDialog
 import com.lagradost.quicknovel.ui.LibraryListManager
 import com.lagradost.quicknovel.ui.compose.QNTheme
 import com.lagradost.quicknovel.ui.search.SearchViewModel
+import com.lagradost.quicknovel.ui.compose.common.KeepSelectedTabVisible
 import com.lagradost.quicknovel.ui.compose.common.LoadingLine
 import com.lagradost.quicknovel.ui.compose.common.LoadingPulse
 import com.lagradost.quicknovel.ui.result.ChapterFilterMethodType
@@ -220,6 +223,10 @@ private fun ResultadoContent(
 
     val listState = rememberLazyListState()
 
+    // El título de la cabecera se despliega al tocarlo (resultTitle del fragment); se
+    // guarda fuera de la cabecera porque ella se desmonta al hacer scroll.
+    var titleExpanded by rememberSaveable(res.name) { mutableStateOf(false) }
+
     // ==== estados observados (los mismos LiveData que observaba el fragment) ====
     val currentTabIndex by viewModel.currentTabIndex.observeAsState()
     val currentTabPosition by viewModel.currentTabPosition.observeAsState()
@@ -232,7 +239,14 @@ private fun ResultadoContent(
 
     // LiveData con objetos mutados in place: se leen por valor junto a un tick
     val downloadTick = liveDataTick(viewModel.downloadState)
-    val downloadState: DownloadProgressState? = viewModel.downloadState.value
+    // COPIA por cada tick: BookDownloader2 cambia los campos de ESTE mismo objeto y el
+    // ViewModel reemite la misma instancia. Con el strong skipping del compilador de
+    // Compose los parámetros inestables se comparan por identidad, así que las filas de
+    // capítulos y la pestaña Novela recibían siempre el mismo objeto y se saltaban su
+    // recomposición: el "x/y", las barras de progreso, el botón de descarga y el
+    // spinner del capítulo activo se quedaban congelados durante la descarga.
+    // Una copia nueva en cada tick rompe esa igualdad y obliga a repintarlos.
+    val downloadState: DownloadProgressState? = viewModel.downloadState.value?.copy()
     val reviewsTick = liveDataTick(viewModel.reviews)
     val reviews: Resource<ArrayList<UserReview>>? = viewModel.reviews.value
 
@@ -518,6 +532,8 @@ private fun ResultadoContent(
                 status = statusText,
                 latest = latestText,
                 fade = headerFade,
+                titleExpanded = titleExpanded,
+                onTitleExpandedChange = { titleExpanded = it },
                 onPosterClick = {
                     // la imagen se abre a pantalla completa al tocar la portada
                     res.image?.let { img ->
@@ -721,6 +737,17 @@ private fun ResultadoTabsRow(
     val tabWidths = remember(tabs) {
         mutableStateListOf<Dp>().apply { repeat(tabs.size) { add(72.dp) } }
     }
+    // Ancho visible de la tira: para desplazarla y que la pestaña activa quede a la vista.
+    var viewportWidth by remember { mutableStateOf(0.dp) }
+    // TabLayout original: con 5 pestañas (72dp mínimo cada una) la tira no cabe en una
+    // pantalla de 360dp; el TabLayout desplazaba la fila para mostrar la pestaña elegida
+    // y aquí, sin esto, al pasar a "Capítulos" o "Sustituir" la píldora quedaba fuera.
+    KeepSelectedTabVisible(
+        scroll = scroll,
+        position = selectedPosition.toFloat(),
+        tabWidths = tabWidths.toList(),
+        viewportWidth = viewportWidth,
+    )
 
     Box(
         modifier = Modifier
@@ -729,6 +756,9 @@ private fun ResultadoTabsRow(
             .padding(horizontal = 10.dp)
             .padding(top = 10.dp)
             .height(40.dp)
+            .onGloballyPositioned { coords ->
+                viewportWidth = with(density) { coords.size.width.toDp() }
+            }
     ) {
         if (tabs.isEmpty()) return@Box
         // tabGravity="start": la fila empieza a la izquierda y se desplaza si no cabe

@@ -369,6 +369,9 @@ fun ResultadoPrimaryButton(
             // defecto (strokeWidth=0 en MaterialButtonHelper) y outline_drawable_less
             // solo dibuja en estado focused -> sin borde en reposo
             .combinedClickable(
+                // El fragment ponía isClickable = ePubGeneration / canClick: un botón
+                // "desactivado" (atenuado) NO responde al toque ni a la pulsación larga.
+                enabled = enabled,
                 interactionSource = remember { MutableInteractionSource() },
                 indication = ripple(color = colors.primaryBlackBackground),
                 onClick = onClick,
@@ -429,6 +432,9 @@ fun ResultadoSecondaryButton(
             // BlackButton solo define strokeColor: MaterialButton NO pinta borde por
             // defecto (strokeWidth=0) -> sin borde en reposo, como el original
             .combinedClickable(
+                // isClickable = canClick / isEnabled = rules.isNotEmpty() del fragment:
+                // atenuado significa que no hace nada al tocarlo
+                enabled = enabled,
                 interactionSource = remember { MutableInteractionSource() },
                 indication = ripple(color = colors.textColor),
                 onClick = onClick,

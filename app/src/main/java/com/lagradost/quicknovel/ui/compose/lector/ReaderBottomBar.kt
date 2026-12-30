@@ -85,11 +85,15 @@ internal fun ReaderBottomBar(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                // Altura REAL del menú (incluye el inset de navegación y el paddingBottom
+                // de 24dp): la píldora de búsqueda legacy se coloca a esta altura desde el
+                // borde inferior de la pantalla. Medida después de los padding daba el alto
+                // del contenido sin esos huecos y la píldora quedaba 24dp + barra de
+                // navegación demasiado abajo, tapando la última línea del capítulo.
+                .onSizeChanged { onSizeChanged(it.height) }
                 .navigationBarsPadding()
                 // paddingBottom del reader_bottom_view_holder
-                .padding(bottom = 24.dp)
-                // la píldora de búsqueda legacy necesita la altura real de este menú
-                .onSizeChanged { onSizeChanged(it.height) },
+                .padding(bottom = 24.dp),
         ) {
             // tts_stop_time: "TTS will stop in X min" (el original redondeaba hacia arriba)
             if (ttsTimeRemaining != null) {

@@ -280,14 +280,19 @@ fun ResultadoChapterRow(
     val index = viewModel.chapterIndexOf(chapter)
     val isRead = viewModel.hasReadChapter(chapter)
     val isSelected = index != null && selection.get(index)
-    val reverseSort =
-        ChapterSortingMethodType.from(ResultViewModel.sortChapterBy) == ChapterSortingMethodType.RevAscending
+    val sorting = ChapterSortingMethodType.from(ResultViewModel.sortChapterBy)
+    val reverseSort = sorting == ChapterSortingMethodType.RevAscending
 
-    // separador "Descarga parcial desde N +" sobre la fila en orden normal, debajo en inverso
+    // separador "Descarga parcial desde N +" sobre la fila en orden normal, debajo en
+    // inverso. Como en el ChapterAdapter original: SOLO en los órdenes por posición
+    // (Default/Ascending arriba, RevAscending abajo); con el orden alfabético el índice
+    // de la descarga parcial no coincide con la posición visible y la línea salía
+    // encima de un capítulo cualquiera.
     val offset = viewModel.downloadOffsetIndex()
     val isSpecialChapter = index != null && index > 0 && offset == index
     val strokeText = stringResource(R.string.download_from_chapter) + " ${(index ?: 0) + 1} +"
-    val showStrokeTop = isSpecialChapter && !reverseSort
+    val showStrokeTop = isSpecialChapter &&
+            (sorting == ChapterSortingMethodType.Default || sorting == ChapterSortingMethodType.Ascending)
     val showStrokeBottom = isSpecialChapter && reverseSort
 
     // estado del icono de descarga: en curso = spinner, en cola = not_started,

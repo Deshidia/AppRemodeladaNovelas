@@ -1,6 +1,7 @@
 package com.lagradost.quicknovel.ui.compose.resultado
 
 import android.view.HapticFeedbackConstants
+import android.os.Build
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -23,9 +24,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -37,6 +36,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -45,6 +45,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.transformations
+import com.lagradost.quicknovel.util.BlurTransformation
 import com.lagradost.quicknovel.R
 import com.lagradost.quicknovel.ui.UiImage
 import com.lagradost.quicknovel.ui.compose.AppNav
@@ -68,26 +72,62 @@ fun ResultadoBanner(image: UiImage?, modifier: Modifier = Modifier) {
     // a 1/3 y se reescalaba ×3 → 33px a resolución completa (≈11dp en xxhdpi). El radio
     // en px era fijo, así que en dp depende de la densidad del dispositivo.
     val bannerBlur = with(LocalDensity.current) { (33f / this.density).dp }
+    // Modifier.blur sólo existe a partir de Android 12 (RenderEffect): por debajo es un
+    // no-op y la banda mostraba la portada nítida al 30%. En esos equipos se desenfoca el
+    // bitmap con Coil, igual que hacía el fragment (radio 11 sobre la imagen a 1/3).
+    val renderEffectBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val context = LocalContext.current
+    val legacyBlur = remember {
+        BlurTransformation(radius = 11, scale = 1f / 3f)
+    }
     Box(modifier = modifier.fillMaxWidth().height(250.dp)) {
         when (image) {
-            is UiImage.Image -> PosterImage(
-                url = image.url,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .blur(bannerBlur)
-                    .alpha(0.3f),
-                radius = 0.dp
-            )
+            is UiImage.Image -> if (renderEffectBlur) {
+                PosterImage(
+                    url = image.url,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .blur(bannerBlur)
+                        .alpha(0.3f),
+                    radius = 0.dp
+                )
+            } else {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(image.url)
+                        .transformations(legacyBlur)
+                        .build(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .alpha(0.3f)
+                )
+            }
 
-            is UiImage.Bitmap -> Image(
-                bitmap = image.bitmap.asImageBitmap(),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .blur(bannerBlur)
-                    .alpha(0.3f)
-            )
+            is UiImage.Bitmap -> if (renderEffectBlur) {
+                Image(
+                    bitmap = image.bitmap.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .blur(bannerBlur)
+                        .alpha(0.3f)
+                )
+            } else {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(image.bitmap)
+                        .transformations(legacyBlur)
+                        .build(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .alpha(0.3f)
+                )
+            }
 
             else -> Unit
         }
@@ -114,12 +154,15 @@ fun ResultadoInfoHeader(
     onPosterClick: () -> Unit,
     onTitleLongPress: () -> Unit,
     onProviderLongPress: () -> Unit,
+    // Estado "título desplegado" subido a ResultadoContent: esta cabecera sale de la
+    // composición al desvanecerse con el scroll (fade <= 0) y un remember() local
+    // perdía el despliegue al volver arriba, mientras que el View original lo mantenía.
+    titleExpanded: Boolean,
+    onTitleExpandedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = QNTheme.colors
     val view = LocalView.current
-    // el título se despliega al tocarlo, como resultTitle del fragment
-    var titleExpanded by remember(title) { mutableStateOf(false) }
 
     Row(
         modifier = modifier
@@ -195,7 +238,7 @@ fun ResultadoInfoHeader(
                     .fillMaxWidth()
                     .padding(end = 40.dp)
                     .combinedClickable(
-                        onClick = { titleExpanded = !titleExpanded },
+                        onClick = { onTitleExpandedChange(!titleExpanded) },
                         onLongClick = {
                             view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                             onTitleLongPress()
@@ -257,9 +300,12 @@ fun ResultadoBackButton(fade: Float, modifier: Modifier = Modifier) {
     val colors = QNTheme.colors
     Box(
         modifier = modifier
-            // El XML no le daba ningún padding de statusbar al result_back (el
-            // fixPaddingStatusbar iba SOLO sobre resultInfoHeader): margen 10dp ABSOLUTO
-            // desde el borde superior de la pantalla, como siempre estuvo.
+            // El fragment original SÍ bajaba la cruz bajo la barra de estado:
+            // ResultFragment sumaba getStatusBarHeight() al topMargin del result_back
+            // (margin 10dp del XML + statusbar). Con windowTranslucentStatus el
+            // contenido se dibuja DEBAJO de la barra, así que sin ese inset la X
+            // empezaba a 10dp del borde y quedaba tapada a medias (e intocable).
+            .statusBarsPadding()
             .padding(10.dp)
             .size(30.dp)
             .alpha(fade)

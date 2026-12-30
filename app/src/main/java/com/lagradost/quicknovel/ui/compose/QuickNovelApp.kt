@@ -406,7 +406,7 @@ private fun PreviewPopup(viewModel: ResultViewModel) {
     val readStates by viewModel.readStates.observeAsState(emptySet())
     val downloadState by viewModel.downloadState.observeAsState()
 
-    when (val res = response) {
+    val res = when (val res = response) {
         null -> return
 
         is Resource.Failure -> {
@@ -418,17 +418,28 @@ private fun PreviewPopup(viewModel: ResultViewModel) {
             return
         }
 
-        is Resource.Loading -> {
-            ModalBottomSheet(
-                onDismissRequest = { viewModel.clear() },
-                // BottomSheetDialog de la app: sin tirador (dragHandle) y con el dim
-                // ~60% de los diálogos clásicos, no el 32% de M3
-                dragHandle = null,
-                scrimColor = Color.Black.copy(alpha = 0.6f),
-                // BottomSheetDialog de la app: rounded_dialog (primaryBlack, 16dp arriba)
-                containerColor = colors.primaryBlackBackground,
-                shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
-            ) {
+        else -> res
+    }
+
+    // UNA sola hoja para el esqueleto de carga y para el contenido. Antes cada estado
+    // componía su propio ModalBottomSheet (dos ramas del `when`): al pasar de
+    // "cargando" a "cargado" la hoja se desmontaba y la nueva volvía a deslizarse
+    // desde abajo, con un parpadeo que el BottomSheetDialog original no tenía (la
+    // misma ventana cambiaba el contenido en sitio).
+    ModalBottomSheet(
+        onDismissRequest = { viewModel.clear() },
+        // BottomSheetDialog de la app: sin tirador (dragHandle) y con el dim
+        // ~60% de los diálogos clásicos, no el 32% de M3
+        dragHandle = null,
+        scrimColor = Color.Black.copy(alpha = 0.6f),
+        // BottomSheetDialog de la app: rounded_dialog (primaryBlack, 16dp arriba)
+        containerColor = colors.primaryBlackBackground,
+        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
+    ) {
+        when (res) {
+            is Resource.Failure -> Unit
+
+            is Resource.Loading -> {
                 // Esqueleto de carga (resultview_preview_loading)
                 Row(
                     modifier = Modifier
@@ -461,22 +472,14 @@ private fun PreviewPopup(viewModel: ResultViewModel) {
                     radius = 3.dp
                 )
             }
-        }
 
-        is Resource.Success<LoadResponse> -> {
+            is Resource.Success<LoadResponse> -> {
             val d = res.value
             val context = LocalContext.current
             val haptics = LocalHapticFeedback.current
             val isImport = viewModel.apiName == IMPORT_SOURCE || viewModel.apiName == IMPORT_SOURCE_PDF
             val hasDownload = (downloadState?.progress ?: 0) > 0
 
-            ModalBottomSheet(
-                onDismissRequest = { viewModel.clear() },
-                dragHandle = null,
-                scrimColor = Color.Black.copy(alpha = 0.6f),
-                containerColor = colors.primaryBlackBackground,
-                shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
-            ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Row(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
                         // Portada clicable (resultview_preview_poster, radio roundedImageRadius)

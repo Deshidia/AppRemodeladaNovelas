@@ -119,12 +119,15 @@ fun ResultadoReviewCard(
                     )
                 }
 
-                // chips de puntuación (overall + por categoría): ChipGroup con
-                // chipSpacingHorizontal 5dp y chipSpacingVertical -7dp del XML (compensaba
-                // el inset vertical del chip M3): filas de 25dp de paso (32-7)
+                // chips de puntuación (overall + por categoría). En el XML el ChipGroup
+                // usaba chipSpacingHorizontal 5dp y chipSpacingVertical -7dp, pero sus
+                // chips M3 median 48dp de alto (píldora de 32dp centrada): el paso real
+                // entre filas era 48-7 = 41dp. Estos chips ya son la píldora de 32dp
+                // "pelada", así que el mismo -7dp daba un paso de 25dp y las filas se
+                // SOLAPABAN 7dp al envolver. Mismo paso que el original: 32 + 9 = 41dp.
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalArrangement = Arrangement.spacedBy((-7).dp)
+                    verticalArrangement = Arrangement.spacedBy(9.dp)
                 ) {
                     review.rating?.let { rating ->
                         ResultadoReviewChip(

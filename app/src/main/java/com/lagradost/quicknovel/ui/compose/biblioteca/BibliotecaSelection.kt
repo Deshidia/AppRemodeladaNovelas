@@ -32,7 +32,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +50,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -203,19 +206,64 @@ internal fun LibrarySelectionBar(
             }
         }
 
-        // Confirmación antes de eliminar todas las novelas seleccionadas: el mismo
-        // AlertDialog del fragment (confirmDeleteSelection).
+        // Confirmación antes de eliminar todas las novelas seleccionadas: el mismo diálogo
+        // del fragment (confirmDeleteSelection), con el look del alertDialogTheme legacy
+        // (mismo estilo que el diálogo "Abrir enlace" del historial).
+        // OJO: se pinta con el AlertDialog de Compose. Antes se llamaba a
+        // AlertDialog.Builder(...).show() directamente dentro de la composición, así que
+        // cada recomposición de la barra (cambio de selección, tamaño, etc.) apilaba un
+        // diálogo nuevo encima del anterior.
         if (showDeleteConfirm) {
             val count = viewModel.selectionCount()
-            LegacyAlertDialog.Builder(context)
-                .setTitle(R.string.delete)
-                .setMessage(context.getString(R.string.library_selection_delete_confirm, count))
-                .setPositiveButton(R.string.delete) { _, _ ->
-                    showDeleteConfirm = false
-                    viewModel.deleteSelection()
-                }
-                .setNegativeButton(R.string.cancel, null)
-                .show()
+            AlertDialog(
+                onDismissRequest = { showDeleteConfirm = false },
+                containerColor = colors.primaryBlackBackground,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth(0.95f),
+                title = {
+                    Text(
+                        text = stringResource(R.string.delete),
+                        color = colors.textColor,
+                        // AlertDialog legacy: título de la plataforma, 20sp regular
+                        fontFamily = FontFamily.SansSerif,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Normal
+                    )
+                },
+                text = {
+                    Text(
+                        text = stringResource(R.string.library_selection_delete_confirm, count),
+                        color = colors.textColor,
+                        fontFamily = AppFontFamily,
+                        fontSize = 14.sp
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showDeleteConfirm = false
+                        viewModel.deleteSelection()
+                    }) {
+                        Text(
+                            text = stringResource(R.string.delete),
+                            color = colors.colorPrimary,
+                            fontFamily = FontFamily.SansSerif,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showDeleteConfirm = false }) {
+                        Text(
+                            text = stringResource(R.string.cancel),
+                            color = colors.colorPrimary,
+                            fontFamily = FontFamily.SansSerif,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                },
+            )
         }
     }
 }
