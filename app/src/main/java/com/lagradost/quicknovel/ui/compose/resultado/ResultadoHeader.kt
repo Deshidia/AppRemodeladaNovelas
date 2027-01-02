@@ -53,7 +53,7 @@ import com.lagradost.quicknovel.R
 import com.lagradost.quicknovel.ui.UiImage
 import com.lagradost.quicknovel.ui.compose.AppNav
 import com.lagradost.quicknovel.ui.compose.QNTheme
-import com.lagradost.quicknovel.ui.compose.common.PosterImage
+import coil3.network.httpHeaders
 
 /**
  * Cabecera de la ficha: portada desenfocada de fondo (result_poster_blur), tarjeta
@@ -82,19 +82,22 @@ fun ResultadoBanner(image: UiImage?, modifier: Modifier = Modifier) {
     }
     Box(modifier = modifier.fillMaxWidth().height(250.dp)) {
         when (image) {
+            // setImage(res.image) del fragment pedía la portada CON sus cabeceras
+            // (posterHeaders); PosterImage(url) las ignoraba y los proveedores que exigen
+            // Referer dejaban la banda en blanco
             is UiImage.Image -> if (renderEffectBlur) {
-                PosterImage(
-                    url = image.url,
+                ResultadoUiImage(
+                    image = image,
                     modifier = Modifier
                         .fillMaxSize()
                         .blur(bannerBlur)
-                        .alpha(0.3f),
-                    radius = 0.dp
+                        .alpha(0.3f)
                 )
             } else {
                 AsyncImage(
                     model = ImageRequest.Builder(context)
                         .data(image.url)
+                        .httpHeaders(image.networkHeaders())
                         .transformations(legacyBlur)
                         .build(),
                     contentDescription = null,
@@ -195,11 +198,11 @@ fun ResultadoInfoHeader(
                     onClick = onPosterClick
                 )
         ) {
+            // la portada se pide con sus cabeceras, como setImage(res.image) del fragment
             when (poster) {
-                is UiImage.Image -> PosterImage(
-                    url = poster.url,
-                    modifier = Modifier.fillMaxSize(),
-                    radius = 0.dp
+                is UiImage.Image -> ResultadoUiImage(
+                    image = poster,
+                    modifier = Modifier.fillMaxSize()
                 )
 
                 is UiImage.Bitmap -> Image(

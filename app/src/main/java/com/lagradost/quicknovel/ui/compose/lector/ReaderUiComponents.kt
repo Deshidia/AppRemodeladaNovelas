@@ -111,9 +111,9 @@ internal fun ReaderSettingsButton(
             Text(
                 text = text,
                 color = colors.textColor,
-                // NiceButton no define textSize: hereda mtrl_btn_text_size = 14sp negrita
-                // (AppMaterialButtonStyle -> Widget.MaterialComponents.Button)
-                fontSize = 14.sp,
+                // NiceButton define android:textSize="15sp" (styles.xml), que gana a los
+                // 14sp del textAppearance de Widget.MaterialComponents.Button
+                fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
             )
         }
@@ -139,7 +139,8 @@ internal fun ReaderSettingsPrimaryButton(
             .height(40.dp)
             .clip(ReaderButtonShape)
             .background(colors.textColor)
-            .border(BorderStroke(1.dp, colors.iconGrayBackground), ReaderButtonShape)
+            // WhiteButton define strokeColor pero NO strokeWidth: MaterialButton sólo pinta
+            // el borde con strokeWidth > 0, así que el original no tenía borde visible
             .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 // rippleColor = ?attr/primaryBlackBackground del estilo WhiteButton
@@ -163,8 +164,8 @@ internal fun ReaderSettingsPrimaryButton(
             Text(
                 text = text,
                 color = colors.iconGrayBackground,
-                // NiceButton no define textSize: hereda mtrl_btn_text_size = 14sp negrita
-                fontSize = 14.sp,
+                // NiceButton define android:textSize="15sp" (styles.xml)
+                fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
             )
         }
@@ -537,7 +538,11 @@ internal fun ReaderColorCircle(
                 painter = painterResource(iconRes),
                 contentDescription = stringResource(R.string.reading_color),
                 tint = colors.colorPrimary,
-                modifier = Modifier.size(30.dp),
+                // color_round_checkmark.xml: el foreground de los presets es el layer-list
+                // color_selection_check (30dp); el "+" / "✓" del círculo custom lo asignaba
+                // updateImages() directamente (ic_baseline_add_24 / ic_baseline_check_24)
+                // -> tamaño natural de 24dp
+                modifier = Modifier.size(if (isCustom) 24.dp else 30.dp),
             )
         }
     }

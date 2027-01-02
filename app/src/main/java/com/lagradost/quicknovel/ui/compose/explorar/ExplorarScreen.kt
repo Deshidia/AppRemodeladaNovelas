@@ -97,8 +97,10 @@ import com.lagradost.quicknovel.SearchResponse
 import com.lagradost.quicknovel.mvvm.Resource
 import com.lagradost.quicknovel.ui.UiImage
 import com.lagradost.quicknovel.ui.compose.AppNav
+import com.lagradost.quicknovel.ui.compose.AppFontFamily
 import com.lagradost.quicknovel.ui.compose.common.LoadingPulse
 import com.lagradost.quicknovel.ui.compose.QNTheme
+import com.lagradost.quicknovel.ui.compose.biblioteca.LibraryTitleFontPaddingStyle
 import com.lagradost.quicknovel.ui.compose.qnColorAttr
 import com.lagradost.quicknovel.ui.mainpage.MainPageViewModel
 import com.lagradost.quicknovel.ui.search.SearchFiltersDialog
@@ -299,15 +301,12 @@ fun ExplorarScreen(url: String, mainCategory: Int = 0, orderBy: Int = 0, tag: In
                         )
                     }
 
-                    // search_close_btn del SearchView: la X para limpiar el texto (el
-                    // fragment solo la oculta con alpha mientras carga, sin reflow).
-                    // La X vive al final del frame interior (24dp de icono + 8dp de padding
-                    // a cada lado): su centro queda a 56dp del borde derecho de la píldora
-                    // (tras los 30dp de inset del frame). El padding(end=5) centra la X
-                    // en esa posición, a 1dp del original.
+                    // abc_search_view.xml: la X (24dp + 8dp de padding a cada lado) cierra el
+                    // search_edit_frame, que lleva margin 8dp -> centro a 30+8+8+12 = 58dp
+                    // del borde derecho de la píldora.
                     Box(
                         modifier = Modifier
-                            .padding(end = 5.dp)
+                            .padding(end = 8.dp)
                             .alpha(if (query.isNotEmpty() && cards !is Resource.Loading) 1f else 0f)
                     ) {
                         Icon(
@@ -782,10 +781,15 @@ private fun NovelaCard(item: SearchResponse, coverHeight: Dp) {
 
         // imageText: DEBAJO de la portada (no encima) — 13sp, minLines 2, centrado, 5dp.
         // El 7dp superior son los 2dp del card marginBottom + 5dp de padding del texto.
+        // TextView sin lineHeight ni letterSpacing: sin este estilo el Text hereda el
+        // lineHeight 24sp de bodyLarge y las 2 líneas quedan más separadas que el original.
         Text(
             text = item.name,
             color = colors.textColor,
             fontSize = 13.sp,
+            fontFamily = AppFontFamily,
+            // includeFontPadding del TextView original (mismo caso que los títulos de biblioteca)
+            style = LibraryTitleFontPaddingStyle,
             textAlign = TextAlign.Center,
             maxLines = 2,
             minLines = 2,

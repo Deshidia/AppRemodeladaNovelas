@@ -363,8 +363,8 @@ object RanobesProvider : MainAPI() {
     }
 
     /**
-     * Descarga la página en el navegador de [CloudflareKiller]: la ventana solo sale si el sitio
-     * pide un captcha (o Cloudflare no se resuelve solo).
+     * Descarga la página en el navegador oculto de [CloudflareKiller]. Si el sitio pide su captcha
+     * ([needsHuman]) o Cloudflare no se resuelve solo, falla con su causa: nunca hay ventana.
      */
     private suspend fun requestInBrowser(url: String, interactive: Boolean): Document {
         if (!CloudflareBrowser.hasScreen()) {
@@ -374,7 +374,7 @@ object RanobesProvider : MainAPI() {
             url,
             pageExpression(),
             needsHuman = "!!document.getElementById('vb-captcha-shell')",
-            interactive = interactive
+            foreground = interactive
         ) ?: throw ErrorLoadingException("No se completó la verificación de Ranobes. Vuelve a intentarlo.")
 
         val document = Jsoup.parse(html, url)

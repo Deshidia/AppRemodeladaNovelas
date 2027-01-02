@@ -17,8 +17,29 @@ enum class CloudflareVerdict {
     REJECTED
 }
 
-/** Lógica pura de detección, sin dependencias de Android para poder probarla en la JVM. */
+/**
+ * Lógica pura de detección, sin dependencias de Android para poder probarla en la JVM.
+ */
 object CloudflareDetector {
+    /**
+     * Causas de un fallo del navegador ([com.lagradost.quicknovel.network.CloudflareBrowser.lastFailure]);
+     * [explainFailure] las convierte en un mensaje útil para quien lee.
+     */
+    /** Cloudflare pide una persona (desafío `interactive`, que exige marcar la casilla de Turnstile, o el captcha propio del sitio). */
+    const val NEEDS_PERSON = "requiere verificación manual"
+
+    /** El desafío no se superó solo en el margen de [HiddenSolve], ni recargando, o el sitio lo repite. */
+    const val UNSOLVED = "no se pudo superar la verificación"
+
+    /** Cloudflare rechazó esta conexión con una de sus páginas de bloqueo ("Attention Required", "Access denied"). */
+    const val BLOCKED = "Cloudflare ha bloqueado esta petición"
+
+    /** Página de error de Cloudflare con código; va seguida del código (1005, 1015…), que dice qué hacer. */
+    const val CLOUDFLARE_ERROR = "error de Cloudflare "
+
+    /** El WebView no pudo cargar la página por la red; va seguida del error de Chromium. */
+    const val NETWORK_ERROR = "error de red: "
+
     // Títulos EXACTOS de los intersticiales: una novela puede llamarse "Just a Moment" o empezar
     // un capítulo con "Un momento…", y eso no puede abrir un navegador.
     private val challengeTitles = setOf(
@@ -61,6 +82,34 @@ object CloudflareDetector {
             "petición. Prueba desde otra red u otro servidor VPN."
         else -> "Cloudflare denegó el acceso a $site (error $code). Vuelve a intentarlo más tarde " +
             "o cambia de red."
+    }
+
+    /**
+     * Por qué [CloudflareKiller] no consiguió una página de [site], dicho para quien lee: [reason]
+     * es la causa que dejó el navegador ([lastFailure]).
+     */
+    fun explainFailure(reason: String, site: String): String {
+        val name = site.lowercase().removePrefix("www.").ifEmpty { site }
+        return when {
+            reason.startsWith(CLOUDFLARE_ERROR) ->
+                reason.substringAfter(CLOUDFLARE_ERROR).toIntOrNull()?.let { explainError(it, name) }
+                    ?: "$name no respondió (error de Cloudflare). Vuelve a intentarlo más tarde."
+            reason == BLOCKED ->
+                "Cloudflare rechazó la conexión a $name. Si usas VPN, cambia de servidor o " +
+                    "desconéctalo; en otra red suele volver a responder."
+            reason == NEEDS_PERSON ->
+                "$name pide una verificación de Cloudflare que exige marcar una casilla, y la app no " +
+                    "puede hacerla por ti. Suele depender de la red: cambia de red o de servidor VPN " +
+                    "y vuelve a intentarlo."
+            reason == UNSOLVED ->
+                "$name no superó la verificación de Cloudflare en segundo plano. Vuelve a intentarlo " +
+                    "en unos segundos; si sigue igual, cambia de red o desconecta el VPN."
+            reason.startsWith(NETWORK_ERROR) ->
+                "No se pudo conectar con $name desde el navegador integrado " +
+                    "(${reason.substringAfter(NETWORK_ERROR)}). Revisa la conexión y vuelve a intentarlo."
+            reason.isEmpty() -> "$name no respondió. Vuelve a intentarlo en unos segundos."
+            else -> "$name no terminó de cargar ($reason). Vuelve a intentarlo en unos segundos."
+        }
     }
 
     /** ¿La página con la que el sitio avisa de que ha bloqueado a quien pide? Nada que resolver. */

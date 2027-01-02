@@ -581,12 +581,14 @@ class FuckNovelpiaProvider : MainAPI() {
         // El sitio rechazó también al navegador: mismo bloqueo que en [requestPage]
         if (CloudflareKiller.isRejected(RESTRICTED_HOST)) return ipRestrictedError()
         return when (CloudflareBrowser.lastFailure(url)) {
-            CloudflareBrowser.NEEDS_PERSON -> ErrorLoadingException(
-                "FuckNovelpia pide la verificación de Cloudflare y no se puede completar con la " +
-                    "app en segundo plano. Ábrela y vuelve a cargarlo: la ventana sale sola."
+            CloudflareDetector.NEEDS_PERSON -> ErrorLoadingException(
+                "FuckNovelpia pide una verificación de Cloudflare que solo puede completar una " +
+                    "persona, y la app no puede superarla por ti. Cambia de red o desconecta el VPN " +
+                    "y vuelve a intentarlo."
             )
-            CloudflareBrowser.CANCELLED, CloudflareBrowser.UNFINISHED -> ErrorLoadingException(
-                "Verificación de FuckNovelpia cancelada o sin completar. Vuelve a cargarlo cuando quieras."
+            CloudflareDetector.UNSOLVED -> ErrorLoadingException(
+                "FuckNovelpia no superó la verificación de Cloudflare en segundo plano. Vuelve a " +
+                    "intentarlo en unos segundos; si sigue igual, cambia de red o desconecta el VPN."
             )
             else -> ErrorLoadingException("No se completó la verificación de FuckNovelpia. Vuelve a intentarlo.")
         }

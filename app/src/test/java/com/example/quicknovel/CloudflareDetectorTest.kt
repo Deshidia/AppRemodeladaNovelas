@@ -25,6 +25,21 @@ class CloudflareDetectorTest {
             "<script>window._cf_chl_opt={cvId:'3'}</script>" +
             "<form id=\"challenge-form\"></form>"
 
+        /**
+         * Respuesta real de Cloudflare a una petición sin navegador (scribblehub.com, 2026-01-01),
+         * acortada: 403 con `cf-mitigated: challenge`. La página NO trae `challenge-form` ni
+         * `challenge-running` (el widget lo monta después su script, dentro de un shadow DOM
+         * cerrado): solo `_cf_chl_opt` y el título. El detector no puede depender de los ids antiguos.
+         */
+        const val CF_LIVE_2026 = "<!DOCTYPE html><html lang=\"en-US\"><head><title>Just a moment...</title>" +
+            "<meta name=\"robots\" content=\"noindex,nofollow\"><meta http-equiv=\"refresh\" content=\"360\">" +
+            "</head><body><div class=\"main-wrapper\" role=\"main\"><div class=\"main-content\">" +
+            "<noscript><div class=\"h2\"><span id=\"challenge-error-text\">Enable JavaScript and " +
+            "cookies to continue</span></div></noscript></div></div><script>(function(){window._cf_chl_opt = " +
+            "{cType: 'interactive',cZone: 'scribblehub.com',cvId: '3'};var a = document.createElement('script');" +
+            "a.src = '/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1?ray=a735003a1d9aa880';" +
+            "document.getElementsByTagName('head')[0].appendChild(a);}());</script></body></html>"
+
         fun classify(
             code: Int,
             server: String? = "cloudflare",
@@ -47,6 +62,38 @@ class CloudflareDetectorTest {
         assertEquals(CloudflareVerdict.CHALLENGE, classify(403, body = CF_MANAGED))
         assertEquals(CloudflareVerdict.CHALLENGE, classify(403, mitigated = "challenge", body = ""))
         assertEquals(CloudflareVerdict.CHALLENGE, classify(503, body = CF_MANAGED))
+    }
+
+    /** La página de desafío real de 2026 se reconoce con y sin la cabecera `cf-mitigated`. */
+    @Test
+    fun liveChallengePageIsAChallenge() {
+        assertEquals(CloudflareVerdict.CHALLENGE, classify(403, mitigated = "challenge", body = CF_LIVE_2026))
+        assertEquals(CloudflareVerdict.CHALLENGE, classify(403, body = CF_LIVE_2026))
+    }
+
+    /**
+     * Con el móvil en español el título del desafío se traduce («Un momento…», medido en un
+     * Chromium real): `_cf_chl_opt` es la señal que no depende del idioma, y el título traducido
+     * también cuenta.
+     */
+    @Test
+    fun localizedChallengeTitleIsAChallenge() {
+        val spanish = "<title>Un momento…</title><div>Verificación de seguridad en curso</div>" +
+            "<input id=\"cf-chl-widget-dzixz_response\" name=\"cf-chl-widget-dzixz_response\">"
+        // En un 403 de Cloudflare, el título traducido ya lo dice
+        assertEquals(CloudflareVerdict.CHALLENGE, classify(403, body = spanish))
+        // Sin Cloudflare delante, una página que se llame así es una página
+        assertEquals(
+            CloudflareVerdict.PASS,
+            classify(403, server = "nginx", ray = null, body = spanish)
+        )
+        // Y con `_cf_chl_opt`, aunque el título fuera otro
+        assertEquals(
+            CloudflareVerdict.CHALLENGE,
+            classify(403, body = "<title>Otro título</title><script>window._cf_chl_opt={cType:'managed'}</script>")
+        )
+        // En un 200 (el fetch() del navegador) hacen falta dos señales, como siempre
+        assertEquals(CloudflareVerdict.CHALLENGE, classify(200, body = "<script>window._cf_chl_opt={}</script>" + spanish))
     }
 
     @Test

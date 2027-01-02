@@ -17,9 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.ExperimentalTextApi
-import androidx.compose.ui.text.fromHtml
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -151,7 +148,8 @@ fun ResultadoReviewCard(
         val title = review.reviewTitle
         if (!title.isNullOrBlank()) {
             Text(
-                text = AnnotatedString.fromHtml(title),
+                // reviewTitle.html() del adapter (trim + "<br>" antes de parsear)
+                text = resultadoHtml(title),
                 color = colors.textColor,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
@@ -162,9 +160,7 @@ fun ResultadoReviewCard(
         // cuerpo expandible (html des-escapado, igual que reviewBody.html())
         // result_review.xml: el TextView del cuerpo no tiene background — sin ripple
         Text(
-            text = AnnotatedString.fromHtml(
-                if (isExpanded) expandedText else expandedBody
-            ),
+            text = resultadoHtml(if (isExpanded) expandedText else expandedBody),
             color = colors.textColor,
             fontSize = 14.sp,
             modifier = Modifier

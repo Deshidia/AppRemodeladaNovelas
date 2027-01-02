@@ -1,5 +1,7 @@
 package com.lagradost.quicknovel.network
 
+import com.lagradost.quicknovel.CloudflareBlockedException
+import com.lagradost.quicknovel.USER_AGENT
 import com.lagradost.quicknovel.util.CommonHeaders
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -16,6 +18,7 @@ import okio.Buffer
 import org.jsoup.Jsoup
 import java.io.IOException
 import java.net.NetworkInterface
+import java.net.URI
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.AbstractCoroutineContextElement
@@ -40,12 +43,20 @@ import kotlin.coroutines.coroutineContext
  * 5. Cuando el navegador acaba de pasar y OkHttp no, [browserOutperforms] se lo dice a los
  *    caminos sin interceptor (una redirección resuelta solo con su cabecera) para no gastar en
  *    vano una petición directa.
+ * 6. Las peticiones directas van con la sesión del navegador y vestidas como él ([BrowserProfile]):
+ *    Cloudflare desafía mucho más a un cliente que se presenta como un Chrome 90 sin idioma.
+ * 7. Si el navegador no consigue la página, la petición falla con la causa ([CloudflareDetector.explainFailure]),
+ *    no con la página de error del sitio.
  *
- * La ventana visible solo la abre el navegador, y solo si el desafío no se resuelve solo.
+ * El navegador NUNCA enseña una ventana: el desafío se resuelve siempre en segundo plano, sin
+ * que nadie tenga que hacer nada, y lo que no se supera solo ([HiddenSolve]) falla con su causa
+ * en vez de interrumpir. Las peticiones de las que nadie espera (descargas, precargas, refresco de
+ * la biblioteca) van marcadas como fondo ([background]) para que respeten las pausas de un sitio
+ * que acaba de fallar.
  * Nunca se borran cookies: borrarlas cerraba la sesión y obligaba a verificar de nuevo.
  */
 class CloudflareKiller(
-    /** El cargador de imágenes: nunca abre ventanas ni sustituye respuestas por HTML. */
+    /** El cargador de imágenes: solo resuelve en secreto el desafío de una portada, y nunca sustituye respuestas por HTML. */
     private val resourcesOnly: Boolean = false,
     private val engine: BrowserEngine = CloudflareBrowser,
     private val clock: () -> Long = System::currentTimeMillis
@@ -142,15 +153,18 @@ class CloudflareKiller(
         /** Un mismo sitio con y sin "www.": el bloqueo es del sitio, no del subdominio. */
         private fun bareHost(host: String): String = host.lowercase().removePrefix("www.")
 
-        /** Redes con dirección IPv4 por su nombre: cambia al pasar de Wifi a datos móviles. */
-        private fun activeNetworks(): String = runCatching {
+        /**
+         * Redes con dirección IPv4 por su nombre: cambia al pasar de Wifi a datos móviles. Identifica
+         * la conexión a la hora de recordar un rechazo ([reject]) o una pausa del navegador.
+         */
+        fun activeNetworks(): String = runCatching {
             NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
                 .filter { nic -> !nic.isLoopback && nic.interfaceAddresses.any { it.address is java.net.Inet4Address } }
                 .sortedBy { it.name }
                 .joinToString(",") { nic -> nic.name + "=" + nic.interfaceAddresses.first { it.address is java.net.Inet4Address }.address.hostAddress }
         }.getOrDefault("")
 
-        /** Marca de la corrutina: su verificación se intenta oculta y nunca abre una ventana. */
+        /** Marca de la corrutina: nadie espera sus peticiones (descarga, precarga, biblioteca). */
         private class Silent : AbstractCoroutineContextElement(Key) {
             companion object Key : CoroutineContext.Key<Silent>
         }
@@ -160,10 +174,24 @@ class CloudflareKiller(
         suspend fun inBackground(): Boolean = coroutineContext[Silent] != null
 
         /**
-         * Descargas y precargas: el navegador resuelve lo que pueda sin ventana (la ventana solo
-         * la merece algo que una persona está esperando) y no interrumpe a quien lee o navega.
+         * Descargas, precargas y refresco de la biblioteca: de ellas no espera nadie, así que
+         * tienen menos margen para el desafío oculto ([HiddenSolve]) y respetan las pausas de un
+         * sitio que acaba de fallar en vez de volver a intentarlo una petición tras otra.
          */
         suspend fun <T> background(block: suspend () -> T): T = withContext(silent) { block() }
+
+        /**
+         * [headers] con la marca de petición de fondo cuando la corrutina es una descarga, una
+         * precarga o un refresco de la biblioteca ([background]). La pone el cliente de los
+         * proveedores con Cloudflare ([MainActivity.appWithInterceptor]) en cada petición: los
+         * interceptores corren en un hilo de OkHttp y no ven la corrutina, así que la marca viaja
+         * en la propia petición, y ningún proveedor tiene que acordarse de ponerla. Lo que ya venga
+         * en [headers] manda.
+         */
+        suspend fun contextHeaders(headers: Map<String, String>): Map<String, String> =
+            if (inBackground() && CommonHeaders.cloudflareKillerBackgroundHeader !in headers) {
+                headers + (CommonHeaders.cloudflareKillerBackgroundHeader to "1")
+            } else headers
 
         /**
          * [headers] con la marca de petición de fondo cuando la corrutina es una descarga o una
@@ -189,16 +217,16 @@ class CloudflareKiller(
             url: String,
             expression: String,
             needsHuman: String? = null,
-            interactive: Boolean = true,
+            foreground: Boolean = true,
             blocked: String? = null
-        ): String? = CloudflareBrowser.loadUntil(url, expression, needsHuman, interactive, blocked)
+        ): String? = CloudflareBrowser.loadUntil(url, expression, needsHuman, foreground, blocked)
     }
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val original = chain.request()
         val selector = original.header(CommonHeaders.cloudflareKillerWaitSelectorHeader)
             ?.takeIf { it.isNotBlank() }
-        // Una descarga o una precarga: el navegador no le enseña una ventana a nadie
+        // Una descarga, una precarga o un refresco de la biblioteca: de ella no espera nadie
         val background = original.header(CommonHeaders.cloudflareKillerBackgroundHeader) == "1"
         val preferFetch = original.header(CommonHeaders.cloudflareKillerFetchHeader) == "1"
         val liteResources = original.header(CommonHeaders.cloudflareKillerLiteHeader) == "1"
@@ -211,27 +239,28 @@ class CloudflareKiller(
             .removeHeader(CommonHeaders.useIgnore500Header.first)
             .build()
         val host = request.url.host
+        val foreground = !background
 
         if (isBrowserSessionHost(host)) {
-            return chain.proceed(withSession(request, forceUserAgent = true))
+            return chain.proceed(withSession(request, forceUserAgent = true, profile = true))
         }
         if (resourcesOnly || isResource(request)) return interceptResource(chain, request)
 
         val canUseBrowser = request.method == "GET" || request.method == "POST"
+        // La petición directa, con la sesión del navegador y vestida como él (ver [BrowserProfile])
+        val direct = withSession(request, profile = true)
 
         if (canUseBrowser && (browserOnlyUntil[host] ?: 0L) > clock() && !isRejected(host, clock())) {
             loadInBrowser(
-                chain, request, selector, interactive = !background, preferFetch = preferFetch,
+                chain, request, selector, foreground = foreground, preferFetch = preferFetch,
                 liteResources = liteResources
             )?.let { return it }
-            // El navegador falló: se devuelve lo que diga OkHttp, sin un segundo intento
-            // (serían dos esperas y dos ventanas seguidas)
+            // El navegador falló: una última directa, y si tampoco pasa, la causa de quien falló
             browserOnlyUntil.remove(host)
-            return chain.proceed(withSession(request))
+            return chain.proceed(direct).let { browserFailed(request.url.toString(), it) }
         }
 
-        val hasClearance = engine.cookies(request.url.toString())?.contains("cf_clearance=") == true
-        val response = chain.proceed(if (hasClearance) withSession(request) else request)
+        val response = chain.proceed(direct)
         val verdict = inspect(response)
         when (verdict) {
             CloudflareVerdict.REJECTED -> {
@@ -257,9 +286,9 @@ class CloudflareKiller(
             browserOnlyUntil[host] = clock() + BROWSER_ONLY_MS
         }
         val fromBrowser = loadInBrowser(
-            chain, request, selector, interactive = !background, preferFetch = preferFetch,
+            chain, request, selector, foreground = foreground, preferFetch = preferFetch,
             liteResources = liteResources
-        ) ?: return saved
+        ) ?: return browserFailed(request.url.toString(), saved)
         // La primera vez que el navegador pasa, las demás van por él: esperar al segundo desafío
         // para aprenderlo era volver a pedir la verificación en la carga siguiente.
         if (fromBrowser.code < 400 && verdict != CloudflareVerdict.PASS) {
@@ -278,8 +307,8 @@ class CloudflareKiller(
         resourceSolvedAt[host] = clock()
 
         val saved = buffered(response)
-        // Oculto y sin ventana: una portada nunca justifica interrumpir a nadie
-        askBrowser(chain, BrowserRequest(request.url.toString(), interactive = false))
+        // Sin margen de "alguien lo espera": una portada nunca es urgente
+        askBrowser(chain, BrowserRequest(request.url.toString(), foreground = false))
         return chain.proceed(withSession(request)).also { saved.close() }
     }
 
@@ -287,7 +316,7 @@ class CloudflareKiller(
         chain: Interceptor.Chain,
         request: Request,
         selector: String?,
-        interactive: Boolean,
+        foreground: Boolean,
         preferFetch: Boolean = false,
         liteResources: Boolean = false
     ): Response? {
@@ -302,7 +331,7 @@ class CloudflareKiller(
         val page = askBrowser(
             chain,
             BrowserRequest(
-                request.url.toString(), request.method, headers, body, selector, interactive,
+                request.url.toString(), request.method, headers, body, selector, foreground,
                 preferFetch, liteResources
             )
         ) ?: return null
@@ -321,7 +350,7 @@ class CloudflareKiller(
             .build()
     }
 
-    /** Llama al navegador desde el hilo de OkHttp; cancelar la llamada cierra también la ventana. */
+    /** Llama al navegador desde el hilo de OkHttp; cancelar la llamada cancela también la carga del navegador. */
     private fun askBrowser(chain: Interceptor.Chain, request: BrowserRequest): BrowserPage? =
         try {
             runBlocking {
@@ -344,18 +373,56 @@ class CloudflareKiller(
             null
         }
 
-    private fun withSession(request: Request, forceUserAgent: Boolean = false): Request {
+    /**
+     * [response] cuando el navegador no falló; si falló, la causa dicha para quien lee en vez de la
+     * página de error (que el proveedor convertiría en un "No data" sin explicación). Los proveedores
+     * que ya explican sus fallos a su manera siguen haciéndolo: ellos miran [BrowserEngine.lastFailure].
+     */
+    private fun browserFailed(url: String, response: Response): Response {
+        // Si la directa sí trajo la página, no hay nada que explicar
+        val reason = if (response.isSuccessful) "" else engine.lastFailure(url)
+        if (reason.isEmpty()) return response
+        response.close()
+        throw CloudflareBlockedException(
+            CloudflareDetector.explainFailure(reason, hostName(url))
+        )
+    }
+
+    private fun hostName(url: String): String = runCatching { URI(url).host ?: url }.getOrDefault(url)
+
+    /**
+     * La petición con la sesión del navegador y, con [profile], vestida como él.
+     *
+     * - Las cookies: las del navegador mandan (la que trae el llamador puede estar caducada).
+     * - El User-Agent: cf_clearance va ligada a él, así que con la cookie se usa el del navegador.
+     *   Sin ella también cuando la petición lleva el de escritorio por defecto de la app (Chrome 90,
+     *   sin idioma): delante de Cloudflare es el perfil que más desafíos provoca (ver [BrowserProfile]).
+     *   Un User-Agent puesto a propósito por el proveedor se respeta.
+     * - El perfil: las cabeceras de navegador que falten ([BrowserProfile.missing]), solo en páginas.
+     */
+    private fun withSession(
+        request: Request,
+        forceUserAgent: Boolean = false,
+        profile: Boolean = false
+    ): Request {
         val jar = cookieMap(engine.cookies(request.url.toString()))
         val own = cookieMap(request.header("Cookie"))
-        // La cookie del navegador manda: la que trae el llamador puede estar caducada
         val cookies = own + jar
         val builder = request.newBuilder()
         if (cookies.isNotEmpty()) {
             builder.header("Cookie", cookies.entries.joinToString("; ") { "${it.key}=${it.value}" })
         }
-        // cf_clearance va ligada al UA; sin UA propio OkHttp se anunciaría como "okhttp"
-        if (forceUserAgent || "cf_clearance" in cookies || request.header("User-Agent") == null) {
+        // Sin UA propio OkHttp se anunciaría como "okhttp"
+        val ownUa = request.header("User-Agent")
+        if (forceUserAgent || "cf_clearance" in cookies || ownUa == null || ownUa == USER_AGENT) {
             builder.header("User-Agent", engine.userAgent())
+        }
+        if (profile) {
+            val sent = request.headers.names().associateWith { request.header(it).orEmpty() }
+            BrowserProfile.missing(
+                request.url.toString(), request.method, builder.build().header("User-Agent"),
+                engine.acceptLanguage(), sent
+            ).forEach { (name, value) -> builder.header(name, value) }
         }
         return builder.build()
     }

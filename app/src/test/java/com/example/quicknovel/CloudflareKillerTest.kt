@@ -1,6 +1,10 @@
 package com.example.quicknovel
 
+import com.lagradost.quicknovel.CloudflareBlockedException
+import com.lagradost.quicknovel.USER_AGENT
 import com.lagradost.quicknovel.network.BrowserEngine
+import com.lagradost.quicknovel.network.BrowserProfile
+import com.lagradost.quicknovel.network.CloudflareDetector
 import com.lagradost.quicknovel.network.BrowserPage
 import com.lagradost.quicknovel.network.BrowserRequest
 import com.lagradost.quicknovel.network.CloudflareKiller
@@ -11,6 +15,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
+import kotlinx.coroutines.runBlocking
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -19,10 +24,17 @@ import org.junit.Before
 import org.junit.Test
 
 class CloudflareKillerTest {
-    private class FakeBrowser(var page: BrowserPage? = BrowserPage(200, "<p>real</p>", URL)) : BrowserEngine {
+    private class FakeBrowser(
+        var page: BrowserPage? = BrowserPage(200, "<p>real</p>", URL),
+        var ua: String = "BrowserUA",
+        var lang: String = "",
+        var failure: String = ""
+    ) : BrowserEngine {
         val requests = mutableListOf<BrowserRequest>()
         var cookie: String? = null
-        override fun userAgent() = "BrowserUA"
+        override fun userAgent() = ua
+        override fun acceptLanguage() = lang
+        override fun lastFailure(url: String) = failure
         override fun cookies(url: String) = cookie
         override suspend fun load(request: BrowserRequest): BrowserPage? {
             requests += request
@@ -30,7 +42,7 @@ class CloudflareKillerTest {
         }
     }
 
-    private class Server(var code: Int, var body: String = "", val headers: Map<String, String> = emptyMap()) :
+    private class Server(var code: Int, var body: String = "", var headers: Map<String, String> = emptyMap()) :
         Interceptor {
         val seen = mutableListOf<Request>()
         override fun intercept(chain: Interceptor.Chain): Response {
@@ -44,6 +56,8 @@ class CloudflareKillerTest {
 
     private companion object {
         const val URL = "https://www.novelupdates.com/series/x/"
+        const val CHROME_MOBILE =
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.135 Mobile Safari/537.36"
         val CLOUDFLARE = mapOf("server" to "cloudflare")
         val MITIGATED = mapOf("server" to "cloudflare", "cf-mitigated" to "challenge")
     }
@@ -145,7 +159,7 @@ class CloudflareKillerTest {
         assertTrue(browser.requests.isEmpty())
         repeat(3) { call(browser, Server(403, "", MITIGATED), image, resourcesOnly = true) }
         assertEquals(1, browser.requests.size)
-        assertFalse(browser.requests.single().interactive)
+        assertFalse(browser.requests.single().foreground)
     }
 
     @Test
@@ -224,13 +238,13 @@ class CloudflareKillerTest {
     }
 
     @Test
-    fun backgroundRequestsNeverOpenAWindow() {
+    fun backgroundRequestsAreNotForeground() {
         val browser = FakeBrowser()
         val server = Server(403, "", MITIGATED)
         val request = Request.Builder().url(URL)
             .header(CommonHeaders.cloudflareKillerBackgroundHeader, "1").build()
         assertEquals(200 to "<p>real</p>", call(browser, server, request))
-        assertFalse(browser.requests.single().interactive)
+        assertFalse(browser.requests.single().foreground)
         // La marca es para CloudflareKiller: no viaja hasta el sitio
         assertEquals(null, server.seen.single().header(CommonHeaders.cloudflareKillerBackgroundHeader))
     }
@@ -240,11 +254,11 @@ class CloudflareKillerTest {
         val browser = FakeBrowser()
         val server = Server(403, "denied", CLOUDFLARE)
         repeat(2) { call(browser, server) }
-        assertTrue(browser.requests.last().interactive)
+        assertTrue(browser.requests.last().foreground)
         val request = Request.Builder().url(URL)
             .header(CommonHeaders.cloudflareKillerBackgroundHeader, "1").build()
         assertEquals(200, call(browser, server, request).first)
-        assertFalse(browser.requests.last().interactive)
+        assertFalse(browser.requests.last().foreground)
     }
 
     /** La marca de "fetch preferido" es para el navegador: nunca viaja hasta el sitio. */
@@ -277,11 +291,153 @@ class CloudflareKillerTest {
         assertEquals(null, server.seen.single().header(CommonHeaders.cloudflareKillerLiteHeader))
     }
 
+    /**
+     * No hay ventana para nadie: lo que distingue una petición de la interfaz (una ficha, una
+     * búsqueda, el capítulo del lector) de una descarga, una precarga o el refresco de la
+     * biblioteca es solo si alguien la espera ([BrowserRequest.foreground]), que decide el margen
+     * del desafío oculto y las pausas.
+     */
     @Test
-    fun requestsFromTheInterfaceCanAskForAWindow() {
+    fun interfaceRequestsAreForegroundAndBackgroundOnesAreNot() {
         val browser = FakeBrowser()
         call(browser, Server(403, "", MITIGATED))
-        assertTrue(browser.requests.single().interactive)
+        assertTrue(browser.requests.single().foreground)
+        val download = Request.Builder().url(URL)
+            .header(CommonHeaders.cloudflareKillerBackgroundHeader, "1").build()
+        call(browser, Server(403, "", MITIGATED), download)
+        assertFalse(browser.requests.last().foreground)
+    }
+
+    /** Las portadas y los estáticos se resuelven ocultos, sin margen de "alguien espera". */
+    @Test
+    fun resourcesAreNeverForeground() {
+        val browser = FakeBrowser()
+        val image = Request.Builder().url("https://cdn.novelupdates.com/a.jpg").build()
+        call(browser, Server(403, "", MITIGATED), image, resourcesOnly = true)
+        assertFalse(browser.requests.single().foreground)
+    }
+
+    /**
+     * Las marcas de la corrutina viajan en la petición: así el refresco silencioso de la
+     * biblioteca, la descarga o la precarga de CUALQUIER proveedor (también los que no se acuerdan
+     * de marcar sus peticiones) se trata como fondo.
+     */
+    @Test
+    fun contextHeadersCarryTheBackgroundMark() = runBlocking {
+        val plain = mapOf("accept" to "text/html")
+        assertEquals(plain, CloudflareKiller.contextHeaders(plain))
+        val downloaded = CloudflareKiller.background { CloudflareKiller.contextHeaders(plain) }
+        assertEquals("1", downloaded[CommonHeaders.cloudflareKillerBackgroundHeader])
+        assertEquals("text/html", downloaded["accept"])
+        // Lo que ya viene marcado por el llamador manda (FuckNovelpia marca a mano sus precargas)
+        val explicit = mapOf("accept" to "text/html", CommonHeaders.cloudflareKillerBackgroundHeader to "1")
+        assertEquals(explicit, CloudflareKiller.contextHeaders(explicit))
+        assertEquals(explicit, CloudflareKiller.background { CloudflareKiller.contextHeaders(explicit) })
+    }
+
+    // ------------------------------------------------------------------ vestida como el navegador
+
+    /** El User-Agent de escritorio por defecto de la app (Chrome 90) se cambia por el del navegador. */
+    @Test
+    fun theDefaultDesktopUserAgentIsReplacedByTheBrowsers() {
+        val browser = FakeBrowser(ua = CHROME_MOBILE, lang = "es-ES,en-US;q=0.9,en;q=0.8")
+        val server = Server(200, "ok")
+        call(browser, server, Request.Builder().url(URL).header("User-Agent", USER_AGENT).build())
+        val sent = server.seen.single()
+        assertEquals(CHROME_MOBILE, sent.header("User-Agent"))
+        // Y con él, el perfil completo de un navegador
+        assertEquals(BrowserProfile.DOCUMENT_ACCEPT, sent.header("Accept"))
+        assertEquals("es-ES,en-US;q=0.9,en;q=0.8", sent.header("Accept-Language"))
+        assertEquals("\"Google Chrome\";v=\"131\", \"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\"", sent.header("sec-ch-ua"))
+        assertEquals("?1", sent.header("sec-ch-ua-mobile"))
+        assertEquals("\"Android\"", sent.header("sec-ch-ua-platform"))
+        assertEquals("1", sent.header("Upgrade-Insecure-Requests"))
+        assertEquals("navigate", sent.header("Sec-Fetch-Mode"))
+        assertEquals("document", sent.header("Sec-Fetch-Dest"))
+        assertEquals("?1", sent.header("Sec-Fetch-User"))
+        assertEquals("none", sent.header("Sec-Fetch-Site"))
+    }
+
+    /** Un User-Agent puesto a propósito por el proveedor se respeta, y las pistas van con él. */
+    @Test
+    fun aProviderUserAgentIsRespected() {
+        val browser = FakeBrowser(ua = CHROME_MOBILE)
+        val server = Server(200, "ok")
+        val desktop = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        call(browser, server, Request.Builder().url(URL).header("User-Agent", desktop).build())
+        val sent = server.seen.single()
+        assertEquals(desktop, sent.header("User-Agent"))
+        assertEquals("\"Windows\"", sent.header("sec-ch-ua-platform"))
+        assertEquals("?0", sent.header("sec-ch-ua-mobile"))
+    }
+
+    /** Una petición de datos (AJAX) no va como una navegación. */
+    @Test
+    fun aDataRequestIsNotDressedAsANavigation() {
+        val browser = FakeBrowser(ua = CHROME_MOBILE, lang = "es-ES")
+        val server = Server(200, "{}")
+        val ajax = Request.Builder().url(URL)
+            .header("User-Agent", USER_AGENT)
+            .header("X-Requested-With", "XMLHttpRequest")
+            .header("Accept", "application/json, text/javascript, */*; q=0.01")
+            .header("Referer", URL).build()
+        call(browser, server, ajax)
+        val sent = server.seen.single()
+        assertEquals("application/json, text/javascript, */*; q=0.01", sent.header("Accept"))
+        assertEquals(null, sent.header("Upgrade-Insecure-Requests"))
+        assertEquals(null, sent.header("Sec-Fetch-User"))
+        assertEquals("cors", sent.header("Sec-Fetch-Mode"))
+        assertEquals("empty", sent.header("Sec-Fetch-Dest"))
+        assertEquals("same-origin", sent.header("Sec-Fetch-Site"))
+        assertEquals("es-ES", sent.header("Accept-Language"))
+    }
+
+    /** Lo que el proveedor ya pone (su idioma, sus pistas) no se pisa. */
+    @Test
+    fun headersSetByTheProviderAreNeverOverridden() {
+        val browser = FakeBrowser(ua = CHROME_MOBILE, lang = "es-ES")
+        val server = Server(200, "ok")
+        call(browser, server, Request.Builder().url(URL)
+            .header("User-Agent", USER_AGENT)
+            .header("Accept-Language", "en-US,en;q=0.9")
+            .header("sec-ch-ua", "\"Chromium\";v=\"99\"").build())
+        val sent = server.seen.single()
+        assertEquals("en-US,en;q=0.9", sent.header("Accept-Language"))
+        assertEquals("\"Chromium\";v=\"99\"", sent.header("sec-ch-ua"))
+    }
+
+    // ------------------------------------------------------------------ la causa del fallo
+
+    /**
+     * Si el navegador no consigue la página, la petición falla con la causa dicha para quien lee:
+     * con la página de error del sitio, el proveedor solo habría dicho "No data".
+     */
+    @Test
+    fun aBrowserFailureRaisesItsCause() {
+        val browser = FakeBrowser(page = null, failure = CloudflareDetector.NEEDS_PERSON)
+        try {
+            call(browser, Server(403, "", MITIGATED))
+            org.junit.Assert.fail("tenía que fallar")
+        } catch (e: CloudflareBlockedException) {
+            assertTrue(e.message!!.contains("casilla"))
+            assertTrue(e.message!!.contains("novelupdates.com"))
+        }
+    }
+
+    /** Pero si la petición directa sí trajo la página (el sitio dejó de desafiar), se devuelve sin más. */
+    @Test
+    fun aDirectSuccessAfterABrowserFailureIsReturned() {
+        val browser = FakeBrowser()
+        val server = Server(403, "", MITIGATED)
+        // El navegador pasa: desde entonces el sitio se sirve por él
+        repeat(2) { assertEquals(200, call(browser, server).first) }
+        // Ahora el navegador falla... pero la directa ya pasa (el sitio dejó de desafiar)
+        browser.page = null
+        browser.failure = CloudflareDetector.UNSOLVED
+        server.code = 200
+        server.body = "direct ok"
+        server.headers = emptyMap()
+        assertEquals(200 to "direct ok", call(browser, server))
     }
 
     @Test

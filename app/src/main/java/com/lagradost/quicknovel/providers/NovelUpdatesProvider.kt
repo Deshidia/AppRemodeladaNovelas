@@ -1122,18 +1122,20 @@ class NovelUpdatesProvider : MainAPI() {
     private fun blockedError(reason: String? = null) = ErrorLoadingException(
         when {
             // Página de error de Cloudflare mientras navegaba: el código dice qué pasa y qué hacer
-            reason != null && reason.startsWith(CloudflareBrowser.CLOUDFLARE_ERROR) ->
-                reason.substringAfter(CloudflareBrowser.CLOUDFLARE_ERROR).toIntOrNull()
+            reason != null && reason.startsWith(CloudflareDetector.CLOUDFLARE_ERROR) ->
+                reason.substringAfter(CloudflareDetector.CLOUDFLARE_ERROR).toIntOrNull()
                     ?.let { CloudflareDetector.explainError(it, "NovelUpdates") }
                     ?: "NovelUpdates no respondió. Vuelve a intentarlo en unos segundos"
-            reason == CloudflareBrowser.BLOCKED ->
+            reason == CloudflareDetector.BLOCKED ->
                 "NovelUpdates (por Cloudflare) rechazó esta conexión. Si usas VPN, cambia de " +
                     "servidor o desconéctalo; en una red distinta suele volver a responder"
-            reason == CloudflareBrowser.NEEDS_PERSON ->
-                "NovelUpdates pide la verificación de Cloudflare, que no se puede completar con la " +
-                    "app en segundo plano. Ábrela y vuelve a cargarlo: la ventana sale sola."
-            reason == CloudflareBrowser.CANCELLED || reason == CloudflareBrowser.UNFINISHED ->
-                "Verificación de NovelUpdates cancelada o sin completar. Vuelve a cargarlo cuando quieras."
+            reason == CloudflareDetector.NEEDS_PERSON ->
+                "NovelUpdates pide una verificación de Cloudflare que solo puede completar una " +
+                    "persona, y la app no puede superarla por ti. Cambia de red o desconecta el VPN " +
+                    "y vuelve a intentarlo."
+            reason == CloudflareDetector.UNSOLVED ->
+                "NovelUpdates no superó la verificación de Cloudflare en segundo plano. Vuelve a " +
+                    "intentarlo en unos segundos; si sigue igual, cambia de red o desconecta el VPN."
             reason.isNullOrEmpty() -> "NovelUpdates no respondió. Vuelve a intentarlo en unos segundos"
             else -> "NovelUpdates no respondió — $reason. Vuelve a intentarlo en unos segundos"
         }

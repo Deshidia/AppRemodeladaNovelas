@@ -57,6 +57,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.network.NetworkHeaders
+import coil3.network.httpHeaders
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.lagradost.quicknovel.DataStore.getKey
@@ -65,6 +67,7 @@ import com.lagradost.quicknovel.PROVIDER_ORDER
 import com.lagradost.quicknovel.R
 import com.lagradost.quicknovel.TTSGlobalState
 import com.lagradost.quicknovel.TTSHelper
+import com.lagradost.quicknovel.ui.UiImage
 import com.lagradost.quicknovel.ui.compose.QNTheme
 
 // ============================================================================
@@ -72,14 +75,23 @@ import com.lagradost.quicknovel.ui.compose.QNTheme
 // Sustituyen a los layouts loading_*.xml, single_failed.xml y al shimmer de Facebook.
 // ============================================================================
 
-/** Portada de novela redondeada usando Coil (equivalente a UiImage.setImage). */
+/**
+ * Portada de novela redondeada usando Coil (equivalente a UiImage.setImage).
+ *
+ * [headers] son las cabeceras HTTP de la portada (`SearchResponse.posterHeaders`,
+ * `LoadResponse.posterHeaders`, `UiImage.Image.headers`): el original las enviaba en
+ * `ImageView.setImage(uiImage)` y la primera versión Compose las ignoraba, así que las
+ * portadas de proveedores que exigen Referer/cookies (Readfromnet, WtrLab,
+ * ReadOnlineFreeBook...) no cargaban o devolvían error.
+ */
 @Composable
 fun PosterImage(
     url: String?,
     modifier: Modifier = Modifier,
     radius: Dp = 8.dp,
     contentDescription: String? = null,
-    placeholderColor: Color = QNTheme.colors.boxItemBackground
+    placeholderColor: Color = QNTheme.colors.boxItemBackground,
+    headers: Map<String, String>? = null
 ) {
     val colors = QNTheme.colors
     Box(
@@ -91,6 +103,11 @@ fun PosterImage(
             AsyncImage(
                 model = ImageRequest.Builder(LocalContext.current)
                     .data(url)
+                    .httpHeaders(
+                        NetworkHeaders.Builder().apply {
+                            headers?.forEach { (key, value) -> add(key, value) }
+                        }.build()
+                    )
                     // el ImageLoader original de la app usaba crossfade(200)
                     .crossfade(200)
                     .build(),
@@ -99,6 +116,56 @@ fun PosterImage(
                 modifier = Modifier.fillMaxSize()
             )
         }
+    }
+}
+
+/**
+ * Sobrecarga para [UiImage] (lo que devuelven `SearchResponse.image`, `LoadResponse.image`...):
+ * respeta sus cabeceras y pinta también las variantes Drawable y Bitmap, que el original
+ * mostraba con `ImageView.setImage(uiImage)` y que `PosterImage(url)` perdía.
+ */
+@Composable
+fun PosterImage(
+    image: UiImage?,
+    modifier: Modifier = Modifier,
+    radius: Dp = 8.dp,
+    contentDescription: String? = null,
+    placeholderColor: Color = QNTheme.colors.boxItemBackground
+) {
+    when (image) {
+        is UiImage.Image -> PosterImage(
+            url = image.url,
+            modifier = modifier,
+            radius = radius,
+            contentDescription = contentDescription,
+            placeholderColor = placeholderColor,
+            headers = image.headers
+        )
+
+        // setImageResource directo del loader original (mejor que Coil para recursos)
+        is UiImage.Drawable -> Image(
+            painter = painterResource(image.resId),
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+                .clip(RoundedCornerShape(radius))
+                .background(placeholderColor)
+        )
+
+        is UiImage.Bitmap -> Image(
+            bitmap = image.bitmap.asImageBitmap(),
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+                .clip(RoundedCornerShape(radius))
+                .background(placeholderColor)
+        )
+
+        null -> Box(
+            modifier = modifier
+                .clip(RoundedCornerShape(radius))
+                .background(placeholderColor)
+        )
     }
 }
 

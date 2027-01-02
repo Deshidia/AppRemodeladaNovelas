@@ -109,13 +109,17 @@ fun ResultadoChaptersHeader(
                 contentDescription = null,
                 // search_icon.xml lleva android:tint="?attr/white"
                 tint = colors.white,
-                // SearchView con paddingStart -10dp: igual que el buscador principal,
-                // el hueco del icono (32dp + margen 8) centra la tinta a 22dp del borde
+                // SearchView con paddingStart -10dp: el hueco de search_mag_icon (32dp +
+                // margen 8dp) queda centrado a 22dp del borde. OJO: a diferencia del
+                // buscador principal (SearchFragment escala ese icono a 0.65), el fragment
+                // de la ficha NO lo reducía: el vector de 850dp se ajustaba al hueco COMPLETO
+                // de 32dp, así que a 20dp quedaba un 35% más pequeño que en el original.
                 modifier = Modifier
-                    .offset(x = 12.dp)
-                    .size(20.dp)
+                    .offset(x = 6.dp)
+                    .size(32.dp)
             )
-            Spacer(modifier = Modifier.width(14.dp))
+            // el campo de texto empieza donde terminaba search_src_text: a 46dp del borde
+            Spacer(modifier = Modifier.width(8.dp))
             val selectionColors = TextSelectionColors(
                 handleColor = colors.colorPrimary,
                 backgroundColor = colors.colorPrimary.copy(alpha = 0.4f)

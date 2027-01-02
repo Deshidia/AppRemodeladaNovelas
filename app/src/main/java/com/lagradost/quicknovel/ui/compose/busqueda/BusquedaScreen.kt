@@ -89,6 +89,7 @@ import com.lagradost.quicknovel.R
 import com.lagradost.quicknovel.SearchResponse
 import com.lagradost.quicknovel.mvvm.Resource
 import com.lagradost.quicknovel.ui.compose.AppNav
+import com.lagradost.quicknovel.ui.compose.AppFontFamily
 import com.lagradost.quicknovel.ui.compose.QNTheme
 import com.lagradost.quicknovel.ui.compose.qnColorAttr
 import com.lagradost.quicknovel.ui.compose.common.EmptyState
@@ -98,6 +99,7 @@ import com.lagradost.quicknovel.ui.compose.common.LoadingPulse
 import com.lagradost.quicknovel.ui.compose.common.PosterImage
 import com.lagradost.quicknovel.ui.compose.common.ProviderDragGrid
 import com.lagradost.quicknovel.ui.compose.common.rememberOrderedProviders
+import com.lagradost.quicknovel.ui.compose.biblioteca.LibraryTitleFontPaddingStyle
 import com.lagradost.quicknovel.ui.home.HomeViewModel
 import com.lagradost.quicknovel.ui.search.SearchViewModel
 import com.lagradost.quicknovel.util.UIHelper.hideKeyboard
@@ -381,19 +383,21 @@ private fun SearchBarRow(
                     .focusRequester(focusRequester)
             )
         }
-        // Slot final: el frame interior del SearchView termina 30dp antes del borde
-        // de la píldora; dentro de él la X son 24dp de icono + 8dp de padding a cada
-        // lado, así que su centro queda a 56dp del borde derecho. El spinner (hijo
-        // extra del SearchView con marginStart -35dp) centra a 55dp: comparten slot.
+        // abc_search_view.xml: search_close_btn = 24dp + padding 8dp a cada lado, al final
+        // del search_edit_frame (margin 8dp) -> su centro queda a 30+8+8+12 = 58dp del
+        // borde derecho de la píldora. El spinner (hijo del SearchView, marginStart -35dp
+        // sobre un ancho de píldora-30dp) centra a 55dp: slot distinto, 3dp a la derecha.
         Box(
             modifier = Modifier
-                .padding(end = 35.dp)
+                .padding(end = 38.dp)
                 .size(40.dp),
             contentAlignment = Alignment.Center
         ) {
             if (isLoading) {
                 CircularProgressIndicator(
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier
+                        .offset(x = 3.dp)
+                        .size(20.dp),
                     color = colors.white,
                     // Widget.AppCompat.ProgressBar: aro blanco de ≈4dp de grosor
                     strokeWidth = 4.dp
@@ -496,16 +500,25 @@ private fun SearchResultCard(
                 placeholderColor = colors.primaryGrayBackground
             )
         }
-        // texto DEBAJO de la tarjeta y sin fondo (13sp, minLines 2, centrado)
+        // texto DEBAJO de la tarjeta y sin fondo (13sp, minLines 2, centrado).
+        // imageText es match_parent con gravity=center: hace falta fillMaxWidth o los
+        // títulos cortos quedan pegados a la izquierda. Y el TextView no define
+        // lineHeight: sin este estilo el Text hereda el lineHeight 24sp de bodyLarge
+        // y las dos líneas de un título quedan mucho más separadas que en el original.
         Text(
             text = item.name,
             color = colors.textColor,
             fontSize = 13.sp,
+            fontFamily = AppFontFamily,
+            // includeFontPadding del TextView original (mismo caso que los títulos de biblioteca)
+            style = LibraryTitleFontPaddingStyle,
             textAlign = TextAlign.Center,
             maxLines = 2,
             minLines = 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(5.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(5.dp)
         )
     }
 }
@@ -589,9 +602,11 @@ private fun SearchChildCard(
             .background(colors.primaryBlackBackground)
             .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
-                // home_result_grid: el click del original va SOLO en el ImageView
-                // (HomeChildItemAdapter); el CardView nunca llega a pressed -> sin ripple
-                indication = null,
+                // home_result_grid.xml: el ImageView lleva su PROPIO
+                // android:foreground=?selectableItemBackgroundBorderless (y no
+                // duplicateParentState), y es él quien recibe el click -> ripple
+                // circular sin bordes sobre la tarjeta al pulsarla
+                indication = ripple(bounded = false, color = colors.textColor),
                 onClick = onOpen,
                 onLongClick = onShowMetadata
             )
@@ -621,6 +636,9 @@ private fun SearchChildCard(
             color = Color(0xFFE9EAEE),
             fontSize = 14.sp,
             fontWeight = FontWeight.Bold,
+            fontFamily = AppFontFamily,
+            // TextView sin lineHeight ni letterSpacing (ver SearchResultCard)
+            style = LibraryTitleFontPaddingStyle,
             textAlign = TextAlign.Center,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
@@ -639,7 +657,7 @@ private fun SearchChildCard(
 // ----------------------------------------------------------------------------
 
 @Composable
-private fun ProviderResultsSheet(
+internal fun ProviderResultsSheet(
     list: HomePageList,
     spanCount: Int,
     onOpenResult: (SearchResponse) -> Unit,
@@ -654,6 +672,8 @@ private fun ProviderResultsSheet(
     val scope = rememberCoroutineScope()
 
     ModalBottomSheet(
+        // BottomSheetDialog clásico: dim del 60 % de los diálogos, no el 32 % de M3
+        scrimColor = Color.Black.copy(alpha = 0.6f),
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         dragHandle = null, // el sheet original no tenía handle de arrastre

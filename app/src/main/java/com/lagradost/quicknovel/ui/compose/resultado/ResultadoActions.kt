@@ -26,7 +26,6 @@ import com.lagradost.quicknovel.ui.result.NovelMigration
 import com.lagradost.quicknovel.ui.result.NovelPickerEntry
 import com.lagradost.quicknovel.ui.result.ResultViewModel
 import com.lagradost.quicknovel.ui.result.showNovelPickerDialog
-import com.lagradost.quicknovel.ui.search.SearchFragment
 import com.lagradost.quicknovel.ui.search.SearchViewModel
 import com.lagradost.quicknovel.util.Coroutines.ioSafe
 import com.lagradost.quicknovel.util.DownloadTranslation
@@ -212,14 +211,14 @@ fun resultadoShowDownloadFromChapterDialog(activity: Activity?, viewModel: Resul
 
 /**
  * Obras del autor de esta novela dentro del propio proveedor (ResultFragment.openAuthorWorks):
- * carga la página de autor que el proveedor enlazó y muestra las novelas en la misma hoja
- * inferior de la búsqueda avanzada; tocar una abre su ficha normal.
+ * carga la página de autor que el proveedor enlazó y entrega las novelas a [onLoaded], que
+ * las muestra en el mismo sheet Compose que el «mostrar más» de la búsqueda.
  */
 fun resultadoOpenAuthorWorks(
     activity: Activity?,
     viewModel: ResultViewModel,
-    searchViewModel: SearchViewModel,
     res: LoadResponse,
+    onLoaded: (HomePageList) -> Unit,
 ) {
     val authorUrl = res.authorUrl?.takeIf { it.isNotBlank() } ?: return
     val repo = viewModel.repo ?: return
@@ -250,8 +249,9 @@ fun resultadoOpenAuthorWorks(
                             act.getString(R.string.author_works_empty, authorName)
                         )
                     } else {
-                        SearchFragment.loadHomepageList(
-                            searchViewModel,
+                        // Mismo sheet Compose que el «mostrar más» de la búsqueda (antes abría el
+                        // BottomSheetDialog heredado de SearchFragment.loadHomepageList)
+                        onLoaded(
                             HomePageList(
                                 act.getString(R.string.author_works_title, authorName),
                                 result.value

@@ -43,8 +43,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
+import coil3.network.NetworkHeaders
+import coil3.network.httpHeaders
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import com.lagradost.quicknovel.ui.UiImage
 import com.lagradost.quicknovel.ui.compose.QNTheme
 import com.lagradost.quicknovel.ui.compose.common.LoadingLine
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.fromHtml
 
 /**
  * Piezas pequeñas compartidas solo por la pantalla "Resultado" (ficha de novela).
@@ -155,8 +167,12 @@ fun ResultadoFilterChip(
     val bg = if (checked) Color.White else colors.primaryGrayBackground
     val fg = if (checked) Color.Black else colors.textColor
     var focused by remember { mutableStateOf(false) }
+    // Chip heredado (ChipFilled): ensureMinTouchTargetSize=true hace que la VISTA mida
+    // 48dp y la píldora de 32dp (chipMinHeight) quede centrada, igual que ResultadoTagChip.
+    // Con un slot de 32dp la barra de filtros quedaba 16dp más baja que la original.
+    Box(modifier = modifier.height(48.dp), contentAlignment = Alignment.Center) {
     Box(
-        modifier = modifier
+        modifier = Modifier
             .height(32.dp)
             .onFocusChanged { focused = it.isFocused }
             .clip(RoundedCornerShape(8.dp)) // esquinas del chip M3, no stadium
@@ -178,6 +194,7 @@ fun ResultadoFilterChip(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+    }
     }
 }
 
@@ -465,5 +482,68 @@ fun ResultadoSecondaryButton(
                 modifier = Modifier.padding(start = if (iconRes != null) 8.dp else 0.dp)
             )
         }
+    }
+}
+
+/**
+ * Texto enriquecido con el MISMO preprocesado que UIHelper.html() del original
+ * (trim() + "\n" -> "<br>" antes de HtmlCompat): el parser trata los saltos de línea del
+ * origen como espacios en blanco, así que sin ese paso la sinopsis y las reseñas pierden
+ * sus párrafos.
+ */
+fun resultadoHtml(text: String): AnnotatedString =
+    AnnotatedString.fromHtml(text.trim().replace("\n", "<br>"))
+
+/** Cabeceras de red de una UiImage.Image (posterHeaders: Referer, etc.). */
+fun UiImage.Image.networkHeaders(): NetworkHeaders =
+    NetworkHeaders.Builder().apply {
+        headers?.forEach { (name, value) -> set(name, value) }
+    }.build()
+
+/**
+ * Imagen de la ficha equivalente a ImageView.setImage(uiImage) del original: la url se
+ * pide CON sus cabeceras (posterHeaders) y las variantes Bitmap y Drawable también se
+ * pintan; PosterImage(url) ignoraba ambas cosas.
+ */
+@Composable
+fun ResultadoUiImage(
+    image: UiImage?,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop,
+) {
+    val context = LocalContext.current
+    when (image) {
+        is UiImage.Image -> {
+            val model = remember(image.url, image.headers) {
+                ImageRequest.Builder(context)
+                    .data(image.url)
+                    // el ImageLoader original usaba crossfade(200)
+                    .crossfade(200)
+                    .httpHeaders(image.networkHeaders())
+                    .build()
+            }
+            AsyncImage(
+                model = model,
+                contentDescription = null,
+                contentScale = contentScale,
+                modifier = modifier
+            )
+        }
+
+        is UiImage.Bitmap -> Image(
+            bitmap = image.bitmap.asImageBitmap(),
+            contentDescription = null,
+            contentScale = contentScale,
+            modifier = modifier
+        )
+
+        is UiImage.Drawable -> Image(
+            painter = painterResource(image.resId),
+            contentDescription = null,
+            contentScale = contentScale,
+            modifier = modifier
+        )
+
+        null -> Unit
     }
 }

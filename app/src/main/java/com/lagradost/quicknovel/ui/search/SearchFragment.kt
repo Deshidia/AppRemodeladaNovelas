@@ -1,6 +1,7 @@
 package com.lagradost.quicknovel.ui.search
 
 import android.app.Dialog
+import android.content.Context
 import android.content.res.Configuration
 import android.os.Bundle
 import android.view.View
@@ -55,6 +56,17 @@ class SearchFragment : BaseFragment<FragmentSearchBinding>(
                 migrationSource?.writeTo(this)
             }
 
+        /**
+         * Columnas de las parrillas de búsqueda: 6 en horizontal y 3 en vertical (compactView
+         * siempre fue false en este fork). Se calcula de la configuración actual y no del
+         * static [currentSpan]: ese solo lo fijaba [fixLayout] al crearse el SearchFragment,
+         * que con la UI en Compose ya no se crea, y se quedaba en su valor inicial (1). El
+         * sheet de "obras del autor" (abierto desde la ficha Compose vía [loadHomepageList])
+         * salía con UNA columna: portadas a ancho de pantalla.
+         */
+        private fun spanFor(context: Context): Int =
+            if (context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) 6 else 3
+
         fun loadHomepageList(viewModel: SearchViewModel, item: HomePageList) {
             if (currentDialog != null) return
             val act = activity ?: return
@@ -74,7 +86,7 @@ class SearchFragment : BaseFragment<FragmentSearchBinding>(
                 val searchAdapter = SearchAdapter(viewModel, binding.homeExpandedRecycler)
                 searchAdapter.submitList(item.list)
                 adapter = searchAdapter
-                spanCount = currentSpan
+                spanCount = spanFor(act)
             }
 
             val spanListener = { span: Int ->
@@ -94,15 +106,7 @@ class SearchFragment : BaseFragment<FragmentSearchBinding>(
 
     override fun fixLayout(view: View) {
         val compactView = false//activity?.getGridIsCompact() ?: false
-        val spanCountLandscape = if (compactView) 2 else 6
-        val spanCountPortrait = if (compactView) 1 else 3
-        val orientation = resources.configuration.orientation
-
-        currentSpan = if (orientation == Configuration.ORIENTATION_LANDSCAPE) {
-            spanCountLandscape
-        } else {
-            spanCountPortrait
-        }
+        currentSpan = spanFor(requireContext())
 
         binding?.homeBrowselist?.spanCount = currentSpan
         binding?.searchAllRecycler?.spanCount = currentSpan

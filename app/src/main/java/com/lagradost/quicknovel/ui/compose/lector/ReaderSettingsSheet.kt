@@ -125,11 +125,14 @@ internal fun ReaderSettingsSheet(
     var tab by remember { mutableStateOf(0) }
 
     ModalBottomSheet(
+        // BottomSheetDialog clásico: dim del 60 % de los diálogos, no el 32 % de M3
+        scrimColor = Color.Black.copy(alpha = 0.6f),
         onDismissRequest = { closeSheet() },
         // el BottomSheetDialog original se podía dejar a media altura (gesto)
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false),
         containerColor = colors.primaryBlackBackground,
-        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+        // read_bottom_settings.xml: fondo white_card con esquinas superiores de 15dp
+        shape = RoundedCornerShape(topStart = 15.dp, topEnd = 15.dp),
         dragHandle = null, // el BottomSheetDialog original no tenía asa de arrastre
         // el inset inferior lo aplica la navigationBarsPadding del contenido
         contentWindowInsets = { WindowInsets(0, 0, 0, 0) },

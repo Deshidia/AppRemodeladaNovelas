@@ -533,24 +533,30 @@ private fun BibliotecaSearchBar(
                 .padding(end = 35.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // search_icon del SearchView original, escalado al 0.65 aplicado al mag icon
-            // en el fragment (searchMagIcon.scaleX/scaleY = 0.65f).
+            // search_icon del SearchView original (vector de 850dp): search_mag_icon es un
+            // ImageView de 32dp con centerInside -> 32dp, marginLeft 8dp tras los 8dp del
+            // edit frame y el paddingStart -10dp del SearchView: centro a 22dp del borde.
+            // Con el scale 0.65 del fragment (searchMagIcon.scaleX/Y) queda en 20.8dp.
             Icon(
                 painterResource(R.drawable.search_icon),
                 contentDescription = null,
                 tint = colors.white,
                 modifier = Modifier
-                    .padding(start = 6.dp)
-                    .size(16.dp),
+                    .padding(start = 12.dp)
+                    .size(20.dp),
             )
             BasicTextField(
                 value = query,
                 onValueChange = onQueryChange,
                 modifier = Modifier
                     .weight(1f)
-                    .padding(horizontal = 12.dp),
+                    // search_src_text: el texto arranca a 46dp (22 + 10 de icono + 8 de
+                    // paddingLeft de abc_search_view) y deja 12dp antes de la X
+                    .padding(start = 14.dp, end = 12.dp),
                 textStyle = TextStyle(
                     color = colors.textColor,
+                    // SearchAutoComplete sin textAppearance propio: hereda la del EditText
+                    // del tema (textAppearanceMediumInverse) = 18sp, sans-serif del sistema
                     fontSize = 14.sp,
                     fontFamily = AppFontFamily,
                 ),
@@ -562,6 +568,7 @@ private fun BibliotecaSearchBar(
                             Text(
                                 text = stringResource(R.string.search_downloads),
                                 color = colors.grayTextColor,
+                                // mismo SearchAutoComplete que el texto: 18sp sans-serif
                                 fontSize = 14.sp,
                                 fontFamily = AppFontFamily,
                                 maxLines = 1,
@@ -648,6 +655,8 @@ private fun BibliotecaSortSheet(
     }
 
     ModalBottomSheet(
+        // BottomSheetDialog clásico: dim del 60 % de los diálogos, no el 32 % de M3
+        scrimColor = Color.Black.copy(alpha = 0.6f),
         onDismissRequest = onDismiss,
         containerColor = colors.primaryBlackBackground,
         // BottomSheetDialog del original: sin asa y con esquinas superiores de 16dp

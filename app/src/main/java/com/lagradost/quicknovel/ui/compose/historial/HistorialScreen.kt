@@ -587,10 +587,12 @@ private fun HistoryRowIcon(
             painter = painterResource(iconRes),
             contentDescription = contentDescription,
             tint = tint,
-            // El XML amplía el vector de 24dp con fitCenter dentro del cuadro (40/60dp)
-            // y aplica scale 0.6 al ImageView: visualmente queda el vector a 24dp
+            // El ImageView original NO amplía el vector: fitCenter sólo reduce, y un
+            // drawable que ya cabe se dibuja a su tamaño intrínseco de 24dp
+            // (ImageView.configureBounds). Con el scale 0.6 del XML quedan 14.4dp.
             modifier = Modifier
                 .padding(innerPadding)
+                .size(14.4.dp)
         )
     }
 }
@@ -683,6 +685,9 @@ private fun HistoryEmptyState() {
         Image(
             painter = painterResource(R.drawable.monke_eating),
             contentDescription = stringResource(R.string.monke_eating),
+            // ImageView 100dp SIN escala: fitCenter no amplía, el vector se dibuja a su
+            // tamaño intrínseco de 33x36dp centrado en la caja
+            contentScale = ContentScale.None,
             modifier = Modifier
                 .align(Alignment.Center)
                 .padding(bottom = 25.dp)

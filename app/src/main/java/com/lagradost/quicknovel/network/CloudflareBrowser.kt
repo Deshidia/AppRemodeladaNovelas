@@ -15,11 +15,8 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.FrameLayout
-import androidx.appcompat.app.AlertDialog
 import com.lagradost.quicknovel.Foreground
 import com.lagradost.quicknovel.BaseApplication.Companion.context
-import com.lagradost.quicknovel.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -43,15 +40,17 @@ import kotlin.coroutines.resume
  * - Mantiene una pestaña por sitio (máximo [MAX_TABS]) montada en la ventana que se ve, pero sin
  *   verse. La primera carga navega; las siguientes se piden con `fetch()` desde dentro de la
  *   página, que usa la red y la sesión del propio navegador y tarda una fracción. Todo lo que
- *   hace la app contra un sitio pasa por SU pestaña, de una en una: un solo desafío, una sola
- *   ventana, y la sesión ganada sirve al resto de peticiones que esperaban.
- * - La ventana solo se enseña si el desafío sigue ahí tras la espera oculta y la petición viene
- *   de la interfaz (una descarga o una precarga nunca interrumpe). Se enseña EL MISMO WebView, sin
- *   reiniciar el desafío, y se cierra sola.
+ *   hace la app contra un sitio pasa por SU pestaña, de una en una: un solo desafío, y la sesión
+ *   ganada sirve al resto de peticiones que esperaban.
+ * - NUNCA se enseña una ventana: todo se resuelve en segundo plano, sin que nadie tenga que hacer
+ *   nada. Un desafío que no se supera solo no se arregla esperando ni preguntando: se abandona
+ *   por la causa justa ([HiddenSolve]) y la petición falla con su mensaje, sin interrumpir a nadie.
  *
- * La ventana es la actividad en primer plano, sea la principal o el lector ([Foreground]): en la
- * actividad principal, que queda detenida mientras se lee, el WebView no se dibuja y Turnstile no
- * avanza. Todo el estado se toca solo en el hilo principal.
+ * El WebView se monta en la ventana de la actividad en primer plano, sea la principal o el lector
+ * ([Foreground]), detrás del contenido y sin verse: desacoplado, Turnstile no avanza. En una
+ * actividad que queda detenida (la principal mientras se lee) tampoco se dibuja, por eso la
+ * pestaña se muda a la que está en pantalla ([followHost]). Todo el estado se toca en el hilo
+ * principal.
  */
 @SuppressLint("StaticFieldLeak", "SetJavaScriptEnabled")
 object CloudflareBrowser : BrowserEngine {
@@ -60,48 +59,38 @@ object CloudflareBrowser : BrowserEngine {
     private const val PAGE_TIMEOUT_MS = 30_000L
 
     /**
-     * Oculto, con la app en primer plano y alguien delante: si no pasa, se le enseña la ventana.
-     * El desafío de Cloudflare tarda a veces varios segundos en resolverse solo (más en un móvil
-     * modesto o con mala red); con un margen corto la ventana salía antes de tiempo y había que
-     * pulsarla a mano en cada carga. Se prefiere esperar un poco más a interrumpir a quien lee.
+     * Techo de una carga con desafío: todos los intentos de [HiddenSolve] (con alguien delante)
+     * más la carga de la página final, y de sobra. Una redirección que nunca llega no puede
+     * eternizar una petición.
      */
-    private const val HIDDEN_MS = 18_000L
+    private const val PAGE_TOTAL_TIMEOUT_MS = 120_000L
 
-    /** Sin nadie a quien preguntar (app en segundo plano, descargas): solo margen antes de rendirse. */
-    private const val HIDDEN_SILENT_MS = 12_000L
-
-    /**
-     * Este sitio ya pidió ayuda hace poco. Antes se le daban solo 4 s: si el desafío tardaba un
-     * poco más en resolverse solo, la ventana volvía a salir en la siguiente carga. Ahora se le
-     * deja el mismo margen que a cualquier desafío.
-     */
-    private const val HIDDEN_REPEAT_MS = 15_000L
-    private const val HUMAN_MEMORY_MS = 10 * 60_000L
     private const val SELECTOR_TIMEOUT_MS = 10_000L
     private const val NO_REDIRECT_MS = 8_000L
-    private const val HUMAN_TIMEOUT_MS = 180_000L
     private const val FETCH_TIMEOUT_MS = 20_000L
 
     /**
      * La pestaña con la sesión resuelta se conserva entre pantallas y pausas de lectura: crear
-     * otra re-desafía (y re-abre la ventana donde hace falta ayuda). Dos horas cubren una
-     * lectura larga con pausas sin volver a pedir la verificación.
+     * otra vuelve a pedir el desafío. Dos horas cubren una lectura larga con pausas.
      */
     private const val IDLE_MS = 2 * 60 * 60_000L
+
+    /** Tras un bloqueo o un rechazo del sitio, fallar al instante un rato (cambiar de red lo anula). */
     private const val COOLDOWN_MS = 30_000L
 
-    /** Tras quedarse sin ventana una petición de fondo, las demás del sitio fallan rápido un rato. */
+    /**
+     * Tras un desafío que no se dejó superar, las peticiones de fondo del sitio fallan rápido un
+     * rato en vez de volver a intentarlo una por una; las de la interfaz pueden reintentar cuando
+     * quieran.
+     */
     private const val SILENT_COOLDOWN_MS = 30_000L
-    private const val MAX_TABS = 2
 
-    /** Causas de un fallo ([lastFailure]): los proveedores las convierten en un mensaje útil. */
-    const val NEEDS_PERSON = "requiere verificación manual"
-    const val CANCELLED = "verificación cancelada"
-    const val UNFINISHED = "verificación sin completar"
-    /** Cloudflare rechazó esta conexión con una de sus páginas de bloqueo ("Attention Required", "Access denied"). */
-    const val BLOCKED = "Cloudflare ha bloqueado esta petición"
-    /** Página de error de Cloudflare con código; va seguida del código (1005, 1015…), que dice qué hacer. */
-    const val CLOUDFLARE_ERROR = "error de Cloudflare "
+    /**
+     * Pestañas (WebViews) vivas a la vez, una por sitio. El refresco de la biblioteca puede pasar
+     * por varios sitios con desafío a la vez: con pocas, la menos usada se cerraba en cuanto
+     * quedaba libre y el sitio volvía a pedir la verificación en su siguiente petición.
+     */
+    private const val MAX_TABS = 3
 
     private val STATIC_EXTENSIONS = listOf(
         ".css", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico",
@@ -116,24 +105,28 @@ object CloudflareBrowser : BrowserEngine {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val tabs = LinkedHashMap<String, Tab>()
-    private var dialogOwner: Page? = null
 
     /** Alcance de una pausa tras un fallo. */
     private enum class Pause { NONE, SILENT, ALL }
 
-    /** Tras cancelar la ventana o no pasar el desafío, fallar al instante un rato. */
-    private val cooldownUntil = HashMap<String, Long>()
+    /**
+     * Pausa de un sitio tras un bloqueo o un rechazo: fallar al instante hasta [until]. Guarda
+     * también las redes activas al marcarla: si cambian (Wifi ↔ datos, otro servidor VPN), ya no
+     * cuenta.
+     */
+    private class SitePause(val until: Long, val networks: String)
 
-    /** Lo mismo, solo para las peticiones que no pueden pedir ventana (la interfaz sigue normal). */
+    private val cooldownUntil = HashMap<String, SitePause>()
+
+    /** Lo mismo, solo para las peticiones de fondo ([SILENT_COOLDOWN_MS]): la interfaz puede reintentar. */
     private val silentUntil = HashMap<String, Long>()
     private val failures = ConcurrentHashMap<String, String>()
 
-    /** Cuándo pidió por última vez una persona este sitio. */
-    private val humanAt = HashMap<String, Long>()
+    override fun acceptLanguage(): String = BrowserIdentity.acceptLanguage()
 
-    fun lastFailure(url: String): String = failures[originOf(url)].orEmpty()
+    override fun lastFailure(url: String): String = failures[originOf(url)].orEmpty()
 
-    /** ¿Hay alguna actividad con vida, aunque esté en segundo plano, a la que pedir ayuda? */
+    /** ¿Hay alguna actividad con vida, aunque esté en segundo plano, donde montar el WebView? */
     fun hasScreen(): Boolean = Foreground.hasScreen()
 
     override fun userAgent(): String = BrowserIdentity.userAgent()
@@ -142,8 +135,6 @@ object CloudflareBrowser : BrowserEngine {
 
     private fun hostActivity(): Activity? = Foreground.host()
 
-    private fun resumedActivity(): Activity? = Foreground.resumedActivity()
-
     // ------------------------------------------------------------------------------- API
 
     override suspend fun load(request: BrowserRequest): BrowserPage? {
@@ -151,7 +142,7 @@ object CloudflareBrowser : BrowserEngine {
         if (Looper.myLooper() == Looper.getMainLooper()) return null
         return withContext(Dispatchers.Main) {
             val origin = originOf(request.url)
-            if (paused(origin, request.interactive)) return@withContext null
+            if (paused(origin, request.foreground)) return@withContext null
             useTab(origin) { tab -> loadInTab(tab, request) }
         }
     }
@@ -160,18 +151,19 @@ object CloudflareBrowser : BrowserEngine {
         url: String,
         expression: String,
         needsHuman: String?,
-        interactive: Boolean,
+        foreground: Boolean,
         blocked: String?
     ): String? = withContext(Dispatchers.Main) {
         val origin = originOf(url)
-        val wantsWindow = interactive && !CloudflareKiller.inBackground()
-        if (paused(origin, wantsWindow)) return@withContext null
+        // De una descarga o una precarga ([CloudflareKiller.background]) no espera nadie
+        val awaited = foreground && !CloudflareKiller.inBackground()
+        if (paused(origin, awaited)) return@withContext null
         useTab(origin) { tab ->
             tab.mutex.withLock {
                 val page = tab.page(url)
                 val spec = Spec(
                     ready = "!!($expression)", human = needsHuman ?: "false",
-                    blocked = blocked ?: "false", interactive = wantsWindow,
+                    blocked = blocked ?: "false", foreground = awaited,
                     blockLevel = Page.BLOCK_FULL
                 )
                 if (navigate(page, url, null, spec) !is Outcome.Ready) return@withLock null
@@ -190,8 +182,8 @@ object CloudflareBrowser : BrowserEngine {
     suspend fun resolveRedirect(url: String, referer: String?): String? =
         withContext(Dispatchers.Main) {
             val origin = originOf(url)
-            val wantsWindow = !CloudflareKiller.inBackground()
-            if (paused(origin, wantsWindow)) return@withContext null
+            val awaited = !CloudflareKiller.inBackground()
+            if (paused(origin, awaited)) return@withContext null
             useTab(origin) { tab ->
                 tab.mutex.withLock {
                     val page = tab.page(url)
@@ -200,7 +192,7 @@ object CloudflareBrowser : BrowserEngine {
                     tab.warm = false // la pestaña puede salir del sitio: se vuelve a entrar cuando haga falta
                     page.watchLeaving = true
                     try {
-                        val outcome = navigate(page, url, referer, Spec(blockLevel = Page.BLOCK_FULL, interactive = wantsWindow))
+                        val outcome = navigate(page, url, referer, Spec(blockLevel = Page.BLOCK_FULL, foreground = awaited))
                         // La redirección se cortó antes de salir: la página del sitio que había sigue
                         // cargada (el desafío no hizo falta) y la pestaña sigue caliente para los fetch()
                         if (outcome is Outcome.Left && wasWarm && page.web.url == before) tab.warm = true
@@ -212,16 +204,25 @@ object CloudflareBrowser : BrowserEngine {
             }
         }
 
+    /** La pausa vigente de [origin]; la de otra red (o ya caducada) se olvida. */
+    private fun pauseOf(origin: String): SitePause? {
+        val pause = cooldownUntil[origin] ?: return null
+        if (now() > pause.until || pause.networks != CloudflareKiller.activeNetworks()) {
+            cooldownUntil.remove(origin)
+            return null
+        }
+        return pause
+    }
+
     /**
-     * ¿Este sitio está en pausa para una petición que puede (o no) pedir ventana? La pausa de las
-     * peticiones de fondo existe para que una descarga o una precarga no vuelva a esperar ni a
-     * pedir lo mismo en vano; una petición de la interfaz la ignora, porque detrás hay alguien
-     * que acaba de cambiar de red o de servidor VPN y recarga a propósito (la ventana que
-     * canceló no vuelve a salir igual: ver [navigate]).
+     * ¿Este sitio está en pausa para una petición de fondo? La pausa existe para que una descarga,
+     * una precarga o el refresco de la biblioteca no vuelvan a esperar ni a pedir lo mismo en vano.
+     * Una petición de la interfaz la ignora: detrás hay alguien que la ha pedido a propósito
+     * (quizá acaba de cambiar de red o de servidor VPN).
      */
-    private fun paused(origin: String, wantsWindow: Boolean): Boolean =
-        !wantsWindow &&
-            ((cooldownUntil[origin] ?: 0L) > now() || (silentUntil[origin] ?: 0L) > now())
+    private fun paused(origin: String, foreground: Boolean): Boolean =
+        !foreground &&
+            (pauseOf(origin) != null || (silentUntil[origin] ?: 0L) > now())
 
     // ------------------------------------------------------------------------------- Pestañas
 
@@ -297,7 +298,7 @@ object CloudflareBrowser : BrowserEngine {
             ready = request.selector?.let { "!!document.querySelector(${JSONObject.quote(it)})" }
                 ?: "true",
             selector = request.selector != null,
-            interactive = request.interactive,
+            foreground = request.foreground,
             blockLevel = when {
                 request.liteResources -> Page.BLOCK_LITE
                 request.selector == null -> Page.BLOCK_FULL
@@ -322,7 +323,7 @@ object CloudflareBrowser : BrowserEngine {
         // selector de la petición encima, aguantaba otros diez esperando un elemento que no trae
         suspend fun warm(): Boolean =
             navigate(tab.page(request.url), tab.origin + "/robots.txt", null,
-                Spec(interactive = spec.interactive, blockLevel = spec.blockLevel)) is Outcome.Ready
+                Spec(foreground = spec.foreground, blockLevel = spec.blockLevel)) is Outcome.Ready
 
         var direct: BrowserPage? = null
         val ready = tab.mutex.withLock {
@@ -365,7 +366,8 @@ object CloudflareBrowser : BrowserEngine {
         /** Expresión JS cierta en la página con la que el sitio rechaza la petición. */
         val blocked: String = "false",
         val selector: Boolean = false,
-        val interactive: Boolean = true,
+        /** Alguien espera esta página (ficha, búsqueda, capítulo del lector): condiciona los márgenes de [HiddenSolve]. */
+        val foreground: Boolean = true,
         /** Cuánto se bloquea de lo que carga la página además del documento (ver [Page.BLOCK_*]). */
         val blockLevel: Int = Page.BLOCK_FULL
     )
@@ -387,141 +389,125 @@ object CloudflareBrowser : BrowserEngine {
             failures[origin] = reason
             when (pause) {
                 Pause.NONE -> Unit
-                // Sin ventana no hay nada que hacer hasta que alguien la resuelva desde la
-                // interfaz: las demás peticiones de fondo del sitio fallan en el acto un rato
+                // Las peticiones de fondo del sitio fallan en el acto un rato; las de la interfaz
+                // pueden volver a intentarlo cuando quieran
                 Pause.SILENT -> silentUntil[origin] = now() + SILENT_COOLDOWN_MS
-                Pause.ALL -> cooldownUntil[origin] = now() + COOLDOWN_MS
+                Pause.ALL -> cooldownUntil[origin] = SitePause(
+                    now() + COOLDOWN_MS, CloudflareKiller.activeNetworks()
+                )
             }
             return Outcome.Failed
         }
 
-        page.eval("window.__cfStale=1")
         page.generation++
         page.status = 200
-        page.error = null
         page.leftTo = null
         page.blockLevel = spec.blockLevel
-        fun start() {
+        suspend fun start() {
+            // La página anterior no cuenta: hasta que llegue la nueva, nada está "listo"
+            page.eval("window.__cfStale=1")
+            page.error = null
             if (referer != null) page.web.loadUrl(url, mapOf("Referer" to referer))
             else page.web.loadUrl(url)
         }
         start()
 
         var startedAt = now()
-        var challengeAt = 0L
         var idleAt = 0L
-        var shownAt = 0L
-        var queued = false
-        var dialog: AlertDialog? = null
-        var cancelled = false
-        // Oculto, un desafío se aguanta tanto como se vea que puede terminar solo
-        fun hiddenBudget(): Long = when {
-            now() - (humanAt[origin] ?: 0L) < HUMAN_MEMORY_MS -> HIDDEN_REPEAT_MS
-            spec.interactive && resumedActivity() != null -> HIDDEN_MS
-            else -> HIDDEN_SILENT_MS
-        }
-        try {
-            while (true) {
-                delay(POLL_MS)
-                if (dialog == null) followHost(page)
-                page.checkLeft()
-                page.leftTo?.let { return Outcome.Left(it) }
-                if (page.dead) return fail("el WebView se cerró")
-                page.error?.let { return fail("error de red: $it") }
+        // El desafío en curso: desde cuándo está, cuántas recargas se hicieron y cuántas veces
+        // volvió a aparecer justo después de superarse ([HiddenSolve.Tracker])
+        val solve = HiddenSolve.Tracker()
+        var retried = false
+        while (true) {
+            delay(POLL_MS)
+            followHost(page)
+            page.checkLeft()
+            page.leftTo?.let { return Outcome.Left(it) }
+            if (page.dead) return fail("el WebView se cerró")
+            page.error?.let { error ->
+                // Un corte pasajero (la red cambia, se reinicia la conexión) tiene una segunda
+                // oportunidad si el desafío aún no había empezado; lo demás se cuenta tal cual
+                if (retried || solve.inChallenge || !isTransientNetworkError(error)) {
+                    return fail("${CloudflareDetector.NETWORK_ERROR}$error")
+                }
+                Log.d(TAG, "error de red pasajero en $site ($error): se reintenta")
+                retried = true
+                delay(HiddenSolve.RELOAD_DELAY_MS)
+                page.error = null
+                startedAt = now()
+                start()
+            }
 
-                val state = page.probe(spec)
-                when (state) {
-                    "ready", "waiting" -> {
-                        challengeAt = 0L
-                        if (idleAt == 0L) idleAt = now()
-                        if (page.watchLeaving) {
-                            if (now() - idleAt > NO_REDIRECT_MS) return fail("el enlace no redirigió")
-                        } else if (state == "ready" ||
-                            (spec.selector && now() - idleAt > SELECTOR_TIMEOUT_MS)
-                        ) {
-                            CookieManager.getInstance().flush()
-                            return Outcome.Ready
+            val state = page.probe(spec)
+            when (state) {
+                "ready", "waiting" -> {
+                    solve.onPage()
+                    if (idleAt == 0L) idleAt = now()
+                    if (page.watchLeaving) {
+                        if (now() - idleAt > NO_REDIRECT_MS) return fail("el enlace no redirigió")
+                    } else if (state == "ready" ||
+                        (spec.selector && now() - idleAt > SELECTOR_TIMEOUT_MS)
+                    ) {
+                        CookieManager.getInstance().flush()
+                        return Outcome.Ready
+                    }
+                }
+
+                "challenge", "human" -> {
+                    page.status = 200
+                    idleAt = 0L
+                    // Un captcha propio del sitio (Ranobes, FuckNovelpia) solo lo supera una persona
+                    if (state == "human") return fail(CloudflareDetector.NEEDS_PERSON, Pause.SILENT)
+                    val info = page.challengeInfo() ?: HiddenSolve.Info()
+                    when (solve.onChallenge(now(), spec.foreground, info)) {
+                        HiddenSolve.Action.WAIT -> Unit
+                        HiddenSolve.Action.RELOAD -> {
+                            // El desafío no avanzaba: otro, limpio
+                            Log.d(TAG, "el desafío de $site no avanza; se recarga (intento ${solve.attempt + 2})")
+                            delay(HiddenSolve.RELOAD_DELAY_MS)
+                            if (page.dead) return fail("el WebView se cerró")
+                            solve.onReloaded()
+                            startedAt = now()
+                            start()
                         }
+                        HiddenSolve.Action.GIVE_UP -> return fail(
+                            if (info.interactive) CloudflareDetector.NEEDS_PERSON else CloudflareDetector.UNSOLVED, Pause.SILENT
+                        )
                     }
+                }
 
-                    "challenge", "human" -> {
-                        page.status = 200
-                        idleAt = 0L
-                        if (challengeAt == 0L) challengeAt = now()
-                    }
+                "blocked" -> {
+                    // Solo la petición que alguien espera frena al sitio: la portada de un listado
+                    // no frena la ficha que sí se pidió
+                    val pause = if (spec.foreground) Pause.ALL else Pause.NONE
+                    return fail(CloudflareDetector.BLOCKED, pause)
+                }
 
-                    "blocked" -> {
-                        // Solo la petición que iba a pedir ayuda frena al sitio: la portada de
-                        // un listado no frena la ficha que sí la pedía
-                        val pause = if (spec.interactive) Pause.ALL else Pause.NONE
-                        return fail(BLOCKED, pause)
-                    }
+                "rejected" -> {
+                    // El sitio no quiere estas peticiones desde esta red: el interceptor
+                    // deja de insistir con el navegador un rato
+                    CloudflareKiller.reject(Uri.parse(url).host ?: site)
+                    return fail("$site ha bloqueado las peticiones de esta red", Pause.ALL)
+                }
 
-                    "rejected" -> {
-                        // El sitio no quiere estas peticiones desde esta red: el interceptor
-                        // deja de insistir con el navegador un rato
+                // Página de error de Cloudflare con código (1005: red vetada, 1015: límite de
+                // peticiones): llega igual al navegador que a OkHttp; nada que esperar
+                else -> if (state.startsWith("cferror")) {
+                    val code = state.substringAfter("cferror").toIntOrNull()
+                    if (code != null && (code in 1000..1008 || code == 1015)) {
                         CloudflareKiller.reject(Uri.parse(url).host ?: site)
-                        return fail("$site ha bloqueado las peticiones de esta red", Pause.ALL)
                     }
-
-                    // Página de error de Cloudflare con código (1005: red vetada, 1015: límite de
-                    // peticiones): llega igual al navegador que a OkHttp; nada que esperar
-                    else -> if (state.startsWith("cferror")) {
-                        val code = state.substringAfter("cferror").toIntOrNull()
-                        if (code != null && (code in 1000..1008 || code == 1015)) {
-                            CloudflareKiller.reject(Uri.parse(url).host ?: site)
-                        }
-                        return fail("$CLOUDFLARE_ERROR$code", Pause.ALL)
-                    }
-                }
-
-                if (dialog != null) {
-                    // Pantalla recreada con la ventana abierta: soltar el turno ya
-                    if (page.activity?.isDestroyed == true) return fail("la pantalla se cerró")
-                    if (cancelled) {
-                        // La persona dijo que no: nada de este sitio vuelve a preguntar un rato
-                        return fail(CANCELLED, Pause.ALL)
-                    }
-                    if (now() - shownAt > HUMAN_TIMEOUT_MS) {
-                        return fail(UNFINISHED, Pause.ALL)
-                    }
-                    continue
-                }
-
-                val needsPerson = state == "human" ||
-                        (state == "challenge" && now() - challengeAt > hiddenBudget())
-                if (needsPerson) {
-                    if ((cooldownUntil[origin] ?: 0L) > now()) {
-                        return fail(CANCELLED)
-                    }
-                    // Una descarga o una precarga, o la app en segundo plano: la ventana solo la
-                    // merece algo que una persona está esperando
-                    val activity = resumedActivity()
-                    if (!spec.interactive || activity == null) {
-                        return fail(NEEDS_PERSON, Pause.SILENT)
-                    }
-                    if (dialogOwner != null) {
-                        queued = true // una sola ventana a la vez
-                    } else if (queued) {
-                        // Otra ventana acaba de cerrarse: probablemente ya hay sesión
-                        queued = false
-                        challengeAt = 0L
-                        startedAt = now()
-                        start()
-                    } else {
-                        humanAt[origin] = now()
-                        dialog = show(page, activity, reload = state == "human") { cancelled = true }
-                        shownAt = now()
-                        if (dialog == null) return fail("no se pudo enseñar la ventana", Pause.SILENT)
-                    }
-                } else if (now() - startedAt > PAGE_TIMEOUT_MS + HIDDEN_SILENT_MS ||
-                    (challengeAt == 0L && now() - startedAt > PAGE_TIMEOUT_MS)
-                ) {
-                    return fail("la página no terminó de cargar")
+                    return fail("$CloudflareDetector.CLOUDFLARE_ERROR$code", Pause.ALL)
                 }
             }
-        } finally {
-            dialog?.let { hide(page, it) }
+
+            // Sin desafío en pantalla, una página que no termina de cargar en [PAGE_TIMEOUT_MS]
+            // no va a terminar; y con él, tampoco una redirección que nunca llega ([PAGE_TOTAL_TIMEOUT_MS])
+            if ((!solve.inChallenge && now() - startedAt > PAGE_TIMEOUT_MS) ||
+                now() - startedAt > PAGE_TOTAL_TIMEOUT_MS
+            ) {
+                return fail("la página no terminó de cargar")
+            }
         }
     }
 
@@ -531,6 +517,18 @@ object CloudflareBrowser : BrowserEngine {
      * dibuja y Turnstile no avanza. Si su ventana ya no existe, se suelta: la próxima petición de
      * este sitio crea otra pestaña en la nueva.
      */
+    /**
+     * Errores de Chromium que se arreglan solos con otra conexión. Los de nombre, ruta o SSL no:
+     * repetirlos solo repite el fallo.
+     */
+    private fun isTransientNetworkError(description: String): Boolean = TRANSIENT_NETWORK_ERRORS.any { it in description }
+
+    private val TRANSIENT_NETWORK_ERRORS = listOf(
+        "ERR_CONNECTION_RESET", "ERR_CONNECTION_CLOSED", "ERR_CONNECTION_ABORTED", "ERR_TIMED_OUT",
+        "ERR_NETWORK_CHANGED", "ERR_SOCKET_NOT_CONNECTED", "ERR_HTTP2_PROTOCOL_ERROR",
+        "ERR_QUIC_PROTOCOL_ERROR", "ERR_HTTP2_PING_FAILED", "ERR_SSL_PROTOCOL_ERROR"
+    )
+
     private fun followHost(page: Page) {
         val host = hostActivity() ?: return
         if (page.activity === host) return
@@ -539,52 +537,6 @@ object CloudflareBrowser : BrowserEngine {
             return
         }
         page.remount(host)
-    }
-
-    private fun show(
-        page: Page,
-        activity: Activity,
-        reload: Boolean,
-        onCancel: () -> Unit
-    ): AlertDialog? {
-        val web = page.web
-        (web.parent as? ViewGroup)?.removeView(web)
-        web.alpha = 1f
-        web.isFocusable = true
-        web.isFocusableInTouchMode = true
-        web.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
-        val height = (activity.resources.displayMetrics.heightPixels * 0.7).toInt()
-        val container = FrameLayout(activity)
-        container.addView(web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height))
-        val dialog = AlertDialog.Builder(activity)
-            // El nombre del sitio dice quién está pidiendo la verificación
-            .setTitle(activity.getString(R.string.site_verification_title_format, page.site))
-            .setView(container)
-            .setNegativeButton(android.R.string.cancel) { _, _ -> onCancel() }
-            .setOnCancelListener { onCancel() }
-            .create()
-        if (runCatching { dialog.show() }.isFailure) {
-            container.removeView(web)
-            page.mountHidden()
-            return null
-        }
-        dialog.window?.setLayout(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        )
-        dialogOwner = page
-        if (reload) {
-            // Un captcha propio necesita los recursos que estaban bloqueados
-            page.blockLevel = Page.BLOCK_NONE
-            web.reload()
-        }
-        return dialog
-    }
-
-    private fun hide(page: Page, dialog: AlertDialog) {
-        if (dialogOwner === page) dialogOwner = null
-        (page.web.parent as? ViewGroup)?.removeView(page.web)
-        runCatching { dialog.dismiss() }
-        if (!page.dead) page.remount(hostActivity())
     }
 
     // ------------------------------------------------------------------------------- WebView
@@ -787,6 +739,34 @@ object CloudflareBrowser : BrowserEngine {
             }catch(e){return 'loading';}})()
             """.trimIndent()
         ) as? String ?: "loading"
+
+        /**
+         * Lo que dice la página del desafío, en una sola evaluación por sondeo:
+         *
+         * - `n`: es OTRO documento desde la última vez (el desafío navega a la página real al
+         *   superarse; si la nueva sigue siendo un desafío, el sitio lo está repitiendo). Se marca el
+         *   documento actual para saberlo la siguiente vez.
+         * - `i`: Cloudflare exige una persona (`window._cf_chl_opt.cType` es "interactive": hay que
+         *   marcar la casilla de Turnstile, y ningún navegador oculto lo hace).
+         * - `t`: el widget ya obtuvo su token (la redirección a la página real está al caer).
+         *
+         * Null si no se puede leer.
+         */
+        suspend fun challengeInfo(): HiddenSolve.Info? {
+            val json = eval(
+                """
+                (function(){try{
+                  var o=window._cf_chl_opt||{};
+                  var r=document.querySelector('[id^="cf-chl-widget-"][id$="_response"]');
+                  var n=!window.__qnDoc;window.__qnDoc=1;
+                  return {n:n,i:o.cType==='interactive',t:!!(r&&r.value)};
+                }catch(e){return null}})()
+                """.trimIndent()
+            ) as? JSONObject ?: return null
+            return HiddenSolve.Info(
+                json.optBoolean("n"), json.optBoolean("i"), json.optBoolean("t")
+            )
+        }
 
         suspend fun snapshot(): BrowserPage? {
             val type = eval("document.contentType") as? String ?: "text/html"

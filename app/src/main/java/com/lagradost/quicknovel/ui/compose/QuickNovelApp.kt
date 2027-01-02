@@ -69,6 +69,7 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.lagradost.quicknovel.BookDownloader2Helper.IMPORT_SOURCE
 import com.lagradost.quicknovel.BookDownloader2Helper.IMPORT_SOURCE_PDF
+import android.widget.Toast
 import com.lagradost.quicknovel.CommonActivity
 import com.lagradost.quicknovel.LoadResponse
 import com.lagradost.quicknovel.R
@@ -410,9 +411,10 @@ private fun PreviewPopup(viewModel: ResultViewModel) {
         null -> return
 
         is Resource.Failure -> {
-            // Igual que el observer original: aviso y cierre
+            // Aviso con la causa (si la trae) y cierre, igual que el observer original
             LaunchedEffect(res) {
-                CommonActivity.showToast(R.string.error_loading_novel)
+                res.errorString.takeIf { it.isNotBlank() }?.let { CommonActivity.showToast(it, Toast.LENGTH_LONG) }
+                    ?: CommonActivity.showToast(R.string.error_loading_novel)
                 viewModel.clear()
             }
             return

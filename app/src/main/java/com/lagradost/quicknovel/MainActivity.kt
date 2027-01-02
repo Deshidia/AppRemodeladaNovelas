@@ -18,6 +18,8 @@ import androidx.preference.PreferenceManager
 import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.lagradost.nicehttp.NiceFile
+import com.lagradost.nicehttp.NiceResponse
 import com.lagradost.nicehttp.Requests
 import com.lagradost.nicehttp.ResponseParser
 import com.lagradost.nicehttp.ignoreAllSSLErrors
@@ -60,7 +62,9 @@ import com.lagradost.quicknovel.util.UIHelper.colorFromAttribute
 import com.lagradost.safefile.SafeFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.RequestBody
 import java.lang.ref.WeakReference
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -135,13 +139,44 @@ class MainActivity : AppCompatActivity() {
             defaultHeaders = mapOf("user-agent" to USER_AGENT)
         }
 
+        /**
+         * El cliente de los proveedores con Cloudflare. Además del interceptor, marca cada petición
+         * que haga una descarga, una precarga o un refresco de la biblioteca
+         * ([CloudflareKiller.background], vía [CloudflareKiller.contextHeaders]): esos sitios
+         * respetan las pausas tras un fallo en vez de volver a intentarlo una petición tras otra.
+         * Sin esto, la marca solo la ponían los tres proveedores que se acordaban de ella.
+         */
         val appWithInterceptor by lazy {
-            Requests(
+            object : Requests(
                 baseClient = app.baseClient.newBuilder()
                     .addInterceptor(CloudflareKiller())
                     .build(),
                 responseParser = app.responseParser
-            ).apply {
+            ) {
+                override suspend fun custom(
+                    method: String,
+                    url: String,
+                    headers: Map<String, String>,
+                    referer: String?,
+                    params: Map<String, String>,
+                    cookies: Map<String, String>,
+                    data: Map<String, String>?,
+                    files: List<NiceFile>?,
+                    json: Any?,
+                    requestBody: RequestBody?,
+                    allowRedirects: Boolean,
+                    cacheTime: Int,
+                    cacheUnit: TimeUnit,
+                    timeout: Long,
+                    interceptor: Interceptor?,
+                    verify: Boolean,
+                    responseParser: ResponseParser?
+                ): NiceResponse = super.custom(
+                    method, url, CloudflareKiller.contextHeaders(headers), referer, params, cookies,
+                    data, files, json, requestBody, allowRedirects, cacheTime, cacheUnit, timeout,
+                    interceptor, verify, responseParser
+                )
+            }.apply {
                 defaultHeaders = app.defaultHeaders
             }
         }

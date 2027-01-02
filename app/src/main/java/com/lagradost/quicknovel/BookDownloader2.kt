@@ -774,12 +774,10 @@ object BookDownloader2Helper {
     @Volatile
     private var verificationToastAt = 0L
 
-    /**
-     * Cloudflare espera a una persona para este sitio y una descarga nunca interrumpe con una
-     * ventana: se cierra el capítulo ya (reintentar cada 5 s solo alarga el fallo) y se avisa.
-     */
-    private fun verificationNeeded(url: String): Boolean {
-        if (CloudflareBrowser.lastFailure(url) != CloudflareBrowser.NEEDS_PERSON) return false
+    /** El desafío de Cloudflare del sitio no se dejó superar en segundo plano (ver [CloudflareBrowser]). */
+    private fun verificationUnsolved(url: String): Boolean {
+        val reason = CloudflareBrowser.lastFailure(url)
+        if (reason != CloudflareDetector.NEEDS_PERSON && reason != CloudflareDetector.UNSOLVED) return false
         val now = System.currentTimeMillis()
         if (now - verificationToastAt > 30_000L) {
             verificationToastAt = now
@@ -794,14 +792,16 @@ object BookDownloader2Helper {
     private const val READER_RETRY_MS = 1_000L
 
     /**
-     * En el lector, el sitio pide a una persona y la app está en segundo plano (no hay ventana
-     * que enseñar): dicho así, en vez de un "Error loading chapter" sin más.
+     * En el lector, el desafío de Cloudflare del sitio no se dejó superar en segundo plano: dicho
+     * así, en vez de un "Error loading chapter" sin más. No hay nada que la persona pueda hacer en
+     * la app: solo reintentar (o cambiar de red, si el sitio la rechaza).
      */
     private fun readerNeedsVerification(url: String): ErrorLoadingException? =
         ErrorLoadingException(
-            "El sitio (${Uri.parse(url).host ?: url}) pide la verificación de Cloudflare y no puede " +
-                "completarse con la app en segundo plano. Ábrela y recarga el capítulo: la ventana sale sola."
-        ).takeIf { CloudflareBrowser.lastFailure(url) == CloudflareBrowser.NEEDS_PERSON }
+            "El sitio (${Uri.parse(url).host ?: url}) no superó la verificación de Cloudflare en " +
+                "segundo plano. Vuelve a cargar el capítulo; si sigue igual, cambia de red o " +
+                "desconecta el VPN."
+        ).takeIf { verificationUnsolved(url) }
 
     suspend fun downloadIndividualChapter(
         filepath: String,
@@ -872,7 +872,7 @@ object BookDownloader2Helper {
                 }
                 delay(READER_RETRY_MS)
             } else {
-                if (verificationNeeded(data.url)) return@withContext false
+                if (verificationUnsolved(data.url)) return@withContext false
                 delay(5000) // ERROR
             }
         }
@@ -1327,14 +1327,18 @@ object BookDownloader2 {
         if (streamResultMutex.isLocked) return@ioSafe
         streamResultMutex.withLock {
             val api = getApiFromName(card.apiName)
-            // Lo abre una persona (biblioteca, historial, descargas): si Cloudflare pide una
-            // verificación, puede pedírsela con su ventana
+            // Lo abre una persona (biblioteca, historial, descargas)
             val data = api.load(card.source)
 
             if (data is com.lagradost.quicknovel.mvvm.Resource.Success) {
                 stream(data.value, card.apiName)
             } else {
-                showToast(R.string.error_loading_novel, Toast.LENGTH_SHORT)
+                // La causa, si la hay ("X pide una verificación de Cloudflare que exige marcar una
+                // casilla…", "No se pudo conectar…"): un "Error al cargar la novela" a secas no
+                // dice si es cosa de la red, del sitio o de la verificación
+                val cause = (data as? com.lagradost.quicknovel.mvvm.Resource.Failure)?.errorString
+                if (cause.isNullOrBlank()) showToast(R.string.error_loading_novel, Toast.LENGTH_SHORT)
+                else showToast(cause, Toast.LENGTH_LONG)
             }
         }
     }
@@ -1469,10 +1473,15 @@ object BookDownloader2 {
         coroutineScope {
             for (novelId in novelIds) {
                 val cached = getKey<ResultCached>(RESULT_BOOKMARK, novelId.toString()) ?: continue
-                // En los sitios que banean las ráfagas (NovelUpdates, FuckNovelpia) el refresco
-                // silencioso espacia cada novela: sus fichas se vuelven a pedir, como mucho, cada
-                // SILENT_RECHECK_MS. El refresco manual (deslizar para actualizar) no cambia.
-                val stagger = if (getApiFromNameOrNull(cached.apiName)?.api?.restrictsBulkChapterRequests == true) {
+                // En los sitios que banean las ráfagas (NovelUpdates, FuckNovelpia) y en todos los que
+                // van detrás de Cloudflare, el refresco silencioso espacia cada novela: sus fichas se
+                // vuelven a pedir, como mucho, cada SILENT_RECHECK_MS. Antes los otros veinte sitios
+                // con Cloudflare recibían la ficha de TODAS sus novelas en cada visita a la
+                // biblioteca: la ráfaga les hacía desplegar sus desafíos y sus límites de
+                // peticiones justo antes de que la persona abriera una. El refresco manual
+                // (deslizar para actualizar) no cambia.
+                val silentApi = getApiFromNameOrNull(cached.apiName)?.api
+                val stagger = if (silentApi?.restrictsBulkChapterRequests == true || silentApi?.usesCloudFlareKiller == true) {
                     SILENT_RECHECK_MS
                 } else 0L
                 launch {
@@ -1484,6 +1493,25 @@ object BookDownloader2 {
         }
         return changed.get()
     }
+
+    /**
+     * Turno del refresco silencioso para [apiName]: las fichas de un mismo sitio se piden de una en
+     * una y con [SILENT_HOST_GAP_MS] de por medio. Varios sitios siguen yendo en paralelo.
+     */
+    private suspend fun silentHostTurn(apiName: String) {
+        val mutex = synchronized(silentHostMutex) { silentHostMutex.getOrPut(apiName) { Mutex() } }
+        mutex.withLock {
+            val wait = (silentHostLastAt[apiName] ?: 0L) + SILENT_HOST_GAP_MS - System.currentTimeMillis()
+            if (wait > 0) delay(wait)
+            silentHostLastAt[apiName] = System.currentTimeMillis()
+        }
+    }
+
+    private val silentHostMutex = HashMap<String, Mutex>()
+    private val silentHostLastAt = HashMap<String, Long>()
+
+    /** Separación mínima entre dos fichas del mismo sitio en el refresco silencioso. */
+    private const val SILENT_HOST_GAP_MS = 1_500L
 
     private fun lastLibraryCheck(novelId: Int): Long =
         getKey<Long>(LIBRARY_CHECKED_FOLDER, novelId.toString()) ?: 0L
@@ -1510,6 +1538,8 @@ object BookDownloader2 {
                 if (minIntervalMs > 0 && System.currentTimeMillis() - lastLibraryCheck(cached.id) < minIntervalMs) {
                     return@withPermit false
                 }
+                // El refresco silencioso no dispara: una ficha por sitio cada SILENT_HOST_GAP_MS
+                if (minIntervalMs > 0) silentHostTurn(cached.apiName)
                 val response = CloudflareKiller.background { api.load(cached.source, true) }
 
                 if (response !is com.lagradost.quicknovel.mvvm.Resource.Success) return@withPermit false

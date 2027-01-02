@@ -1,7 +1,9 @@
 package com.lagradost.quicknovel.ui.compose.resultado
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,7 +30,7 @@ import com.lagradost.quicknovel.MainActivity
 import com.lagradost.quicknovel.SearchResponse
 import com.lagradost.quicknovel.ui.compose.AppNav
 import com.lagradost.quicknovel.ui.compose.QNTheme
-import com.lagradost.quicknovel.ui.compose.common.PosterImage
+import androidx.compose.ui.draw.clip
 
 /**
  * Pestaña "Relacionado" de la ficha: cuadrícula de tarjetas de novela como la del resto
@@ -118,13 +120,20 @@ private fun ResultadoRelatedCard(
                     onLongClick = { MainActivity.loadPreviewPage(item) }
                 )
         ) {
-            PosterImage(
-                url = item.posterUrl,
-                modifier = Modifier.fillMaxSize(),
-                radius = 7.dp,
-                // CardView de search_result_grid sin tintar -> primaryGrayBackground
-                placeholderColor = colors.primaryGrayBackground
-            )
+            // setImage(item.image) del MainAdapter: la portada lleva sus cabeceras
+            // (SearchResponse.posterHeaders), que PosterImage(url) descartaba
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(7.dp))
+                    // CardView de search_result_grid sin tintar -> primaryGrayBackground
+                    .background(colors.primaryGrayBackground)
+            ) {
+                ResultadoUiImage(
+                    image = item.image,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
         Text(
             text = item.name,

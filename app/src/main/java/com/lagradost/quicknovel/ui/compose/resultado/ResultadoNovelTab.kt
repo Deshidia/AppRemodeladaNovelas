@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.text.ClickableText
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,12 +24,11 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.runtime.Composable
+import android.content.res.Configuration
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.ExperimentalTextApi
-import androidx.compose.ui.text.fromHtml
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -39,17 +39,23 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lagradost.quicknovel.DownloadProgressState
 import com.lagradost.quicknovel.DownloadState
 import com.lagradost.quicknovel.LoadResponse
+import com.lagradost.quicknovel.HomePageList
 import com.lagradost.quicknovel.R
 import com.lagradost.quicknovel.StreamResponse
 import com.lagradost.quicknovel.ui.compose.AppNav
+import com.lagradost.quicknovel.ui.compose.busqueda.ProviderResultsSheet
 import com.lagradost.quicknovel.ui.compose.QNTheme
 import com.lagradost.quicknovel.ui.result.MAX_SYNO_LENGH
 import com.lagradost.quicknovel.ui.result.ResultViewModel
@@ -81,6 +87,11 @@ fun ResultadoNovelTab(
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
     val repo = viewModel.repo
+    // Obras del autor: mismo sheet Compose que el «mostrar más» de la búsqueda (3 columnas en
+    // vertical, 6 en horizontal). Antes abría el BottomSheetDialog heredado de
+    // SearchFragment.loadHomepageList, que en Compose quedaba con UNA columna.
+    var authorWorks by remember { mutableStateOf<HomePageList?>(null) }
+    val configuration = LocalConfiguration.current
 
     // Alto medido del contenido de la pestaña: ResultFragment.updateScrollHeight lo usaba
     // para el paddingBottom del holder (pantalla - tarjeta)
@@ -168,9 +179,9 @@ fun ResultadoNovelTab(
             // html() des-escapa entidades y convierte <b>/<i>/<br> en spans, como
             // TextView.setText(x.html()) del fragment: se pinta el Spanned entero
             Text(
-                text = AnnotatedString.fromHtml(
-                    if (synopsisExpanded) synopsis else truncated
-                ),
+                // syno.html() del original: trim() + "\n" -> "<br>" antes de parsear el
+                // HTML (sin eso los párrafos de la sinopsis se pegaban con un espacio)
+                text = resultadoHtml(if (synopsisExpanded) synopsis else truncated),
                 color = colors.textColor,
                 fontSize = 14.sp,
                 modifier = Modifier
@@ -203,37 +214,53 @@ fun ResultadoNovelTab(
             var altNamesVisible by remember(res.name) { mutableStateOf(false) }
             val authorUrl = res.authorUrl?.takeIf { it.isNotBlank() }
 
-            Row(modifier = Modifier.padding(start = 10.dp, top = 8.dp)) {
-                Text(
-                    text = stringResource(R.string.author_prefix),
-                    color = colors.textColor,
-                    fontSize = 14.sp,
-                    // ClickableSpan con highlightColor TRANSPARENT: sin feedback visual
-                    modifier = Modifier.clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        enabled = altNames.isNotEmpty()
-                    ) {
+            // Un solo párrafo, como el TextView de setupAuthorLine: así un nombre largo envuelve
+            // al ancho completo en vez de hacerlo dentro de la columna que deja «Autor:».
+            // Los ClickableSpan del original tenían el highlight transparente: sin feedback.
+            val prefix = stringResource(R.string.author_prefix)
+            val authorText = buildAnnotatedString {
+                withStyle(SpanStyle(color = colors.textColor)) {
+                    if (altNames.isNotEmpty()) pushStringAnnotation(TAG_ALT_NAMES, TAG_ALT_NAMES)
+                    append(prefix)
+                    if (altNames.isNotEmpty()) pop()
+                }
+                // el span del nombre usaba colorFromAttribute(colorAccent), sin negrita
+                withStyle(SpanStyle(color = if (authorUrl != null) colors.colorAccent else colors.textColor)) {
+                    if (authorUrl != null) pushStringAnnotation(TAG_AUTHOR, TAG_AUTHOR)
+                    append(" $authorName")
+                    if (authorUrl != null) pop()
+                }
+            }
+            ClickableText(
+                text = authorText,
+                // mismas métricas que el Text de M3 con fontSize 14sp (parte del LocalTextStyle)
+                style = LocalTextStyle.current.copy(fontSize = 14.sp),
+                modifier = Modifier.padding(start = 10.dp, top = 8.dp)
+            ) { offset ->
+                val clicked = authorText.getStringAnnotations(offset, offset)
+                when {
+                    clicked.any { it.tag == TAG_ALT_NAMES } ->
                         // "Autor:" enseña/vuelve a ocultar los nombres alternativos
                         altNamesVisible = !altNamesVisible
-                    }
-                )
-                Text(
-                    text = " $authorName",
-                    // el span del fragment usaba colorFromAttribute(colorAccent), sin negrita
-                    color = if (authorUrl != null) colors.colorAccent else colors.textColor,
-                    fontSize = 14.sp,
-                    modifier = Modifier.clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        enabled = authorUrl != null
-                    ) {
+
+                    clicked.any { it.tag == TAG_AUTHOR } ->
                         // el nombre abre las obras del autor en el propio proveedor
-                        resultadoOpenAuthorWorks(activity, viewModel, searchViewModel, res)
-                    }
-                )
+                        resultadoOpenAuthorWorks(activity, viewModel, res) { authorWorks = it }
+                }
             }
 
+            authorWorks?.let { list ->
+                ProviderResultsSheet(
+                    list = list,
+                    spanCount = if (configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) 6 else 3,
+                    onOpenResult = { card ->
+                        authorWorks = null
+                        AppNav.navigate(AppNav.routeResultado(card.url, card.apiName))
+                    },
+                    onShowMetadata = { card -> searchViewModel.showMetadata(card) },
+                    onDismiss = { authorWorks = null }
+                )
+            }
             if (altNamesVisible && altNames.isNotEmpty()) {
                 Column(modifier = Modifier.padding(start = 10.dp, top = 4.dp)) {
                     Text(
@@ -512,3 +539,7 @@ fun ResultadoNovelTab(
         }
     }
 }
+
+/** Tags de las dos zonas pulsables de la línea «Autor: X» (ClickableSpan del fragment). */
+private const val TAG_ALT_NAMES = "alt_names"
+private const val TAG_AUTHOR = "author"

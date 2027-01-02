@@ -50,6 +50,7 @@ import com.lagradost.quicknovel.StreamResponse
 import com.lagradost.quicknovel.mvvm.Resource
 import com.lagradost.quicknovel.mvvm.launchSafe
 import com.lagradost.quicknovel.mvvm.logError
+import com.lagradost.quicknovel.network.CloudflareKiller
 import com.lagradost.quicknovel.ui.LibraryList
 import com.lagradost.quicknovel.ui.LibraryListManager
 import com.lagradost.quicknovel.ui.LibraryLockManager
@@ -412,7 +413,10 @@ class DownloadViewModel : ViewModel() {
             viewModelScope.launchSafe {
                 for (card in library) {
                     val repo = getApiFromNameOrNull(card.apiName) ?: continue
-                    val data = repo.load(card.source, awaitChapterTranslation = false)
+                    // Descarga en bloque desde la selección de la biblioteca: nadie está esperando
+                    // esta ficha, así que si Cloudflare pide una persona no se le enseña ninguna
+                    // ventana ([CloudflareKiller.background])
+                    val data = CloudflareKiller.background { repo.load(card.source, awaitChapterTranslation = false) }
                     if (data is Resource.Success) {
                         BookDownloader2.download(data.value, act)
                     } else {

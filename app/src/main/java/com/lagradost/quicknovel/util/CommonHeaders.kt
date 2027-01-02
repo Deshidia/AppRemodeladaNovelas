@@ -4,7 +4,7 @@ object CommonHeaders  {
     val useIgnore500Header = "useIgnore500" to "true"
     val cloudflareKillerWaitSelectorHeader = "X-Cloudflare-Wait-Selector"
 
-    /** Petición de una descarga o una precarga: CloudflareKiller no le enseña una ventana a nadie. */
+    /** Petición de una descarga, una precarga o un refresco de la biblioteca: de ella no espera nadie. */
     val cloudflareKillerBackgroundHeader = "X-Cloudflare-Background"
 
     /**

@@ -936,9 +936,12 @@ private fun DownloadCompactCard(
                                         painterResource(stateIconRes),
                                         contentDescription = downloadStateDescription(item.state),
                                         tint = colors.textColor,
-                                        // El XML amplía el vector de 24dp con fitCenter en el
-                                        // cuadro y aplica scale 0.6 al ImageView: visual 24dp
-                                        modifier = Modifier.size(24.dp),
+                                        // fitCenter no amplía: los vectores de 24dp quedan a
+                                        // 24 x 0.6 = 14.4dp; netflix_play (850dp) sí se reduce
+                                        // a la caja de 40dp y queda en 40 x 0.6 = 24dp.
+                                        modifier = Modifier.size(
+                                            if (item.state == DownloadState.IsPaused) 24.dp else 14.4.dp
+                                        ),
                                     )
                                 }
                             }
@@ -1116,7 +1119,8 @@ private fun ResultCompactCard(
                         painterResource(R.drawable.ic_baseline_bookmark_border_24),
                         contentDescription = stringResource(R.string.history_save_to_library),
                         tint = colors.textColor,
-                        modifier = Modifier.size(24.dp),
+                        // fitCenter no amplía: vector de 24dp x scale 0.6 del ImageView = 14.4dp
+                        modifier = Modifier.size(14.4.dp),
                     )
                 }
                 if (!hidden) {
@@ -1125,8 +1129,9 @@ private fun ResultCompactCard(
                             painterResource(R.drawable.ic_baseline_delete_outline_24),
                             contentDescription = stringResource(R.string.delete),
                             tint = colors.textColor,
+                            // fitCenter no amplía: 24dp x 0.6 = 14.4dp
                             modifier = Modifier
-                                .size(24.dp)
+                                .size(14.4.dp)
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = ripple(bounded = false, color = colors.textColor),
@@ -1138,8 +1143,9 @@ private fun ResultCompactCard(
                             painterResource(R.drawable.ic_baseline_play_arrow_24),
                             contentDescription = stringResource(R.string.stream_read),
                             tint = colors.textColor,
+                            // fitCenter no amplía: 24dp x 0.6 = 14.4dp
                             modifier = Modifier
-                                .size(24.dp)
+                                .size(14.4.dp)
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = ripple(bounded = false, color = colors.textColor),
@@ -1180,16 +1186,15 @@ private fun ImportFooter(compact: Boolean, coverHeight: Dp, onClick: () -> Unit)
                 ),
             contentAlignment = Alignment.CenterStart,
         ) {
-            // imageView: ImageView de 30dp de ancho con margen 10dp a la izquierda y
-            // match_parent de alto (30dp dentro de la tarjeta de 50dp): fitCenter escala
-            // el vector de 24dp hasta 30dp
+            // imageView: ImageView de 30dp (50dp - 2 x margin 10dp); fitCenter no amplía,
+            // así que el vector se queda a sus 24dp
             Icon(
                 painterResource(R.drawable.ic_baseline_add_24),
                 contentDescription = stringResource(R.string.import_epub),
                 tint = colors.textColor,
                 modifier = Modifier
                     .padding(start = 10.dp)
-                    .size(30.dp),
+                    .size(24.dp),
             )
             Text(
                 text = stringResource(R.string.import_epub),
@@ -1223,7 +1228,8 @@ private fun ImportFooter(compact: Boolean, coverHeight: Dp, onClick: () -> Unit)
                     painterResource(R.drawable.ic_baseline_add_24),
                     contentDescription = null,
                     tint = colors.textColor,
-                    modifier = Modifier.size(40.dp),
+                    // ImageView de 40dp con fitCenter: el vector de 24dp cabe y no se amplía
+                    modifier = Modifier.size(24.dp),
                 )
             }
             Text(
